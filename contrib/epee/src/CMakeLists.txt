@@ -33,7 +33,7 @@ xcash_find_all_headers(EPEE_HEADERS_PUBLIC "${EPEE_INCLUDE_DIR_BASE}")
 
 xcash_add_library(epee byte_slice.cpp hex.cpp http_auth.cpp mlog.cpp net_utils_base.cpp string_tools.cpp wipeable_string.cpp memwipe.c
     connection_basic.cpp network_throttle.cpp network_throttle-detail.cpp mlocker.cpp buffer.cpp
-    file_io_utils.cpp parserse_base_utils.cpp
+    file_io_utils.cpp parserse_base_utils.cpp net_ssl.cpp
     ${EPEE_HEADERS_PUBLIC}
     )
 if (EPEE_READLINE)

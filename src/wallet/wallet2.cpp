@@ -6663,6 +6663,7 @@ uint32_t wallet2::adjust_priority(uint32_t priority)
       const auto result = m_node_rpc_proxy.get_block_weight_limit(block_weight_limit);
       throw_on_rpc_response_error(result, "get_info");
       const uint64_t full_reward_zone = block_weight_limit / 2;
+      THROW_WALLET_EXCEPTION_IF(full_reward_zone == 0, error::wallet_internal_error, "Invalid block weight limit from daemon");
 
       // get the last N block headers and sum the block sizes
       const size_t N = 10;

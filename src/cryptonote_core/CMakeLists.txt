@@ -49,12 +49,6 @@ set(cryptonote_core_private_headers
   temp_consensus_leader_service.h
   temp_consensus_validator.h)
 
-if(PER_BLOCK_CHECKPOINT)
-  set(Blocks "blocks")
-else()
-  set(Blocks "")
-endif()
-
 xcash_private_headers(cryptonote_core
   ${cryptonote_core_private_headers})
 xcash_add_library(cryptonote_core
@@ -77,5 +71,4 @@ target_link_libraries(cryptonote_core
     ${Boost_SYSTEM_LIBRARY}
     ${Boost_THREAD_LIBRARY}
   PRIVATE
-    ${Blocks}
     ${EXTRA_LIBRARIES})

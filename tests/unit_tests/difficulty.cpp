@@ -30,12 +30,116 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "cryptonote_basic/difficulty.h"
+#include "cryptonote_core/blockchain_and_pool.h"
+#include "cryptonote_core/cryptonote_core.h"
+#include "crypto/hash.h"
+#include "testdb.h"
 
 namespace
 {
+  // A chain as far as the next difficulty depends on it
+  struct chain
+  {
+    std::vector<uint64_t> timestamps;
+    std::vector<cryptonote::difficulty_type> cumulative_difficulties;
+
+    chain with(size_t blocks, uint64_t solve_time) const
+    {
+      chain c = *this;
+      for (; blocks > 0; --blocks)
+      {
+        c.timestamps.push_back(c.timestamps.back() + solve_time);
+        c.cumulative_difficulties.push_back(c.cumulative_difficulties.back() + 1000000);
+      }
+      return c;
+    }
+    chain without(size_t blocks) const
+    {
+      chain c = *this;
+      c.timestamps.resize(c.timestamps.size() - blocks);
+      c.cumulative_difficulties.resize(c.cumulative_difficulties.size() - blocks);
+      return c;
+    }
+    crypto::hash top() const { return crypto::cn_fast_hash(timestamps.data(), timestamps.size() * sizeof(timestamps[0])); }
+    // worked out from the last blocks alone (the window is the same in both versions)
+    cryptonote::difficulty_type next(uint8_t version) const
+    {
+      const std::vector<uint64_t> t(timestamps.end() - DIFFICULTY_BLOCKS_COUNT_V10, timestamps.end());
+      const std::vector<cryptonote::difficulty_type> d(cumulative_difficulties.end() - DIFFICULTY_BLOCKS_COUNT_V10, cumulative_difficulties.end());
+      return version == 10 ? cryptonote::next_difficulty_V10(t, d, DIFFICULTY_TARGET_V10) : cryptonote::next_difficulty_V12(t, d, DIFFICULTY_TARGET_V12);
+    }
+  };
+
+  // Everybody sees one chain. Another one that the thread with the batch has written is seen by that thread alone until the batch ends.
+  class chain_db: public BaseTestDB
+  {
+  public:
+    chain seen, written;
+    std::thread::id writer;
+    mutable std::function<void()> after_the_top;    // somebody has asked for the top (once)
+
+    explicit chain_db(const chain &c): seen(c) { m_open = true; }
+    const chain &now() const { return writer == std::this_thread::get_id() ? written : seen; }
+
+    virtual bool batch_start(uint64_t blocks = 0, uint64_t bytes = 0) override
+    {
+      written = seen;
+      writer = std::this_thread::get_id();
+      return true;
+    }
+    virtual void batch_stop() override
+    {
+      seen = written;
+      writer = std::thread::id();
+    }
+    virtual uint64_t height() const override { return now().timestamps.size(); }
+    virtual crypto::hash top_block_hash() const override
+    {
+      const crypto::hash h = now().top();
+      if (after_the_top)
+        std::exchange(after_the_top, nullptr)();
+      return h;
+    }
+    virtual cryptonote::block get_top_block() const override
+    {
+      cryptonote::block b;
+      b.major_version = 10;
+      return b;
+    }
+    virtual uint8_t get_hard_fork_version(uint64_t height) const override { return height ? 10 : 1; }
+    virtual uint64_t get_block_timestamp(const uint64_t &height) const override { return now().timestamps.at(height); }
+    virtual cryptonote::difficulty_type get_block_cumulative_difficulty(const uint64_t &height) const override { return now().cumulative_difficulties.at(height); }
+  };
+
+  // The chain has 200 blocks of version 10. The first one that can be of version 12 has the height HEIGHT_V12.
+  const size_t BLOCKS = 200;
+  template<uint64_t HEIGHT_V12>
+  class next_difficulty: public ::testing::Test
+  {
+  protected:
+    const chain m_first;
+    const std::pair<uint8_t, uint64_t> m_hard_forks[4];
+    const cryptonote::test_options m_options;
+    cryptonote::BlockchainAndPool m_node;
+    chain_db *m_db;                 // the chain owns it
+
+    next_difficulty(): m_first(chain{{1538600000}, {1}}.with(BLOCKS - 1, 60)), m_hard_forks{{(uint8_t)1, (uint64_t)0}, {(uint8_t)10, (uint64_t)1}, {(uint8_t)12, HEIGHT_V12}, {(uint8_t)0, (uint64_t)0}},
+        m_options{m_hard_forks}, m_db(new chain_db(m_first)) {}
+
+    virtual void SetUp() override
+    {
+      ASSERT_TRUE(m_node.blockchain.init(m_db, cryptonote::FAKECHAIN, true, &m_options, 0, NULL));
+      ASSERT_EQ(m_node.blockchain.get_current_hard_fork_version(), 10);
+    }
+    cryptonote::difficulty_type ask() { return m_node.blockchain.get_difficulty_for_next_block(); }
+  };
+
   // the version 8 algorithm on a chain of blocks of difficulty 30000000 with the given solve times
   uint64_t next_v8(const std::vector<int64_t> &solve_times)
   {
@@ -78,4 +182,20 @@ TEST(difficulty_v8, solve_times_that_cancel_out)
   cancel[70] = -300;
   cancel[1] = -60;
   ASSERT_EQ(next_v8(cancel), 20100000);
+}
+
+typedef next_difficulty<BLOCKS + 1> next_difficulty_at_a_new_version;
+
+// The chain grows while a thread asks. Its answer belongs to the chain that it sees in the end, and it is kept for that one.
+TEST_F(next_difficulty_at_a_new_version, belongs_to_the_chain_that_it_was_worked_out_for)
+{
+  const chain longer = m_first.with(1, 90);
+  ASSERT_NE(longer.next(12), longer.next(10));
+  ASSERT_NE(longer.next(12), m_first.next(10));
+  m_db->after_the_top = [&]() { m_db->seen = longer; };
+  EXPECT_EQ(ask(), longer.next(12));
+  EXPECT_EQ(ask(), longer.next(12));
+  // (the block was taken back)
+  m_db->seen = m_first;
+  EXPECT_EQ(ask(), m_first.next(10));
 }

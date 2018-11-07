@@ -8247,6 +8247,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       static const size_t chunk_size = 1000;
       COMMAND_RPC_GET_OUTPUTS_BIN::request chunk_req = AUTO_VAL_INIT(chunk_req);
       COMMAND_RPC_GET_OUTPUTS_BIN::response chunk_daemon_resp = AUTO_VAL_INIT(chunk_daemon_resp);
+      chunk_req.get_txid = false;
       for (size_t i = 0; i < std::min<size_t>(req.outputs.size() - offset, chunk_size); ++i)
         chunk_req.outputs.push_back(req.outputs[offset + i]);
 

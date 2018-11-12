@@ -213,7 +213,7 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------
-  bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx, crypto::hash& tx_hash, crypto::hash& tx_prefix_hash)
+  bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx, crypto::hash& tx_hash)
   {
     TRY_ENTRY();
     std::stringstream ss;
@@ -226,8 +226,15 @@ namespace cryptonote
     //TODO: validate tx
 
     CHECK_AND_ASSERT_MES(get_transaction_hash(tx, tx_hash), false, "Failed to calculate transaction hash");
-    get_transaction_prefix_hash(tx, tx_prefix_hash);
     CATCH_ENTRY("parse_and_validate_tx_from_blob", false);
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx, crypto::hash& tx_hash, crypto::hash& tx_prefix_hash)
+  {
+    if (!parse_and_validate_tx_from_blob(tx_blob, tx, tx_hash))
+      return false;
+    get_transaction_prefix_hash(tx, tx_prefix_hash);
     return true;
   }
   //---------------------------------------------------------------

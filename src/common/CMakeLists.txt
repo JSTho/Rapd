@@ -45,7 +45,8 @@ set(common_sources
   threadpool.cpp
   updates.cpp
   aligned.c
-  blocking_tcp_client.cpp)
+  blocking_tcp_client.cpp
+  combinator.cpp)
 
 if (STACK_TRACE)
   list(APPEND common_sources stack_trace.cpp)
@@ -80,7 +81,8 @@ set(common_private_headers
   threadpool.h
   updates.h
   aligned.h
-  blocking_tcp_client.h)
+  blocking_tcp_client.h
+  combinator.h)
 
 xcash_private_headers(common
   ${common_private_headers})

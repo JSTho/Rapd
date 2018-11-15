@@ -33,14 +33,11 @@
 #pragma once
 
 
-//#include "net_utils_base.h"
 #include <boost/asio/post.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/placeholders.hpp>
 #include <boost/asio/ip/v6_only.hpp>
-#include <boost/lambda/bind.hpp>
 #include <boost/foreach.hpp>
-#include <boost/lambda/lambda.hpp>
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <boost/chrono.hpp>
@@ -48,7 +45,6 @@
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/date_time/posix_time/posix_time.hpp>
-#include <boost/thread/thread.hpp>
 #include <boost/thread/condition_variable.hpp>
 #include <boost/make_shared.hpp>
 #include <boost/thread.hpp>

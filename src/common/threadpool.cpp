@@ -29,10 +29,6 @@
 #include "common/threadpool.h"
 #include "misc_language.h"
 
-#include <cassert>
-#include <limits>
-#include <stdexcept>
-
 #include "cryptonote_config.h"
 #include "common/util.h"
 

@@ -34,7 +34,8 @@
 #include <boost/bind/bind.hpp>
 using namespace boost::placeholders;
 
-#include "net/http_server_cp2.h"
+#include "net/abstract_tcp_server2.h"
+#include "http_protocol_handler.h"
 #include "net/http_server_handlers_map2.h"
 #include "cryptonote_config.h"
 

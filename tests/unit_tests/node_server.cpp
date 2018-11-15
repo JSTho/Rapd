@@ -997,7 +997,7 @@ TEST(node_server, bracketed_ipv6_bind_address)
       boost::filesystem::remove_all(dir, ignored);
     });
 
-  boost::asio::io_service io;
+  boost::asio::io_context io;
   boost::asio::ip::tcp::acceptor reservation(io);
   boost::system::error_code ec;
   reservation.open(boost::asio::ip::tcp::v6(), ec);

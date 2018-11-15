@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <typeindex>
 #include <boost/uuid/uuid_io.hpp>
 
 #include "string_tools.h"

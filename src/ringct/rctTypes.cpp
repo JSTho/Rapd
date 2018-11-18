@@ -31,7 +31,7 @@
 #include "misc_log_ex.h"
 #include "cryptonote_config.h"
 #include "rctTypes.h"
-#include "common/int-util.h"
+#include "int-util.h"
 using namespace crypto;
 using namespace std;
 

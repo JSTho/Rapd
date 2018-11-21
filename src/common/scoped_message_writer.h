@@ -111,13 +111,13 @@ public:
       try { el::base::sanitize(message); }
       catch (const std::exception&) { message = "<Invalid UTF-8 in message>"; }
 
+      PAUSE_READLINE();
       if (epee::console_color_default == m_color)
       {
         std::cout << message;
       }
       else
       {
-        PAUSE_READLINE();
         set_console_color(m_color, m_bright);
         std::cout << message;
         epee::reset_console_color();

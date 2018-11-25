@@ -151,6 +151,8 @@ public:
     const std::string &address,
     const std::string &username,
     const std::string &password);
+
+  bool pop_blocks(uint64_t num_blocks);
 };
 
 } // namespace daemonize

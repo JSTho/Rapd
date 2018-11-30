@@ -490,11 +490,7 @@ namespace cryptonote
   inline
   void transaction::set_null()
   {
-    version = 1;
-    unlock_time = 0;
-    vin.clear();
-    vout.clear();
-    extra.clear();
+    transaction_prefix::set_null();
     signatures.clear();
     rct_signatures = rct::rctSig{};
     set_hash_valid(false);

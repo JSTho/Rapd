@@ -38,6 +38,7 @@
 #include <boost/mpl/size.hpp>
 #include <boost/mpl/assert.hpp>
 #include <boost/mpl/contains.hpp>
+#include "span.h"
 #include "int-util.h"
 
 namespace epee
@@ -89,7 +90,8 @@ namespace epee
 
       //-------------------------------------------------------------------------------
       bool		store_to_binary(binarybuffer& target);
-      bool		load_from_binary(const binarybuffer& target, const ps_limits_t* limits = nullptr);
+      bool		load_from_binary(const epee::span<const uint8_t> target, const ps_limits_t* limits = nullptr);
+      bool		load_from_binary(const std::string& target, const ps_limits_t* limits = nullptr) { return load_from_binary(epee::strspan<uint8_t>(target), limits); }
       template<class trace_policy>
       bool		  dump_as_xml(std::string& targetObj, const std::string& root_name = "");
       bool		  dump_as_json(std::string& targetObj, size_t indent = 0, bool insert_newlines = true);
@@ -154,7 +156,7 @@ namespace epee
       CATCH_ENTRY("portable_storage::store_to_binary", false)
     }
     inline
-    bool portable_storage::load_from_binary(const binarybuffer& source, const ps_limits_t* limits)
+    bool portable_storage::load_from_binary(const epee::span<const uint8_t> source, const ps_limits_t* limits)
     {
       m_root.m_entries.clear();
       if(source.size() < sizeof(storage_block_header))

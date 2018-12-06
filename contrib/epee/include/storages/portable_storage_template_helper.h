@@ -84,7 +84,7 @@ namespace epee
     }
     //-----------------------------------------------------------------------------------------------------------
     template<class t_struct>
-    bool load_t_from_binary(t_struct& out, const std::string& binary_buff, const ps_limits_t* limits = nullptr)
+    bool load_t_from_binary(t_struct& out, const epee::span<const uint8_t> binary_buff, const ps_limits_t* limits = nullptr)
     {
       portable_storage ps;
       bool rs = ps.load_from_binary(binary_buff, limits);
@@ -92,6 +92,12 @@ namespace epee
         return false;
 
       return out.load(ps);
+    }
+    //-----------------------------------------------------------------------------------------------------------
+    template<class t_struct>
+    bool load_t_from_binary(t_struct& out, const std::string& binary_buff, const ps_limits_t* limits = nullptr)
+    {
+      return load_t_from_binary(out, epee::strspan<uint8_t>(binary_buff), limits);
     }
     //-----------------------------------------------------------------------------------------------------------
     template<class t_struct>

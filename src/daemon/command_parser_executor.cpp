@@ -32,6 +32,7 @@
 #include "common/dns_utils.h"
 #include "common/command_line.h"
 #include "net/net_utils_base.h"
+#include "net/parse.h"
 #include "daemon/command_parser_executor.h"
 #include <boost/filesystem.hpp>
 
@@ -563,13 +564,13 @@ bool t_command_parser_executor::ban(const std::vector<std::string>& args)
       std::ifstream ifs(ban_list_path.string());
       for (std::string line; std::getline(ifs, line); )
       {
-        epee::net_utils::network_address parsed_addr;
-        if (!epee::net_utils::create_network_address(parsed_addr, line, 0))
+        const expect<epee::net_utils::network_address> parsed_addr = net::get_network_address(line, 0);
+        if (!parsed_addr)
         {
           std::cout << "Invalid IP address: " << line << std::endl;
           continue;
         }
-        ret &= m_executor.ban(parsed_addr.host_str(), seconds);
+        ret &= m_executor.ban(parsed_addr->host_str(), seconds);
       }
       return ret;
     }

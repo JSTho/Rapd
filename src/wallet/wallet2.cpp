@@ -2920,13 +2920,19 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
     if(destory){
         break;
     }
+    // declared outside the try block: the pull job writes to these, and the catch handlers below
+    // only wait for it after the try block's locals would already have been destroyed
+    uint64_t next_blocks_start_height;
+    std::vector<cryptonote::block_complete_entry> next_blocks;
+    std::vector<parsed_block> next_parsed_blocks;
+    bool error;
     try
     {
       // pull the next set of blocks while we're processing the current one
-      uint64_t next_blocks_start_height = 0;
-      std::vector<cryptonote::block_complete_entry> next_blocks;
-      std::vector<parsed_block> next_parsed_blocks;
-      bool error = false;
+      next_blocks_start_height = 0;
+      next_blocks.clear();
+      next_parsed_blocks.clear();
+      error = false;
       added_blocks = 0;
       if (!first && blocks.empty())
       {

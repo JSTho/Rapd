@@ -176,6 +176,7 @@ namespace epee
         CHECK_AND_ASSERT_THROW_MES(size <= m_max_strings - m_strings, "Too many strings");
         m_strings += size;
       }
+      sa.reserve(size);
       //TODO: add some optimization here later
       while(size--)
         sa.m_array.push_back(read<type_name>());

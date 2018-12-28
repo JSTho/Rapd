@@ -46,6 +46,7 @@ set(common_sources
   updates.cpp
   aligned.c
   blocking_tcp_client.cpp
+  timings.cc
   combinator.cpp)
 
 if (STACK_TRACE)
@@ -86,6 +87,7 @@ set(common_private_headers
   updates.h
   aligned.h
   blocking_tcp_client.h
+  timings.h
   combinator.h)
 
 xcash_private_headers(common

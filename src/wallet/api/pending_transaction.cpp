@@ -125,7 +125,7 @@ bool PendingTransactionImpl::commit(const std::string &filename, bool overwrite)
         m_status = Status_Error;
     } catch (const tools::error::tx_rejected& e) {
         std::ostringstream writer(m_errorString);
-        writer << (boost::format(tr("transaction %s was rejected by daemon with status: ")) % get_transaction_hash(e.tx())) <<  e.status();
+        writer << (boost::format(tr("transaction %s was rejected by daemon")) % get_transaction_hash(e.tx()));
         std::string reason = e.reason();
         m_status = Status_Error;
         m_errorString = writer.str();

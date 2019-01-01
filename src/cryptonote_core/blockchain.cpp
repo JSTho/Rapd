@@ -816,11 +816,8 @@ block Blockchain::pop_block_from_blockchain(bool keep_txs)
       // Besides the below, popping a block should also remove the last entry
       // in hf_versions.
       //
-      // FIXME: HardFork
-      // This is not quite correct, as we really want to add the txes
-      // to the pool based on the version determined after all blocks
-      // are popped.
-      uint8_t version = get_current_hard_fork_version();
+      // (the version is that of the block: another one can have a lower weight limit)
+      const uint8_t version = get_ideal_hard_fork_version(m_db->height());
 
       // We assume that if they were in a block, the transactions are already
       // known to the network as a whole. However, if we had mined that block,

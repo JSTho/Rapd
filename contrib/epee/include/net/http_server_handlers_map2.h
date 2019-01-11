@@ -63,7 +63,7 @@
   bool handled = false; \
   if(false) return true; //just a stub to have "else if"
 
-#define MAP_URI2(pattern, callback)  else if(std::string::npos != query_info.m_URI.find(pattern)) return callback(query_info, response_info, m_conn_context);
+#define MAP_URI2(pattern, callback)  else if(std::string::npos != query_info.m_URI.find(pattern)) return callback(query_info, response_info, &m_conn_context);
 
 #define MAP_URI_AUTO_XML2(s_pattern, callback_f, command_type) //TODO: don't think i ever again will use xml - ambiguous and "overtagged" format
 
@@ -79,7 +79,7 @@
       boost::value_initialized<command_type::response> resp;\
       MINFO(m_conn_context << "calling " << s_pattern); \
       bool res = false; \
-      try { res = callback_f(static_cast<command_type::request&>(req), static_cast<command_type::response&>(resp)); } \
+      try { res = callback_f(static_cast<command_type::request&>(req), static_cast<command_type::response&>(resp), &m_conn_context); } \
       catch (const std::exception &e) { MERROR("Failed to " << #callback_f << "(): " << e.what()); } \
       if (!res) \
       { \
@@ -110,7 +110,7 @@
       boost::value_initialized<command_type::response> resp;\
       MINFO(m_conn_context << "calling " << s_pattern); \
       bool res = false; \
-      try { res = callback_f(static_cast<command_type::request&>(req), static_cast<command_type::response&>(resp)); } \
+      try { res = callback_f(static_cast<command_type::request&>(req), static_cast<command_type::response&>(resp), &m_conn_context); } \
       catch (const std::exception &e) { MERROR("Failed to " << #callback_f << "(): " << e.what()); } \
       if (!res) \
       { \
@@ -200,7 +200,7 @@
   fail_resp.id = req.id; \
   MINFO(m_conn_context << "Calling RPC method " << method_name); \
   bool res = false; \
-  try { res = callback_f(req.params, resp.result, fail_resp.error); } \
+  try { res = callback_f(req.params, resp.result, fail_resp.error, &m_conn_context); } \
   catch (const std::exception &e) { MERROR("Failed to " << #callback_f << "(): " << e.what()); } \
   if (!res) \
   { \
@@ -222,7 +222,7 @@
   fail_resp.id = req.id; \
   MINFO(m_conn_context << "calling RPC method " << method_name); \
   bool res = false; \
-  try { res = callback_f(req.params, resp.result, fail_resp.error, m_conn_context, response_info); } \
+  try { res = callback_f(req.params, resp.result, fail_resp.error, response_info, &m_conn_context); } \
   catch (const std::exception &e) { MERROR("Failed to " << #callback_f << "(): " << e.what()); } \
   if (!res) \
   { \
@@ -239,7 +239,7 @@
   PREPARE_OBJECTS_FROM_JSON(command_type) \
   MINFO(m_conn_context << "calling RPC method " << method_name); \
   bool res = false; \
-  try { res = callback_f(req.params, resp.result); } \
+  try { res = callback_f(req.params, resp.result, &m_conn_context); } \
   catch (const std::exception &e) { MERROR("Failed to " << #callback_f << "(): " << e.what()); } \
   if (!res) \
   { \

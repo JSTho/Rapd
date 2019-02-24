@@ -74,7 +74,8 @@ namespace {
     peer_id_str >> id_str;
     epee::string_tools::xtype_to_string(peer.port, port_str);
     std::string addr_str = ip_str + ":" + port_str;
-    tools::msg_writer() << boost::format("%-10s %-25s %-25s %s") % prefix % id_str % addr_str % elapsed;
+    std::string rpc_port = peer.rpc_port ? std::to_string(peer.rpc_port) : "-";
+    tools::msg_writer() << boost::format("%-10s %-25s %-25s %-5s %s") % prefix % id_str % addr_str % rpc_port % elapsed;
   }
 
   void print_block_header(cryptonote::block_header_response const & header)

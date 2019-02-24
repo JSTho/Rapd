@@ -38,6 +38,8 @@
 #include "net/i2p_address.h"
 #include "p2p/p2p_protocol_defs.h"
 
+BOOST_CLASS_VERSION(nodetool::peerlist_entry, 1)
+
 namespace boost
 {
   namespace serialization
@@ -182,6 +184,13 @@ namespace boost
       a & pl.adr;
       a & pl.id;
       a & pl.last_seen;
+      if (ver < 1)
+      {
+        if (!typename Archive::is_saving())
+          pl.rpc_port = 0;
+        return;
+      }
+      a & pl.rpc_port;
     }
 
     template <class Archive, class ver_type>

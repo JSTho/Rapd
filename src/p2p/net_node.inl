@@ -455,6 +455,8 @@ namespace nodetool
 
     if ( !set_max_out_peers(vm, command_line::get_arg(vm, arg_out_peers) ) )
       return false;
+    else
+      m_payload_handler.set_max_out_peers(m_config.m_net_config.max_out_connection_count);
 
     if ( !set_max_in_peers(vm, command_line::get_arg(vm, arg_in_peers) ) )
       return false;
@@ -1107,6 +1109,7 @@ namespace nodetool
       return false;
     }
 
+    con.m_anchor = peer_type == anchor;
     peerid_type pi = AUTO_VAL_INIT(pi);
     res = do_handshake_with_peer(pi, con, just_take_peerlist);
 
@@ -1173,6 +1176,7 @@ namespace nodetool
       return false;
     }
 
+    con.m_anchor = false;
     peerid_type pi = AUTO_VAL_INIT(pi);
     res = do_handshake_with_peer(pi, con, true);
 

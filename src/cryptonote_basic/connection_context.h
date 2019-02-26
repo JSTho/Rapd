@@ -41,7 +41,7 @@ namespace cryptonote
   {
     cryptonote_connection_context(): m_state(state_before_handshake), m_remote_blockchain_height(0), m_last_response_height(0),
         m_last_request_time(boost::date_time::not_a_date_time), m_callback_request_count(0), m_last_known_hash(crypto::null_hash),
-        m_score(0), m_expect_response(0), m_expect_height(0), m_num_requested(0), m_idle_peer_notification(0) {}
+        m_anchor(false), m_score(0), m_expect_response(0), m_expect_height(0), m_num_requested(0), m_idle_peer_notification(0) {}
 
     bool handshake_complete() const noexcept { return m_state != state_before_handshake; }
     static constexpr int handshake_command() noexcept { return 1001; }
@@ -111,6 +111,7 @@ namespace cryptonote
     boost::posix_time::ptime m_last_request_time;
     copyable_atomic m_callback_request_count; //in debug purpose: problem with double callback rise
     crypto::hash m_last_known_hash;
+    bool m_anchor;
     int32_t m_score;
     int m_expect_response;
     uint64_t m_expect_height;

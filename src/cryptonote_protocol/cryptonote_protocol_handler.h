@@ -112,6 +112,7 @@ namespace cryptonote
     void stop();
     void on_connection_close(cryptonote_connection_context &context);
     bool no_sync() const { return m_no_sync; }
+    void set_max_out_peers(unsigned int max) { m_max_out_peers = max; }
     void set_no_sync(bool value) { m_no_sync = value; }
     bool is_busy_syncing();
 
@@ -141,6 +142,7 @@ namespace cryptonote
     void hit_score(cryptonote_connection_context &context, int32_t score);
     bool kick_idle_peers();
     bool check_standby_peers();
+    bool update_sync_search();
     int try_add_next_blocks(cryptonote_connection_context &context);
     bool request_txpool_complement(cryptonote_connection_context &context);
 
@@ -157,6 +159,8 @@ namespace cryptonote
     block_queue m_block_queue;
     epee::math_helper::once_a_time_seconds<8> m_idle_peer_kicker;
     epee::math_helper::once_a_time_milliseconds<100> m_standby_checker;
+    epee::math_helper::once_a_time_seconds<101> m_sync_search_checker;
+    std::atomic<unsigned int> m_max_out_peers;
 
     // Values for sync time estimates
     boost::posix_time::ptime m_sync_start_time;

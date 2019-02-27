@@ -178,6 +178,12 @@ TEST(check_for_height, Success)
     db.add_block(mkblock(hf, h, 2), 0, 0, 0, 0, crypto::hash());
     ASSERT_TRUE(hf.add(db.get_block_from_height(h), h));
   }
+
+  // it is the same for heights that the chain has passed
+  for (uint64_t h = 0; h <= 10; ++h) {
+    ASSERT_EQ(hf.check_for_height(mkblock(1, 1), h), h < 5);
+    ASSERT_EQ(hf.check_for_height(mkblock(2, 2), h), h >= 5);
+  }
 }
 
 TEST(get, next_version)

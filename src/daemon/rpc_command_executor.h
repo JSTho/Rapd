@@ -148,6 +148,8 @@ public:
   bool relay_tx(const std::string &txid);
 
   bool sync_info();
+
+  bool print_net_stats();
 };
 
 } // namespace daemonize

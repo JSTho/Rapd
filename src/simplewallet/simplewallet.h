@@ -239,6 +239,7 @@ namespace cryptonote
     bool freeze(const std::vector<std::string>& args);
     bool thaw(const std::vector<std::string>& args);
     bool frozen(const std::vector<std::string>& args);
+    bool net_stats(const std::vector<std::string>& args);
     bool version(const std::vector<std::string>& args);
     bool vote(const std::vector<std::string>& args);
     bool delegate_register(const std::vector<std::string>& args);

@@ -1191,7 +1191,7 @@ namespace nodetool
     {
       ++rand_count;
       // white list: favour the most recently seen; gray list: uniform
-      size_t random_index = use_white_list ? get_random_index_with_fixed_probability(max_random_index) : crypto::rand<size_t>() % filtered.size();
+      size_t random_index = use_white_list ? get_random_index_with_fixed_probability(max_random_index) : crypto::rand_idx(filtered.size());
       CHECK_AND_ASSERT_MES(random_index < filtered.size(), false, "random_index < filtered.size() failed!!");
 
       if(tried_peers.count(random_index))
@@ -1239,7 +1239,7 @@ namespace nodetool
         return true;
 
       size_t try_count = 0;
-      size_t current_index = crypto::rand<size_t>()%m_seed_nodes.size();
+      size_t current_index = crypto::rand_idx(m_seed_nodes.size());
       while(true)
       {
         if(m_net_server.is_stop_signal_sent())

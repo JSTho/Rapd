@@ -948,6 +948,36 @@ TEST(ban, add)
   ASSERT_TRUE(t >= 4);
 }
 
+TEST(ban, limit)
+{
+  test_core pr_core;
+  cryptonote::t_cryptonote_protocol_handler<test_core> cprotocol(pr_core, NULL);
+  Server server(cprotocol);
+  cprotocol.set_p2p_endpoint(&server);
+
+  // starts empty
+  ASSERT_TRUE(server.get_blocked_hosts().empty());
+  ASSERT_FALSE(is_blocked(server,MAKE_IPV4_ADDRESS(1,2,3,4)));
+  ASSERT_TRUE(server.block_host(MAKE_IPV4_ADDRESS(1,2,3,4), std::numeric_limits<time_t>::max() - 1));
+  ASSERT_TRUE(is_blocked(server,MAKE_IPV4_ADDRESS(1,2,3,4)));
+  ASSERT_TRUE(server.block_host(MAKE_IPV4_ADDRESS(1,2,3,4), 1));
+  ASSERT_TRUE(is_blocked(server,MAKE_IPV4_ADDRESS(1,2,3,4)));
+
+  // Rapd has no DNS blocklist, so a one hour add_only ban stands in for its lifetime
+  const auto ipv4_subnet = MAKE_IPV4_SUBNET(192,0,2,0,24);
+  const auto ipv6_subnet = make_ipv6_subnet("2001:db8::", 32);
+  ASSERT_TRUE(server.block_subnet(ipv4_subnet, std::numeric_limits<time_t>::max()));
+  ASSERT_TRUE(server.block_subnet(ipv6_subnet, std::numeric_limits<time_t>::max()));
+  ASSERT_TRUE(server.block_subnet(ipv4_subnet, 3600, true));
+  ASSERT_TRUE(server.block_subnet(ipv6_subnet, 3600, true));
+  ASSERT_EQ(std::numeric_limits<time_t>::max(), server.get_blocked_subnets().at(ipv4_subnet));
+  ASSERT_EQ(std::numeric_limits<time_t>::max(), server.get_blocked_ipv6_subnets().at(ipv6_subnet));
+  ASSERT_TRUE(server.block_subnet(ipv4_subnet, 1));
+  ASSERT_TRUE(server.block_subnet(ipv6_subnet, 1));
+  ASSERT_LT(server.get_blocked_subnets().at(ipv4_subnet), std::numeric_limits<time_t>::max());
+  ASSERT_LT(server.get_blocked_ipv6_subnets().at(ipv6_subnet), std::numeric_limits<time_t>::max());
+}
+
 TEST(ban, ignores_port)
 {
   test_core pr_core;
@@ -1105,28 +1135,6 @@ TEST(ban, subnet_arithmetic)
   }
   ASSERT_TRUE(server.unblock_subnet(MAKE_IPV4_SUBNET(0,0,0,0,0)));
   ASSERT_TRUE(server.get_blocked_subnets().empty());
-}
-
-TEST(ban, subnet_add_only)
-{
-  test_core pr_core;
-  cryptonote::t_cryptonote_protocol_handler<test_core> cprotocol(pr_core, NULL);
-  Server server(cprotocol);
-  cprotocol.set_p2p_endpoint(&server);
-
-  // from upstream's ban.limit test; Rapd has no DNS blocklist, so a one hour add_only ban stands in for it
-  const auto ipv4_subnet = MAKE_IPV4_SUBNET(192,0,2,0,24);
-  const auto ipv6_subnet = make_ipv6_subnet("2001:db8::", 32);
-  ASSERT_TRUE(server.block_subnet(ipv4_subnet, std::numeric_limits<time_t>::max()));
-  ASSERT_TRUE(server.block_subnet(ipv6_subnet, std::numeric_limits<time_t>::max()));
-  ASSERT_TRUE(server.block_subnet(ipv4_subnet, 3600, true));
-  ASSERT_TRUE(server.block_subnet(ipv6_subnet, 3600, true));
-  ASSERT_EQ(std::numeric_limits<time_t>::max(), server.get_blocked_subnets().at(ipv4_subnet));
-  ASSERT_EQ(std::numeric_limits<time_t>::max(), server.get_blocked_ipv6_subnets().at(ipv6_subnet));
-  ASSERT_TRUE(server.block_subnet(ipv4_subnet, 1));
-  ASSERT_TRUE(server.block_subnet(ipv6_subnet, 1));
-  ASSERT_LT(server.get_blocked_subnets().at(ipv4_subnet), std::numeric_limits<time_t>::max());
-  ASSERT_LT(server.get_blocked_ipv6_subnets().at(ipv6_subnet), std::numeric_limits<time_t>::max());
 }
 
 TEST(ban, ipv6_subnet)

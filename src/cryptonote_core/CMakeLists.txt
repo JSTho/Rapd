@@ -31,6 +31,7 @@ set(cryptonote_core_sources
   blockchain_xcash.cpp
   cryptonote_core.cpp
   tx_pool.cpp
+  tx_sanity_check.cpp
   cryptonote_tx_utils.cpp
   temp_consensus_leader_service.cpp
   temp_consensus_validator.cpp)
@@ -43,6 +44,7 @@ set(cryptonote_core_private_headers
   blockchain_xcash.h
   cryptonote_core.h
   tx_pool.h
+  tx_sanity_check.h
   cryptonote_tx_utils.h
   temp_consensus_leader_service.h
   temp_consensus_validator.h)

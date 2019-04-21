@@ -36,6 +36,9 @@
 #include <boost/mpl/assert.hpp>
 #include <boost/mpl/contains.hpp>
 
+#undef MONERO_DEFAULT_LOG_CATEGORY
+#define MONERO_DEFAULT_LOG_CATEGORY "serialization"
+
 namespace epee
 {
   namespace

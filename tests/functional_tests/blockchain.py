@@ -160,6 +160,9 @@ class BlockchainTest():
         except: ok = True
         assert ok
 
+        print('Saving blockchain explicitely')
+        daemon.save_bc()
+
 
 if __name__ == '__main__':
     BlockchainTest().run_test()

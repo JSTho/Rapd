@@ -79,7 +79,7 @@ LMDB flags (more than one may be specified):
 
 ## Examples:
 
-```
+```bash
 $ xcash-blockchain-import --database lmdb#fastest
 
 $ xcash-blockchain-import --database lmdb#nosync

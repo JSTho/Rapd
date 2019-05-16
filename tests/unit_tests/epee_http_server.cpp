@@ -110,8 +110,8 @@ TEST(http_server, per_ip_timeout_shift)
   connection::shared_state state;
   const epee::net_utils::network_address local = epee::net_utils::ipv4_network_address{SWAP32LE(0x0100007f), 0};
   const epee::net_utils::network_address remote = epee::net_utils::ipv4_network_address{SWAP32LE(0x010200c0), 0};
-  state.config.m_max_public_ip_connections = 3;
-  state.config.m_max_private_ip_connections = 200;
+  state.m_max_public_ip_connections = 3;
+  state.m_max_private_ip_connections = 200;
 
   struct test_case
   {
@@ -131,14 +131,14 @@ TEST(http_server, per_ip_timeout_shift)
   {
     SCOPED_TRACE(test.count);
     const auto &address = test.local ? local : remote;
-    state.config.m_connections[epee::net_utils::http::get_rpc_connection_limit_key(address)] = test.count;
+    state.m_connections[epee::net_utils::http::get_rpc_connection_limit_key(address)] = test.count;
     EXPECT_EQ(test.expected, get_per_ip_timeout_shift(state, address, test.shift));
   }
 
-  state.config.m_max_private_ip_connections = 0;
+  state.m_max_private_ip_connections = 0;
   EXPECT_EQ(0u, get_per_ip_timeout_shift(state, local, 8));
-  state.config.m_max_private_ip_connections = std::numeric_limits<unsigned>::max();
-  state.config.m_connections[local.host_str()] = std::numeric_limits<unsigned>::max();
+  state.m_max_private_ip_connections = std::numeric_limits<unsigned>::max();
+  state.m_connections[local.host_str()] = std::numeric_limits<unsigned>::max();
   EXPECT_EQ(8u, get_per_ip_timeout_shift(state, local, 8));
 }
 
@@ -149,9 +149,9 @@ TEST(http_server, per_ip_timeout_shift_groups_public_ipv6)
   using epee::net_utils::ipv6_network_address;
   using boost::asio::ip::make_address_v6;
   connection::shared_state state;
-  state.config.m_max_public_ip_connections = 200;
-  state.config.m_max_private_ip_connections = 25;
-  state.config.m_connections["2001:db8:abcd:1234::/64"] = 25;
+  state.m_max_public_ip_connections = 200;
+  state.m_max_private_ip_connections = 25;
+  state.m_connections["2001:db8:abcd:1234::/64"] = 25;
 
   const ipv6_network_address first{make_address_v6("2001:db8:abcd:1234::1"), 1000};
   const ipv6_network_address second{make_address_v6("2001:db8:abcd:1234::2"), 2000};
@@ -160,15 +160,15 @@ TEST(http_server, per_ip_timeout_shift_groups_public_ipv6)
   EXPECT_EQ(1u, get_per_ip_timeout_shift(state, second, 8));
   EXPECT_EQ(0u, get_per_ip_timeout_shift(state, other, 8));
   EXPECT_EQ(0u, get_per_ip_timeout_shift(state, first, 0));
-  EXPECT_EQ(1u, state.config.m_connections.size());
+  EXPECT_EQ(1u, state.m_connections.size());
 
-  state.config.m_connections["2001:db8:abcd:1234::/64"] = 200;
+  state.m_connections["2001:db8:abcd:1234::/64"] = 200;
   EXPECT_EQ(8u, get_per_ip_timeout_shift(state, second, 8));
   EXPECT_EQ(2u, get_per_ip_timeout_shift(state, second, 2));
 
-  state.config.m_connections["::1"] = 25;
+  state.m_connections["::1"] = 25;
   EXPECT_EQ(8u, get_per_ip_timeout_shift(state, ipv6_network_address{make_address_v6("::1"), 0}, 8));
-  state.config.m_connections["fe80::1"] = 25;
+  state.m_connections["fe80::1"] = 25;
   EXPECT_EQ(8u, get_per_ip_timeout_shift(state, ipv6_network_address{make_address_v6("fe80::1"), 0}, 8));
   EXPECT_EQ(0u, get_per_ip_timeout_shift(state, ipv6_network_address{make_address_v6("fe80::2"), 0}, 8));
 }
@@ -179,9 +179,9 @@ TEST(http_server, timeout_shift_respects_server_capacity)
   using epee::net_utils::detail::get_per_ip_timeout_shift;
   const epee::net_utils::network_address address = epee::net_utils::ipv4_network_address{SWAP32LE(0x0100007f), 0};
   connection::shared_state state;
-  state.config.m_max_private_ip_connections = 100;
-  state.config.m_max_connections = 200;
-  state.config.m_connections[address.host_str()] = 11;
+  state.m_max_private_ip_connections = 100;
+  state.m_max_connections = 200;
+  state.m_connections[address.host_str()] = 11;
 
   struct test_case
   {
@@ -196,7 +196,7 @@ TEST(http_server, timeout_shift_respects_server_capacity)
   for (const auto &test : cases)
   {
     SCOPED_TRACE(test.count);
-    state.config.m_connection_count = test.count;
+    state.m_connection_count = test.count;
     for (unsigned shift = 0; shift <= 8; ++shift)
     {
       SCOPED_TRACE(shift);
@@ -204,24 +204,24 @@ TEST(http_server, timeout_shift_respects_server_capacity)
     }
   }
 
-  state.config.m_connection_count = 199;
-  state.config.m_max_private_ip_connections = 0;
+  state.m_connection_count = 199;
+  state.m_max_private_ip_connections = 0;
   EXPECT_EQ(7u, get_per_ip_timeout_shift(state, address, 8));
-  state.config.m_connections.clear();
+  state.m_connections.clear();
   EXPECT_EQ(7u, get_per_ip_timeout_shift(state, address, 8));
-  EXPECT_TRUE(state.config.m_connections.empty());
+  EXPECT_TRUE(state.m_connections.empty());
 
-  state.config.m_max_connections = std::numeric_limits<unsigned>::max();
-  state.config.m_connection_count = state.config.m_max_connections - 1;
+  state.m_max_connections = std::numeric_limits<unsigned>::max();
+  state.m_connection_count = state.m_max_connections - 1;
   EXPECT_EQ(7u, get_per_ip_timeout_shift(state, address, 8));
-  state.config.m_max_connections = state.config.m_connection_count = 0;
+  state.m_max_connections = state.m_connection_count = 0;
   EXPECT_EQ(8u, get_per_ip_timeout_shift(state, address, 8));
   EXPECT_EQ(0u, get_per_ip_timeout_shift(state, address, 0));
 
-  state.config.m_max_connections = 1000;
-  state.config.m_connection_count = 125;
-  state.config.m_max_private_ip_connections = 100;
-  state.config.m_connections[address.host_str()] = 50;
+  state.m_max_connections = 1000;
+  state.m_connection_count = 125;
+  state.m_max_private_ip_connections = 100;
+  state.m_connections[address.host_str()] = 50;
   EXPECT_EQ(4u, get_per_ip_timeout_shift(state, address, 8));
 }
 
@@ -566,7 +566,7 @@ TEST(http_server, rpc_incomplete_request_expires)
   peer.connect(acceptor.local_endpoint());
   tcp::socket socket{context};
   acceptor.accept(socket);
-  const auto shared = boost::make_shared<connection_t::shared_state>();
+  const auto shared = std::make_shared<connection_t::shared_state>();
   const auto connection = boost::make_shared<connection_t>(context, std::move(socket), shared,
     epee::net_utils::e_connection_type_RPC, epee::net_utils::ssl_support_t::e_ssl_support_disabled);
   uint32_t ip = 0;

@@ -57,6 +57,7 @@ set(unit_tests_sources
   hmac_keccak.cpp
   http.cpp
   keccak.cpp
+  levin.cpp
   lmdb.cpp
   logging.cpp
   main.cpp

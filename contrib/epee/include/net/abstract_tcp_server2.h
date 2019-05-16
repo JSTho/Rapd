@@ -273,34 +273,33 @@ namespace net_utils
     state_t m_state{};
     t_protocol_handler m_handler;
   public:
-    struct shared_state : connection_basic_shared_state
+    struct shared_state : connection_basic_shared_state, t_protocol_handler::config_type
     {
       shared_state()
         : connection_basic_shared_state(),
+          t_protocol_handler::config_type(),
           pfilter(nullptr),
           plimit(nullptr),
-          config(),
           response_soft_limit(ABSTRACT_SERVER_SEND_QUE_MAX_BYTES_DEFAULT),
           stop_signal_sent(false)
       {}
 
       i_connection_filter* pfilter;
       i_connection_limit* plimit;
-      typename t_protocol_handler::config_type config;
       std::size_t response_soft_limit;
       bool stop_signal_sent;
     };
 
     /// Construct a connection with the given io_context.
     explicit connection( io_context_t& io_context,
-                        boost::shared_ptr<shared_state> state,
+                        std::shared_ptr<shared_state> state,
 			t_connection_type connection_type,
 			epee::net_utils::ssl_support_t ssl_support,
 			t_connection_context&& initial = t_connection_context{});
 
     explicit connection( io_context_t& io_context,
       boost::asio::ip::tcp::socket&& sock,
-                        boost::shared_ptr<shared_state> state,
+                        std::shared_ptr<shared_state> state,
 			t_connection_type connection_type,
 			epee::net_utils::ssl_support_t ssl_support,
 			t_connection_context&& initial = t_connection_context{});
@@ -434,13 +433,13 @@ namespace net_utils
     typename t_protocol_handler::config_type& get_config_object()
     {
       assert(m_state != nullptr); // always set in constructor
-      return m_state->config;
+      return *m_state;
     }
 
-    boost::shared_ptr<typename t_protocol_handler::config_type> get_config_shared()
+    std::shared_ptr<typename t_protocol_handler::config_type> get_config_shared()
     {
       assert(m_state != nullptr); // always set in constructor
-      return {m_state, std::addressof(m_state->config)};
+      return {m_state};
     }
 
     int get_binded_port(){return m_port;}
@@ -533,7 +532,7 @@ namespace net_utils
 
     bool is_thread_worker();
 
-    const boost::shared_ptr<typename connection<t_protocol_handler>::shared_state> m_state;
+    const std::shared_ptr<typename connection<t_protocol_handler>::shared_state> m_state;
 
     /// The io_context used to perform asynchronous operations.
     struct worker

@@ -81,7 +81,7 @@ namespace epee
 namespace net_utils
 {
   template<typename T>
-  T& check_and_get(boost::shared_ptr<T>& ptr)
+  T& check_and_get(std::shared_ptr<T>& ptr)
   {
     CHECK_AND_ASSERT_THROW_MES(bool(ptr), "shared_state cannot be null");
     return *ptr;
@@ -94,12 +94,11 @@ namespace net_utils
       return shift;
     }
 
-    // Rapd's shared_state holds the protocol config as a member
     template<typename T>
     auto get_per_ip_timeout_shift(T& state, const network_address& address, unsigned shift)
-      -> decltype(state.config.get_timeout_shift(address, shift))
+      -> decltype(state.get_timeout_shift(address, shift))
     {
-      return state.config.get_timeout_shift(address, shift);
+      return state.get_timeout_shift(address, shift);
     }
   } // namespace detail
 
@@ -1060,7 +1059,7 @@ namespace net_utils
   template<typename T>
   connection<T>::connection(
     io_context_t &io_context,
-    boost::shared_ptr<shared_state> shared_state,
+    std::shared_ptr<shared_state> shared_state,
     t_connection_type connection_type,
     ssl_support_t ssl_support,
     t_connection_context&& initial
@@ -1080,13 +1079,13 @@ namespace net_utils
   connection<T>::connection(
     io_context_t &io_context,
     socket_t &&socket,
-    boost::shared_ptr<shared_state> shared_state,
+    std::shared_ptr<shared_state> shared_state,
     t_connection_type connection_type,
     ssl_support_t ssl_support,
     t_connection_context&& initial
   ):
     connection_basic(io_context, std::move(socket), shared_state, ssl_support),
-    m_handler(this, check_and_get(shared_state).config, m_conn_context),
+    m_handler(this, check_and_get(shared_state), m_conn_context),
     m_connection_type(connection_type),
     m_io_context{io_context},
     m_conn_context(std::move(initial)),
@@ -1287,7 +1286,7 @@ namespace net_utils
 
   template<class t_protocol_handler>
   boosted_tcp_server<t_protocol_handler>::boosted_tcp_server( t_connection_type connection_type ) :
-    m_state(boost::make_shared<typename connection<t_protocol_handler>::shared_state>()),
+    m_state(std::make_shared<typename connection<t_protocol_handler>::shared_state>()),
     m_io_context_local_instance(new worker()),
     io_context_(m_io_context_local_instance->io_context),
     acceptor_(io_context_),
@@ -1306,7 +1305,7 @@ namespace net_utils
 
   template<class t_protocol_handler>
   boosted_tcp_server<t_protocol_handler>::boosted_tcp_server(boost::asio::io_context& extarnal_io_context, t_connection_type connection_type) :
-    m_state(boost::make_shared<typename connection<t_protocol_handler>::shared_state>()),
+    m_state(std::make_shared<typename connection<t_protocol_handler>::shared_state>()),
     io_context_(extarnal_io_context),
     acceptor_(io_context_),
     acceptor_ipv6(io_context_),

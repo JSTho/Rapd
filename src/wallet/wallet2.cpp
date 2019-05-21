@@ -583,7 +583,10 @@ std::unique_ptr<tools::wallet2> make_basic(const boost::program_options::variabl
   {
     const boost::string_ref real_daemon = boost::string_ref{daemon_address}.substr(0, daemon_address.rfind(':'));
 
+    /* If SSL or proxy is enabled, then a specific cert, CA or fingerprint must
+       be specified. This is specific to the wallet. */
     const bool verification_required =
+      ssl_options.verification != epee::net_utils::ssl_verification_t::none &&
       ssl_options.support == epee::net_utils::ssl_support_t::e_ssl_support_enabled;
 
     THROW_WALLET_EXCEPTION_IF(

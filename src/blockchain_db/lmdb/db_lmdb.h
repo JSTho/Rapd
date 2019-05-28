@@ -259,7 +259,7 @@ public:
 
   std::vector<bool> has_key_images(const epee::span<const crypto::key_image> img) const override;
 
-  void add_txpool_tx(const crypto::hash &txid, const cryptonote::blobdata &blob, const txpool_tx_meta_t& meta) override;
+  void add_txpool_tx(const crypto::hash &txid, const cryptonote::blobdata_ref &blob, const txpool_tx_meta_t& meta) override;
   void update_txpool_tx(const crypto::hash &txid, const txpool_tx_meta_t& meta) override;
   uint64_t get_txpool_tx_count(bool include_unrelayed_txes = true) const override;
   bool txpool_has_tx(const crypto::hash &txid) const override;
@@ -267,7 +267,7 @@ public:
   bool get_txpool_tx_meta(const crypto::hash& txid, txpool_tx_meta_t &meta) const override;
   bool get_txpool_tx_blob(const crypto::hash& txid, cryptonote::blobdata &bd) const override;
   cryptonote::blobdata get_txpool_tx_blob(const crypto::hash& txid) const override;
-  bool for_all_txpool_txes(std::function<bool(const crypto::hash&, const txpool_tx_meta_t&, const cryptonote::blobdata*)> f, bool include_blob = false, bool include_unrelayed_txes = true) const override;
+  bool for_all_txpool_txes(std::function<bool(const crypto::hash&, const txpool_tx_meta_t&, const cryptonote::blobdata_ref*)> f, bool include_blob = false, bool include_unrelayed_txes = true) const override;
 
   bool for_all_key_images(std::function<bool(const crypto::key_image&)>) const override;
   bool for_blocks_range(const uint64_t& h1, const uint64_t& h2, std::function<bool(uint64_t, const crypto::hash&, const cryptonote::block&)>) const override;

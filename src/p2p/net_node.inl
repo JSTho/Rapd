@@ -2014,9 +2014,21 @@ namespace nodetool
   }
 
   template<class t_payload_net_handler>
+  uint32_t node_server<t_payload_net_handler>::get_max_out_public_peers() const
+  {
+    return m_config.m_net_config.max_out_connection_count;
+  }
+
+  template<class t_payload_net_handler>
   void node_server<t_payload_net_handler>::delete_in_connections(size_t count)
   {
     m_net_server.get_config_object().del_in_connections(count);
+  }
+
+  template<class t_payload_net_handler>
+  uint32_t node_server<t_payload_net_handler>::get_max_in_public_peers() const
+  {
+    return m_config.m_net_config.max_in_connection_count;
   }
 
   template<class t_payload_net_handler>

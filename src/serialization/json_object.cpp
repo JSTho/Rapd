@@ -603,6 +603,7 @@ void toJsonValue(rapidjson::Writer<rapidjson::StringBuffer>& dest, const crypton
   INSERT_INTO_JSON_OBJECT(dest, incoming, info.incoming);
   INSERT_INTO_JSON_OBJECT(dest, localhost, info.localhost);
   INSERT_INTO_JSON_OBJECT(dest, local_ip, info.local_ip);
+  INSERT_INTO_JSON_OBJECT(dest, address_type, info.address_type);
 
   INSERT_INTO_JSON_OBJECT(dest, ip, info.ip);
   INSERT_INTO_JSON_OBJECT(dest, port, info.port);
@@ -640,6 +641,7 @@ void fromJsonValue(const rapidjson::Value& val, cryptonote::connection_info& inf
   GET_FROM_JSON_OBJECT(val, info.incoming, incoming);
   GET_FROM_JSON_OBJECT(val, info.localhost, localhost);
   GET_FROM_JSON_OBJECT(val, info.local_ip, local_ip);
+  GET_FROM_JSON_OBJECT(val, info.address_type, address_type);
 
   GET_FROM_JSON_OBJECT(val, info.ip, ip);
   GET_FROM_JSON_OBJECT(val, info.port, port);

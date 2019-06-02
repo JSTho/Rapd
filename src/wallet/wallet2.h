@@ -1455,6 +1455,7 @@ private:
     std::string m_device_name;
     bool m_use_dns;
     bool m_offline;
+    uint32_t m_rpc_version;
 
     // Light wallet
     bool m_light_wallet; /* sends view key to daemon for scanning */

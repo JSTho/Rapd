@@ -83,7 +83,7 @@
       catch (const std::exception &e) { MERROR("Failed to " << #callback_f << "(): " << e.what()); } \
       if (!res) \
       { \
-        LOG_ERROR("Failed to " << #callback_f << "()"); \
+        MERROR(m_conn_context << "Failed to " << #callback_f << "()"); \
         response_info.m_response_code = 500; \
         response_info.m_response_comment = "Internal Server Error"; \
         return true; \
@@ -114,7 +114,7 @@
       catch (const std::exception &e) { MERROR("Failed to " << #callback_f << "(): " << e.what()); } \
       if (!res) \
       { \
-        LOG_ERROR("Failed to " << #callback_f << "()"); \
+        MERROR(m_conn_context << "Failed to " << #callback_f << "()"); \
         response_info.m_response_code = 500; \
         response_info.m_response_comment = "Internal Server Error"; \
         return true; \

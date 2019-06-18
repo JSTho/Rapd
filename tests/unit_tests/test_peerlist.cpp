@@ -95,6 +95,26 @@ TEST(peer_list, rejects_ipv4_link_local_by_default)
   EXPECT_TRUE(white.empty());
 }
 
+// Nodes of the original XCash do not pass on that a peer lets others use its RPC server: their lists do
+// not take that away again.
+TEST(peer_list, the_rpc_port_of_a_peer_is_not_forgotten)
+{
+  nodetool::peerlist_manager plm;
+  ASSERT_TRUE(plm.init(nodetool::peerlist_types{}, false));
+  nodetool::peerlist_entry peer{epee::net_utils::ipv4_network_address{MAKE_IP(123, 45, 67, 89), 18080}, 1, 0};
+  for (const bool is_white: {false, true})
+    for (const std::pair<uint16_t, uint16_t> &named_known: {std::make_pair(18081, 18081), {0, 18081}, {18089, 18089}, {0, 18089}})
+    {
+      peer.rpc_port = named_known.first;
+      ASSERT_TRUE(is_white ? plm.append_with_peer_white(peer) : plm.append_with_peer_gray(peer));
+      std::vector<nodetool::peerlist_entry> gray, white;
+      plm.get_peerlist(gray, white);
+      ASSERT_EQ(is_white ? 0u : 1u, gray.size());
+      ASSERT_EQ(is_white ? 1u : 0u, white.size());
+      EXPECT_EQ(named_known.second, (is_white ? white : gray)[0].rpc_port);
+    }
+}
+
 TEST(peer_list, merge_peer_lists)
 {
   //([^ \t]*)\t([^ \t]*):([^ \t]*) \tlast_seen: d(\d+)\.h(\d+)\.m(\d+)\.s(\d+)\n

@@ -1392,6 +1392,17 @@ namespace nodetool
     std::list<peerlist_entry> peerlist_ = peerlist;
     if(!fix_time_delta(peerlist_, local_time, delta))
       return false;
+    // drop entries that cannot be connected to (address 0.0.0.0 or port 0)
+    for(auto it = peerlist_.begin(); it != peerlist_.end(); )
+    {
+      bool ignore = false;
+      if(it->adr.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
+      {
+        const epee::net_utils::ipv4_network_address &ipv4 = it->adr.template as<const epee::net_utils::ipv4_network_address>();
+        ignore = ipv4.ip() == 0 || ipv4.port() == 0;
+      }
+      if(ignore) it = peerlist_.erase(it); else ++it;
+    }
     LOG_DEBUG_CC(context, "REMOTE PEERLIST: TIME_DELTA: " << delta << ", remote peerlist size=" << peerlist_.size());
     LOG_DEBUG_CC(context, "REMOTE PEERLIST: " <<  print_peerlist_to_string(peerlist_));
     return m_peerlist.merge_peerlist(peerlist_);

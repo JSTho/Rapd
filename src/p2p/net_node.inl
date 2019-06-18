@@ -2266,11 +2266,13 @@ namespace nodetool
       return false;
     }
     std::vector<peerlist_entry> peerlist_ = peerlist;
-    // drop entries that cannot be connected to (address 0.0.0.0 or port 0)
+    // drop entries that cannot be connected to (address 0.0.0.0 or port 0) and loopback or local addresses
     for(auto it = peerlist_.begin(); it != peerlist_.end(); )
     {
       bool ignore = false;
-      if(it->adr.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
+      if(it->adr.is_loopback() || it->adr.is_local())
+        ignore = true;
+      else if(it->adr.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
       {
         const epee::net_utils::ipv4_network_address &ipv4 = it->adr.template as<const epee::net_utils::ipv4_network_address>();
         ignore = ipv4.ip() == 0 || ipv4.port() == 0;

@@ -42,34 +42,37 @@
 // other locks, and code holding those locks may itself log (deadlock otherwise).
 // When the level is disabled the expression is still evaluated (into a null
 // stream), so log statements keep any side effects they had before.
-#define XCASH_LOG_WRITE(level,cat,action,x) \
+#define XCASH_LOG_WRITE(level,cat,color,action,x) \
   do { \
     if (ELPP->vRegistry()->allowed(level, cat)) { \
       std::stringstream xcash_log_ss_; \
       xcash_log_ss_ << x; \
-      el::base::Writer(level, __FILE__, __LINE__, ELPP_FUNC, action).construct(1, cat) << xcash_log_ss_.str(); \
+      el::base::Writer(level, color, __FILE__, __LINE__, ELPP_FUNC, action).construct(1, cat) << xcash_log_ss_.str(); \
     } else { \
       std::ostream xcash_log_null_(nullptr); \
       xcash_log_null_ << x; \
     } \
   } while (0)
 
-#define MCFATAL(cat,x) XCASH_LOG_WRITE(el::Level::Fatal,cat,el::base::DispatchAction::NormalLog,x)
-#define MCERROR(cat,x) XCASH_LOG_WRITE(el::Level::Error,cat,el::base::DispatchAction::NormalLog,x)
-#define MCWARNING(cat,x) XCASH_LOG_WRITE(el::Level::Warning,cat,el::base::DispatchAction::NormalLog,x)
-#define MCINFO(cat,x) XCASH_LOG_WRITE(el::Level::Info,cat,el::base::DispatchAction::NormalLog,x)
-#define MCDEBUG(cat,x) XCASH_LOG_WRITE(el::Level::Debug,cat,el::base::DispatchAction::NormalLog,x)
-#define MCTRACE(cat,x) XCASH_LOG_WRITE(el::Level::Trace,cat,el::base::DispatchAction::NormalLog,x)
-#define MCLOG(level,cat,x) XCASH_LOG_WRITE(level,cat,el::base::DispatchAction::NormalLog,x)
-#define MCLOG_FILE(level,cat,x) XCASH_LOG_WRITE(level,cat,el::base::DispatchAction::FileOnlyLog,x)
+#define MCLOG_TYPE(level, cat, color, type, x) XCASH_LOG_WRITE(level,cat,color,type,x)
 
-#define MCLOG_COLOR(level,cat,color,x) MCLOG(level,cat,"\033[1;" color "m" << x << "\033[0m")
-#define MCLOG_RED(level,cat,x) MCLOG_COLOR(level,cat,"31",x)
-#define MCLOG_GREEN(level,cat,x) MCLOG_COLOR(level,cat,"32",x)
-#define MCLOG_YELLOW(level,cat,x) MCLOG_COLOR(level,cat,"33",x)
-#define MCLOG_BLUE(level,cat,x) MCLOG_COLOR(level,cat,"34",x)
-#define MCLOG_MAGENTA(level,cat,x) MCLOG_COLOR(level,cat,"35",x)
-#define MCLOG_CYAN(level,cat,x) MCLOG_COLOR(level,cat,"36",x)
+#define MCLOG(level, cat, color, x) XCASH_LOG_WRITE(level,cat,color,el::base::DispatchAction::NormalLog,x)
+#define MCLOG_FILE(level, cat, x) XCASH_LOG_WRITE(level,cat,el::Color::Default,el::base::DispatchAction::FileOnlyLog,x)
+
+#define MCFATAL(cat,x) MCLOG(el::Level::Fatal,cat, el::Color::Default, x)
+#define MCERROR(cat,x) MCLOG(el::Level::Error,cat, el::Color::Default, x)
+#define MCWARNING(cat,x) MCLOG(el::Level::Warning,cat, el::Color::Default, x)
+#define MCINFO(cat,x) MCLOG(el::Level::Info,cat, el::Color::Default, x)
+#define MCDEBUG(cat,x) MCLOG(el::Level::Debug,cat, el::Color::Default, x)
+#define MCTRACE(cat,x) MCLOG(el::Level::Trace,cat, el::Color::Default, x)
+
+#define MCLOG_COLOR(level,cat,color,x) MCLOG(level,cat,color,x)
+#define MCLOG_RED(level,cat,x) MCLOG_COLOR(level,cat,el::Color::Red,x)
+#define MCLOG_GREEN(level,cat,x) MCLOG_COLOR(level,cat,el::Color::Green,x)
+#define MCLOG_YELLOW(level,cat,x) MCLOG_COLOR(level,cat,el::Color::Yellow,x)
+#define MCLOG_BLUE(level,cat,x) MCLOG_COLOR(level,cat,el::Color::Blue,x)
+#define MCLOG_MAGENTA(level,cat,x) MCLOG_COLOR(level,cat,el::Color::Magenta,x)
+#define MCLOG_CYAN(level,cat,x) MCLOG_COLOR(level,cat,el::Color::Cyan,x)
 
 #define MLOG_RED(level,x) MCLOG_RED(level,XCASH_DEFAULT_LOG_CATEGORY,x)
 #define MLOG_GREEN(level,x) MCLOG_GREEN(level,XCASH_DEFAULT_LOG_CATEGORY,x)
@@ -84,7 +87,7 @@
 #define MINFO(x) MCINFO(XCASH_DEFAULT_LOG_CATEGORY,x)
 #define MDEBUG(x) MCDEBUG(XCASH_DEFAULT_LOG_CATEGORY,x)
 #define MTRACE(x) MCTRACE(XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MLOG(level,x) MCLOG(level,XCASH_DEFAULT_LOG_CATEGORY,x)
+#define MLOG(level,x) MCLOG(level,XCASH_DEFAULT_LOG_CATEGORY,el::Color::Default,x)
 
 #define MGINFO(x) MCINFO("global",x)
 #define MGINFO_RED(x) MCLOG_RED(el::Level::Info, "global",x)

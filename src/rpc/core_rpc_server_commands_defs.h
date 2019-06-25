@@ -1153,7 +1153,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
     uint64_t last_seen;
     uint16_t rpc_port;
 
-    public_node() = delete;
+    public_node(): last_seen(0), rpc_port(0) {}
 
     public_node(const peer &peer)
       : host(peer.host), last_seen(peer.last_seen), rpc_port(peer.rpc_port)

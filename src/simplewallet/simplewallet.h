@@ -255,6 +255,7 @@ namespace cryptonote
     bool lock(const std::vector<std::string>& args);
     bool show_qr_code(const std::vector<std::string> &args);
     bool net_stats(const std::vector<std::string>& args);
+    bool public_nodes(const std::vector<std::string>& args);
     bool welcome(const std::vector<std::string>& args);
     bool version(const std::vector<std::string>& args);
     bool clear(const std::vector<std::string>& args);

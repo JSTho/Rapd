@@ -1394,6 +1394,29 @@ TEST_F(db_errors, a_block_template_for_others_does_not_show_what_is_kept_back)
   }
 }
 
+// Whoever asks for a block template once more gets the last one with a new time. That may not be earlier than the chain allows, although
+// the clock of this node is behind those of the others.
+TEST_F(db_errors, a_block_template_that_was_kept_can_become_a_block)
+{
+  const uint64_t later = time(NULL) + CRYPTONOTE_BLOCK_FUTURE_TIME_LIMIT / 2;
+  for (size_t i = 0; i < BLOCKCHAIN_TIMESTAMP_CHECK_WINDOW / 2 + 1; ++i)
+  {
+    made m = make({});
+    m.b.timestamp = later;
+    m.b.invalidate_hashes();
+    ASSERT_EQ(give({entry(m)}), "");
+  }
+  made m;
+  for (size_t i = 0; i < 2; ++i)
+  {
+    difficulty_type difficulty;
+    uint64_t height, reward;
+    ASSERT_TRUE(m_chain.create_block_template(m.b, m_miner.get_keys().m_account_address, difficulty, height, reward, ""));
+    EXPECT_GE(m.b.timestamp, later);
+  }
+  EXPECT_EQ(give({entry(m)}), "");
+}
+
 // The database takes no miner transaction with such an output. That is the block's fault, and not an error of this node
 TEST_F(db_errors, a_block_that_the_database_would_refuse_is_a_bad_one)
 {

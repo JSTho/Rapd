@@ -357,7 +357,7 @@ namespace nodetool
     net_server m_net_server;
     boost::uuids::uuid m_network_id;
 
-    std::map<epee::net_utils::network_address, time_t> m_conn_fails_cache;
+    std::map<std::string, time_t> m_conn_fails_cache;
     epee::critical_section m_conn_fails_cache_lock;
 
     pending_pingbacks m_pending_pingbacks;

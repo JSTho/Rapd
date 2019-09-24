@@ -786,6 +786,13 @@ namespace cryptonote
      uint64_t prevalidate_block_hashes(uint64_t height, const std::vector<crypto::hash> &hashes);
 
      /**
+      * @brief checks whether a given block height is included in the precompiled block hash area
+      *
+      * @param height the height to check for
+      */
+     bool is_within_compiled_block_hash_area(uint64_t height) const;
+
+     /**
       * @brief get free disk space on the blockchain partition
       *
       * @return free space in bytes

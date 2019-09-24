@@ -85,6 +85,7 @@ public:
   bool fluffy_blocks_enabled() const { return false; }
   uint64_t prevalidate_block_hashes(uint64_t height, const std::vector<crypto::hash> &hashes) { return 0; }
   bool pad_transactions() { return false; }
+  bool is_within_compiled_block_hash_area(uint64_t height) const { return false; }
   void stop() {}
 };
 

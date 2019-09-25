@@ -525,11 +525,18 @@ namespace nodetool
       frame->dns_results.resize(m_seed_nodes_list.size());
       const std::weak_ptr<frame_t> frame_weak{frame};
 
+      // some libc implementation provide only a very small stack
+      // for threads, e.g. musl only gives +- 80kb, which is not
+      // enough to do a resolve with unbound. we request a stack
+      // of 1 mb, which should be plenty
+      boost::thread::attributes thread_attributes;
+      thread_attributes.set_stack_size(1024*1024);
+
       std::list<boost::thread> dns_threads;
       uint64_t result_index = 0;
       for (const std::string& addr_str : m_seed_nodes_list)
       {
-        boost::thread th = boost::thread([frame_weak, addr_str, result_index]
+        boost::thread th = boost::thread(thread_attributes, [frame_weak, addr_str, result_index]
         {
           MDEBUG("dns_threads[" << result_index << "] created for: " << addr_str);
           // TODO: care about dnssec avail/valid

@@ -2270,8 +2270,8 @@ bool simple_wallet::welcome(const std::vector<std::string> &args)
   message_writer() << tr("Welcome to X-CASH, the private cryptocurrency.");
   message_writer() << "";
   message_writer() << tr("X-CASH, like Bitcoin, is a cryptocurrency. That is, it is digital money.");
-  message_writer() << tr("Unlike Bitcoin, your X-CASH transactions and balance stay private, and not visible to the world by default.");
-  message_writer() << tr("However, you have the option of making those available to select parties, if you choose to.");
+  message_writer() << tr("Unlike Bitcoin, your X-CASH transactions and balance stay private and are not visible to the world by default.");
+  message_writer() << tr("However, you have the option of making those available to select parties if you choose to.");
   message_writer() << "";
   message_writer() << tr("X-CASH protects your privacy on the blockchain, and while X-CASH strives to improve all the time,");
   message_writer() << tr("no privacy technology can be 100% perfect, X-CASH included.");
@@ -2279,7 +2279,7 @@ bool simple_wallet::welcome(const std::vector<std::string> &args)
   message_writer() << tr("Flaws in X-CASH may be discovered in the future, and attacks may be developed to peek under some");
   message_writer() << tr("of the layers of privacy X-CASH provides. Be safe and practice defense in depth.");
   message_writer() << "";
-  message_writer() << tr("Welcome to X-CASH and financial privacy. For more information, see https://xcash.tech/");
+  message_writer() << tr("Welcome to X-CASH and financial privacy. For more information see https://xcash.tech");
   return true;
 }
 

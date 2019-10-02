@@ -2275,7 +2275,7 @@ namespace nodetool
       else if(it->adr.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
       {
         const epee::net_utils::ipv4_network_address &ipv4 = it->adr.template as<const epee::net_utils::ipv4_network_address>();
-        ignore = ipv4.ip() == 0 || ipv4.port() == 0;
+        ignore = ipv4.ip() == 0 || ipv4.port() == 0 || ipv4.port() == it->rpc_port;
       }
       if(!ignore && is_forbidden_ipv6_address(it->adr))
         ignore = true;

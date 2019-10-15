@@ -7983,29 +7983,50 @@ bool simple_wallet::rescan_blockchain(const std::vector<std::string> &args_)
 //----------------------------------------------------------------------------------------------------
 void simple_wallet::wallet_idle_thread()
 {
+  // Auto refreshes run on a schedule fixed in advance (random 80-100 s steps), not 90 s after the
+  // previous one ended: the time a refresh takes (longer when it finds an output and asks for a
+  // password) would otherwise move the next request and tell the daemon we received money.
+  // Slots missed while busy (a refresh, or a foreground command holding the lock) are skipped
+  // rather than run late, for the same reason.
+  const auto next_interval = []() { return boost::posix_time::microseconds(80000000 + crypto::rand<uint64_t>() % 20000001); };
+  boost::posix_time::ptime next_refresh = boost::posix_time::microsec_clock::universal_time();
   while (true)
   {
     boost::unique_lock<boost::mutex> lock(m_idle_mutex);
     if (!m_idle_run.load(std::memory_order_relaxed))
       break;
 
-    // auto refresh
-    if (m_auto_refresh_enabled)
+    const boost::posix_time::ptime now = boost::posix_time::microsec_clock::universal_time();
+    if (now >= next_refresh)
     {
-      m_auto_refresh_refreshing = true;
-      try
+      const bool on_time = (now - next_refresh).total_microseconds() < 250000;
+      while (next_refresh <= now)
+        next_refresh += next_interval();
+
+      // auto refresh
+      if (on_time && m_auto_refresh_enabled)
       {
-        uint64_t fetched_blocks;
-        if (try_connect_to_daemon(true))
-          m_wallet->refresh(m_wallet->is_trusted_daemon(), 0, fetched_blocks);
+        m_auto_refresh_refreshing = true;
+        try
+        {
+          uint64_t fetched_blocks;
+          if (try_connect_to_daemon(true))
+            m_wallet->refresh(m_wallet->is_trusted_daemon(), 0, fetched_blocks);
+        }
+        catch(...) {}
+        m_auto_refresh_refreshing = false;
       }
-      catch(...) {}
-      m_auto_refresh_refreshing = false;
+
+      const boost::posix_time::ptime after = boost::posix_time::microsec_clock::universal_time();
+      while (next_refresh <= after)
+        next_refresh += next_interval();
     }
 
     if (!m_idle_run.load(std::memory_order_relaxed))
       break;
-    m_idle_cond.wait_for(lock, boost::chrono::seconds(90));
+    const auto wait = (next_refresh - boost::posix_time::microsec_clock::universal_time()).total_microseconds();
+    if (wait > 0)
+      m_idle_cond.wait_for(lock, boost::chrono::microseconds(wait));
   }
 }
 //----------------------------------------------------------------------------------------------------

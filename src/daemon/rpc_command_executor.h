@@ -153,6 +153,8 @@ public:
     const std::string &password);
 
   bool pop_blocks(uint64_t num_blocks);
+
+  bool flush_cache(bool bad_txs);
 };
 
 } // namespace daemonize

@@ -912,7 +912,9 @@ PRAGMA_WARNING_DISABLE_VS(4355)
     boost::asio::ip::tcp::resolver::query query(address, boost::lexical_cast<std::string>(port), boost::asio::ip::tcp::resolver::query::canonical_name);
     boost::asio::ip::tcp::endpoint endpoint = *resolver.resolve(query);
     acceptor_.open(endpoint.protocol());
-    acceptor_.set_option(boost::asio::ip::tcp::acceptor::linger(true, 0));
+#if !defined(_WIN32)
+    acceptor_.set_option(boost::asio::ip::tcp::acceptor::reuse_address(true));
+#endif
     acceptor_.bind(endpoint);
     acceptor_.listen();
     boost::asio::ip::tcp::endpoint binded_endpoint = acceptor_.local_endpoint();

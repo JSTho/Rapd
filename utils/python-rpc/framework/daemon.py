@@ -249,3 +249,21 @@ class Daemon(object):
             'id': '0'
         }
         return self.rpc.send_json_rpc_request(set_bans)
+
+    def banned(self, address = ''):
+        banned = {
+            'method': 'banned',
+            'params': {
+                'address': address
+            },
+            'jsonrpc': '2.0',
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(banned)
+
+    def get_public_nodes(self, gray = False, white = True):
+        get_public_nodes = {
+            'gray': gray,
+            'white': white,
+        }
+        return self.rpc.send_request('/get_public_nodes', get_public_nodes)

@@ -32,5 +32,5 @@ set(net_headers error.h host.h i2p_address.h parse.h socks.h socks_connect.h tor
     zmq.h)
 
 xcash_add_library(net ${net_sources} ${net_headers})
-target_link_libraries(net common epee cncrypto ${Boost_ASIO_LIBRARY})
+target_link_libraries(net common epee cncrypto ${ZMQ_LIB} ${Boost_ASIO_LIBRARY})
 

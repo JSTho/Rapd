@@ -2212,7 +2212,7 @@ namespace tools
 
     try
     {
-      res.signature = m_wallet->sign(req.data);
+      res.signature = m_wallet->sign(req.data, {req.account_index, req.address_index});
     }
     catch (...)
     {

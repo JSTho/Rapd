@@ -1479,7 +1479,10 @@ namespace nodetool
       }
       if(!ignore && !is_remote_host_allowed(it->adr))
         ignore = true;
-      if(ignore) it = peerlist_.erase(it); else ++it;
+      if(ignore) { it = peerlist_.erase(it); continue; }
+      // the remote's last seen time is not ours to trust: fresh-looking entries would outlast real ones in the gray list
+      it->last_seen = 0;
+      ++it;
     }
     LOG_DEBUG_CC(context, "REMOTE PEERLIST: TIME_DELTA: " << delta << ", remote peerlist size=" << peerlist_.size());
     LOG_DEBUG_CC(context, "REMOTE PEERLIST: " <<  print_peerlist_to_string(peerlist_));

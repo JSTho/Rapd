@@ -28,10 +28,12 @@
 #include "zmq_server.h"
 
 #include <boost/asio/ip/address.hpp>
+#include <boost/utility/string_ref.hpp>
 #include <chrono>
 #include <cstdint>
 #include <system_error>
 
+#include "byte_slice.h"
 #include "rpc/message.h"
 
 namespace cryptonote
@@ -104,7 +106,7 @@ void ZmqServer::serve()
         if (message == net::zmq::make_error_code(EMSGSIZE))
         {
           MERROR("ZMQ-RPC request exceeds maximum message size");
-          XCASH_UNWRAP(net::zmq::send(epee::strspan<std::uint8_t>(REQUEST_TOO_LARGE()), socket.get()));
+          XCASH_UNWRAP(net::zmq::send(REQUEST_TOO_LARGE(), socket.get()));
         }
         else if (message == net::zmq::make_error_code(ETERM))
           XCASH_THROW(message.error(), "ZMQ-RPC context terminated");
@@ -117,10 +119,11 @@ void ZmqServer::serve()
         MDEBUG("Received RPC request");
       else
         MDEBUG("Received RPC request: \"" << *message << "\"");
-      const std::string& response = handler.handle(*message);
+      epee::byte_slice response = handler.handle(*message);
 
-      XCASH_UNWRAP(net::zmq::send(epee::strspan<std::uint8_t>(response), socket.get()));
-      MDEBUG("Sent RPC reply: \"" << response << "\"");
+      const boost::string_ref response_view{reinterpret_cast<const char*>(response.data()), response.size()};
+      MDEBUG("Sending RPC reply: \"" << response_view << "\"");
+      XCASH_UNWRAP(net::zmq::send(std::move(response), socket.get()));
     }
   }
   catch (const std::system_error& e)

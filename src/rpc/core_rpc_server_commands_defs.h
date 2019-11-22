@@ -314,6 +314,7 @@ namespace cryptonote
       bool double_spend_seen;
       uint64_t block_height;
       uint64_t block_timestamp;
+      uint64_t received_timestamp;
       std::vector<uint64_t> output_indices;
       bool relayed;
 
@@ -332,6 +333,7 @@ namespace cryptonote
         else
         {
           KV_SERIALIZE(relayed)
+          KV_SERIALIZE(received_timestamp)
         }
       END_KV_SERIALIZE_MAP()
     };

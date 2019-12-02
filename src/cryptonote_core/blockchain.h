@@ -997,6 +997,11 @@ namespace cryptonote
      * @param nblocks number of blocks to be removed
      */
     void pop_blocks(uint64_t nblocks);
+
+    /**
+     * @brief flush the invalid blocks set
+     */
+    void flush_invalid_blocks();
   private:
 
     // TODO: evaluate whether or not each of these typedefs are left over from blockchain_storage

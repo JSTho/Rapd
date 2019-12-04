@@ -65,6 +65,7 @@ namespace nodetool
     uint32_t support_flags;
     bool m_in_timedsync;
     bool is_ping;
+    std::set<epee::net_utils::network_address> sent_addresses;
   };
 
   // Pingbacks a peer can make this node start: one per host, at most four per /24 and 64 in total.

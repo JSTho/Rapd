@@ -6062,6 +6062,14 @@ bool simple_wallet::refresh_main(uint64_t start_height, enum ResetType reset, bo
     if (is_init)
       print_accounts();
     show_balance_unlocked();
+
+    const uint64_t rfbh = m_wallet->get_refresh_from_block_height();
+    std::string err;
+    const uint64_t dh = m_wallet->get_daemon_blockchain_height(err);
+    if (err.empty() && rfbh > dh)
+    {
+      message_writer(console_color_yellow, false) << tr("The wallet's refresh-from-block-height setting is higher than the daemon's height: this may mean your wallet will skip over transactions");
+    }
   }
   catch (const tools::error::daemon_busy&)
   {

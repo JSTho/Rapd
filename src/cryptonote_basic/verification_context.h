@@ -47,7 +47,6 @@ namespace cryptonote
     bool m_too_big;
     bool m_overspend;
     bool m_fee_too_low;
-    bool m_not_rct;
     bool m_no_drop_offense; // the tx is refused, but relaying it is not an offense by the peer
   };
 

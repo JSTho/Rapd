@@ -47,6 +47,9 @@
 #include "net/dandelionpp.h"
 #include "p2p/net_node.h"
 
+#undef XCASH_DEFAULT_LOG_CATEGORY
+#define XCASH_DEFAULT_LOG_CATEGORY "net.p2p.tx"
+
 namespace cryptonote
 {
 namespace levin
@@ -246,6 +249,8 @@ namespace levin
 
         if (!channel.connection.is_nil())
           channel.queue.push_back(std::move(message_));
+        else if (destination_ == 0 && zone_->connection_count == 0)
+          MWARNING("Unable to send transaction(s) over anonymity network - no available outbound connections");
       }
     };
 
@@ -289,6 +294,9 @@ namespace levin
             connections.emplace_back(context.m_connection_id);
           return true;
         });
+
+        if (connections.empty())
+          MWARNING("Unable to send transaction(s), no available connections");
 
         for (const boost::uuids::uuid& connection : connections)
           zone_->p2p->send(message_.clone(), connection);
@@ -447,7 +455,12 @@ namespace levin
           {
             channel.active = nullptr;
             channel.connection = boost::uuids::nil_uuid();
-            boost::asio::post(zone_->strand, update_channels{zone_, get_out_connections(*zone_->p2p)});
+
+            auto connections = get_out_connections(*zone_->p2p);
+            if (connections.empty())
+              MWARNING("Lost all outbound connections to anonymity network - currently unable to send transaction(s)");
+
+            boost::asio::post(zone_->strand, update_channels{zone_, std::move(connections)});
           }
         }
 

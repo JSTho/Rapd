@@ -37,10 +37,12 @@
 #include "misc_log_ex.h"
 #include "daemon/daemon.h"
 #include "rpc/daemon_handler.h"
+#include "rpc/zmq_pub.h"
 #include "rpc/zmq_server.h"
 
 #include "common/password.h"
 #include "common/util.h"
+#include "cryptonote_basic/events.h"
 #include "daemon/core.h"
 #include "daemon/p2p.h"
 #include "daemon/protocol.h"
@@ -65,7 +67,7 @@ namespace
   void verify_zmq_rpc_bind(const boost::program_options::variables_map& vm)
   {
     std::string bind_ip = command_line::get_arg(vm, daemon_args::arg_zmq_rpc_bind_ip);
-    // ZmqServer::addTCPSocket binds an empty address to every interface.
+    // init_rpc binds an empty address to every interface.
     if (bind_ip.empty())
       bind_ip = "0.0.0.0";
 
@@ -101,6 +103,17 @@ namespace
 #endif
 }
 
+struct zmq_internals
+{
+  explicit zmq_internals(t_core& core, t_p2p& p2p, const bool restricted)
+    : rpc_handler{core.get(), p2p.get(), restricted}
+    , server{rpc_handler, restricted}
+  {}
+
+  cryptonote::rpc::DaemonHandler rpc_handler;
+  cryptonote::rpc::ZmqServer server;
+};
+
 struct t_internals {
 private:
   t_protocol protocol;
@@ -109,6 +122,7 @@ public:
   t_p2p p2p;
   t_temp_consensus temp_consensus;
   std::vector<std::unique_ptr<t_rpc>> rpcs;
+  std::unique_ptr<zmq_internals> zmq;
 
   t_internals(
       boost::program_options::variables_map const & vm
@@ -117,6 +131,7 @@ public:
     , protocol{vm, core, command_line::get_arg(vm, cryptonote::arg_offline)}
     , p2p{vm, protocol}
     , temp_consensus{vm, core}
+    , zmq{nullptr}
   {
     // Handle circular dependencies
     protocol.set_p2p_endpoint(p2p.get());
@@ -146,6 +161,26 @@ public:
     if (!command_line::get_arg(vm, daemon_args::arg_zmq_rpc_disabled))
     {
       verify_zmq_rpc_bind(vm);
+
+      const bool restricted = command_line::get_arg(vm, daemon_args::arg_restricted_zmq_rpc);
+      zmq.reset(new zmq_internals{core, p2p, restricted});
+
+      const std::string zmq_port = command_line::get_arg(vm, daemon_args::arg_zmq_rpc_bind_port);
+      const std::string zmq_address = command_line::get_arg(vm, daemon_args::arg_zmq_rpc_bind_ip);
+
+      if (!zmq->server.init_rpc(zmq_address, zmq_port))
+        throw std::runtime_error{"Failed to add TCP socket(" + zmq_address + ":" + zmq_port + ") to ZMQ RPC Server"};
+
+      std::shared_ptr<cryptonote::listener::zmq_pub> shared;
+      const std::vector<std::string> zmq_pub = command_line::get_arg(vm, daemon_args::arg_zmq_pub);
+      if (!zmq_pub.empty() && !(shared = zmq->server.init_pub(epee::to_span(zmq_pub))))
+        throw std::runtime_error{"Failed to initialize zmq_pub"};
+
+      if (shared)
+      {
+        core.get().get_blockchain_storage().add_block_notify(cryptonote::listener::zmq_pub::chain_main{shared});
+        core.get().set_txpool_listener(cryptonote::listener::zmq_pub::txpool_add{shared});
+      }
     }
     else
     {
@@ -187,10 +222,6 @@ t_daemon::t_daemon(
   : mp_internals{new t_internals{vm}},
   public_rpc_port(public_rpc_port)
 {
-  zmq_rpc_bind_port = command_line::get_arg(vm, daemon_args::arg_zmq_rpc_bind_port);
-  zmq_rpc_bind_address = command_line::get_arg(vm, daemon_args::arg_zmq_rpc_bind_ip);
-  zmq_rpc_disabled = command_line::get_arg(vm, daemon_args::arg_zmq_rpc_disabled);
-  zmq_rpc_restricted = command_line::get_arg(vm, daemon_args::arg_restricted_zmq_rpc);
 }
 
 t_daemon::~t_daemon() = default;
@@ -203,10 +234,6 @@ t_daemon::t_daemon(t_daemon && other)
     mp_internals = std::move(other.mp_internals);
     other.mp_internals.reset(nullptr);
     public_rpc_port = other.public_rpc_port;
-    zmq_rpc_bind_address = std::move(other.zmq_rpc_bind_address);
-    zmq_rpc_bind_port = std::move(other.zmq_rpc_bind_port);
-    zmq_rpc_disabled = other.zmq_rpc_disabled;
-    zmq_rpc_restricted = other.zmq_rpc_restricted;
   }
 }
 
@@ -218,10 +245,6 @@ t_daemon & t_daemon::operator=(t_daemon && other)
     mp_internals = std::move(other.mp_internals);
     other.mp_internals.reset(nullptr);
     public_rpc_port = other.public_rpc_port;
-    zmq_rpc_bind_address = std::move(other.zmq_rpc_bind_address);
-    zmq_rpc_bind_port = std::move(other.zmq_rpc_bind_port);
-    zmq_rpc_disabled = other.zmq_rpc_disabled;
-    zmq_rpc_restricted = other.zmq_rpc_restricted;
   }
   return *this;
 }
@@ -293,31 +316,8 @@ bool t_daemon::run(bool interactive)
       rpc_commands->start_handling(std::bind(&daemonize::t_daemon::stop_p2p, this));
     }
 
-    cryptonote::rpc::DaemonHandler rpc_daemon_handler(mp_internals->core.get(), mp_internals->p2p.get(), zmq_rpc_restricted);
-    cryptonote::rpc::ZmqServer zmq_server(rpc_daemon_handler, zmq_rpc_restricted);
-
-    if (!zmq_rpc_disabled)
-    {
-      if (!zmq_server.addTCPSocket(zmq_rpc_bind_address, zmq_rpc_bind_port))
-      {
-        LOG_ERROR(std::string("Failed to add TCP Socket (") + zmq_rpc_bind_address
-            + ":" + zmq_rpc_bind_port + ") to ZMQ RPC Server");
-
-        if (rpc_commands)
-          rpc_commands->stop_handling();
-
-        for(auto& rpc : mp_internals->rpcs)
-          rpc->stop();
-
-        return false;
-      }
-
-      MINFO("Starting ZMQ server...");
-      zmq_server.run();
-
-      MINFO(std::string("ZMQ server started at ") + zmq_rpc_bind_address
-            + ":" + zmq_rpc_bind_port + ".");
-    }
+    if (mp_internals->zmq)
+      mp_internals->zmq->server.run();
     else
       MINFO("ZMQ server disabled");
 
@@ -332,8 +332,8 @@ bool t_daemon::run(bool interactive)
     if (rpc_commands)
       rpc_commands->stop_handling();
 
-    if (!zmq_rpc_disabled)
-      zmq_server.stop();
+    if (mp_internals->zmq)
+      mp_internals->zmq->server.stop();
 
     // Stop temporary consensus services
     mp_internals->temp_consensus.stop();

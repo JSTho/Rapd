@@ -198,11 +198,6 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 
 #define RPC_IP_FAILS_BEFORE_BLOCK                       3
 
-// The remote debug commands (COMMAND_REQUEST_STAT_INFO, COMMAND_REQUEST_NETWORK_STATE,
-// COMMAND_REQUEST_PEER_ID) are disabled: their proof of trust is checked against an all-zero
-// public key, which is a small-order point, so anyone can forge it. Monero removed them in aa93e3886.
-// #define ALLOW_DEBUG_COMMANDS
-
 #define CRYPTONOTE_NAME                         "X-CASH"
 #define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "X-CASH_data.mdb"
 #define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "X-CASH_lock.mdb"
@@ -359,7 +354,6 @@ namespace config
   uint8_t const FEE_CALCULATION_MAX_RETRIES = 10;
   uint64_t const DEFAULT_DUST_THRESHOLD = ((uint64_t)2000); // 2 * pow(10, 6)
   uint64_t const BASE_REWARD_CLAMP_THRESHOLD = ((uint64_t)100); // pow(10, 2)
-  std::string const P2P_REMOTE_DEBUG_TRUSTED_PUB_KEY = "0000000000000000000000000000000000000000000000000000000000000000";
 
   uint64_t const CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX = 0x5c134;
   uint64_t const CRYPTONOTE_PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX = 0x3fc134;

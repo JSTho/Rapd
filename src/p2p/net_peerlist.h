@@ -44,6 +44,7 @@
 #include <boost/range/adaptor/reversed.hpp>
 
 
+#include "crypto/crypto.h"
 #include "cryptonote_config.h"
 #include "crypto/crypto.h"
 #include "net/enums.h"

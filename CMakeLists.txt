@@ -56,6 +56,8 @@ message(STATUS "CMake version ${CMAKE_VERSION}")
 
 project(xcash)
 
+include(FindCcache) # Has to be included after the project() macro, to be able to read the CXX variable.
+
 function (die msg)
   if (NOT WIN32)
     string(ASCII 27 Esc)

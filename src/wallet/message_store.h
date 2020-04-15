@@ -46,6 +46,7 @@
 #include "serialization/crypto.h"
 #include "serialization/string.h"
 #include "serialization/containers.h"
+#include "net/abstract_http_client.h"
 #include "message_transporter.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
@@ -270,7 +271,8 @@ namespace mms
   class message_store
   {
   public:
-    message_store();
+    message_store(std::unique_ptr<epee::net_utils::http::abstract_http_client> http_client);
+
     // Initialize and start to use the MMS, set the first signer, this wallet itself
     // Filename, if not null and not empty, is used to create the ".mms" file
     // reset it if already used, with deletion of all signers and messages

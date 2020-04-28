@@ -88,7 +88,8 @@ set(common_private_headers
   aligned.h
   blocking_tcp_client.h
   timings.h
-  combinator.h)
+  combinator.h
+  utf8.h)
 
 xcash_private_headers(common
   ${common_private_headers})

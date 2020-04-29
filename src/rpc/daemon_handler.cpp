@@ -99,7 +99,8 @@ namespace rpc
       {u8"hard_fork_info", handle_message<HardForkInfo>},
       {u8"key_images_spent", handle_message<KeyImagesSpent>},
       {u8"save_bc", handle_message<SaveBC>},
-      {u8"send_raw_tx", handle_message<SendRawTxHex>},
+      {u8"send_raw_tx", handle_message<SendRawTx>},
+      {u8"send_raw_tx_hex", handle_message<SendRawTxHex>},
       {u8"set_log_level", handle_message<SetLogLevel>},
     };
   } // anonymous

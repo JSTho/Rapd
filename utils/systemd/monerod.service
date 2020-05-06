@@ -7,6 +7,8 @@ User=xcash
 Group=xcash
 WorkingDirectory=~
 RuntimeDirectory=xcash
+StateDirectory=xcash
+LogsDirectory=xcash
 
 # Clearnet config
 #

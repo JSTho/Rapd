@@ -91,12 +91,14 @@ static void validate_id_field(const rapidjson::Value& src)
     throw cryptonote::json::WRONG_TYPE("Expected string, number or null");
 }
 
-FullMessage::FullMessage(const std::string& json_string, bool request)
+FullMessage::FullMessage(std::string&& json_string, bool request)
+  : contents(std::move(json_string)), doc()
 {
-  // parse the whole buffer: a NUL must not end the document early, and nothing may follow the document
-  rapidjson::MemoryStream stream{json_string.data(), json_string.size()};
-  doc.ParseStream<rapidjson::kParseIterativeFlag>(stream);
-  if (doc.HasParseError() || stream.Tell() != json_string.size() || !doc.IsObject())
+  /* Insitu parsing does not copy data from `contents` to DOM,
+     accelerating string heavy content. */
+  rapidjson::InsituStringStream stream{std::addressof(contents[0])};
+  doc.ParseStream<rapidjson::kParseIterativeFlag | rapidjson::kParseInsituFlag>(stream);
+  if (doc.HasParseError() || stream.Tell() != contents.size() || !doc.IsObject())
   {
     throw cryptonote::json::PARSE_FAIL();
   }

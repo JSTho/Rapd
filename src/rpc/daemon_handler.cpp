@@ -901,7 +901,7 @@ namespace rpc
     return true;
   }
 
-  epee::byte_slice DaemonHandler::handle(const std::string& request)
+  epee::byte_slice DaemonHandler::handle(std::string&& request)
   {
     if (m_restricted)
         MDEBUG("Handling RPC request");
@@ -910,7 +910,7 @@ namespace rpc
 
     try
     {
-      FullMessage req_full(request, true);
+      FullMessage req_full(std::move(request), true);
 
       const std::string request_type = req_full.getRequestType();
       if (m_restricted && is_blocked_in_restricted_mode(request_type))

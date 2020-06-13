@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -83,6 +84,7 @@ namespace
     chain seen, written;
     std::thread::id writer;
     mutable std::function<void()> after_the_top;    // somebody has asked for the top (once)
+    mutable size_t blocks_read = 0;
 
     explicit chain_db(const chain &c): seen(c) { m_open = true; }
     const chain &now() const { return writer == std::this_thread::get_id() ? written : seen; }
@@ -113,7 +115,7 @@ namespace
       return b;
     }
     virtual uint8_t get_hard_fork_version(uint64_t height) const override { return height ? 10 : 1; }
-    virtual uint64_t get_block_timestamp(const uint64_t &height) const override { return now().timestamps.at(height); }
+    virtual uint64_t get_block_timestamp(const uint64_t &height) const override { ++blocks_read; return now().timestamps.at(height); }
     virtual cryptonote::difficulty_type get_block_cumulative_difficulty(const uint64_t &height) const override { return now().cumulative_difficulties.at(height); }
   };
 
@@ -138,6 +140,7 @@ namespace
       ASSERT_EQ(m_node.blockchain.get_current_hard_fork_version(), 10);
     }
     cryptonote::difficulty_type ask() { return m_node.blockchain.get_difficulty_for_next_block(); }
+    cryptonote::difficulty_type ask_in_another_thread() { return std::async(std::launch::async, [this]() { return ask(); }).get(); }
   };
 
   // the version 8 algorithm on a chain of blocks of difficulty 30000000 with the given solve times
@@ -198,4 +201,43 @@ TEST_F(next_difficulty_at_a_new_version, belongs_to_the_chain_that_it_was_worked
   // (the block was taken back)
   m_db->seen = m_first;
   EXPECT_EQ(ask(), m_first.next(10));
+}
+
+typedef next_difficulty<10 * BLOCKS> next_difficulty_in_a_batch;
+
+// The node goes over to another branch, and other threads do not see that before the batch ends. If one of them asks in between, it gets
+// the difficulty of the chain that it sees. The blocks that this was worked out from are not taken for blocks of the new branch.
+TEST_F(next_difficulty_in_a_batch, goes_by_the_blocks_of_its_own_chain)
+{
+  const chain shorter = m_first.without(1).with(1, 600), branch = shorter.with(1, 600), longer = branch.with(1, 60);
+  // (the last block of the branch on top of the blocks of the other chain)
+  ASSERT_NE(branch.next(10), m_first.with(1, branch.timestamps.back() - m_first.timestamps.back()).next(10));
+  for (const bool writer_asks: {false, true})
+  {
+    SCOPED_TRACE(writer_asks);
+    m_db->seen = m_first;
+    EXPECT_EQ(ask(), m_first.next(10));
+    m_node.blockchain.prepare_handle_incoming_blocks({cryptonote::block_complete_entry()});
+    ASSERT_EQ(m_db->writer, std::this_thread::get_id());
+    // (a block that does not stand on the top: with it the node can go over to its branch)
+    cryptonote::block_verification_context bvc{};
+    EXPECT_FALSE(m_node.blockchain.add_new_block(cryptonote::block(), bvc));
+    m_db->written = shorter;
+    EXPECT_EQ(ask(), shorter.next(10));
+    EXPECT_EQ(ask_in_another_thread(), m_first.next(10));
+    m_db->written = branch;
+    if (writer_asks)
+    {
+      EXPECT_EQ(ask(), branch.next(10));
+      EXPECT_EQ(ask_in_another_thread(), m_first.next(10));
+    }
+    EXPECT_TRUE(m_node.blockchain.cleanup_handle_incoming_blocks());
+    ASSERT_EQ(m_db->seen.top(), branch.top());
+    EXPECT_EQ(ask(), branch.next(10));
+    // from now on only the new block is read each time
+    m_db->seen = longer;
+    m_db->blocks_read = 0;
+    EXPECT_EQ(ask(), longer.next(10));
+    EXPECT_EQ(m_db->blocks_read, 1);
+  }
 }

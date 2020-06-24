@@ -65,7 +65,7 @@
 #include "cryptonote_core.h"
 #include "ringct/rctSigs.h"
 #include "serialization/binary_utils.h"
-#include "serialization/container.h"
+#include "serialization/containers.h"
 #include "common/perf_timer.h"
 #include "common/notify.h"
 

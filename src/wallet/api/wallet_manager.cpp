@@ -332,6 +332,11 @@ std::tuple<bool, std::string, std::string, std::string, std::string> WalletManag
 }
 */
 
+bool WalletManagerImpl::setProxy(const std::string &address)
+{
+    return m_http_client.set_proxy(address);
+}
+
 ///////////////////// WalletManagerFactory implementation //////////////////////
 WalletManager *WalletManagerFactory::getWalletManager()
 {

@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/utility/string_ref.hpp>
 #include <cstdint>
 
@@ -78,5 +79,7 @@ namespace net
 
     expect<epee::net_utils::ipv6_network_subnet>
         get_ipv6_subnet_address(boost::string_ref address, bool allow_implicit_128 = false);
+
+    expect<boost::asio::ip::tcp::endpoint> get_tcp_endpoint(const boost::string_ref address);
 }
 

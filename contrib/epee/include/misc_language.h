@@ -122,7 +122,8 @@ namespace misc_utils
       return v[n];
     }else 
     {//2, 4, 6...
-      return (v[n-1] + v[n])/2;
+      // average without overflow: (a/2) + (b/2) + ((a%2) + (b%2))/2
+      return (v[n-1]/2) + (v[n]/2) + ((v[n-1] - 2*(v[n-1]/2)) + (v[n] - 2*(v[n]/2)))/2;
     }
 
   }

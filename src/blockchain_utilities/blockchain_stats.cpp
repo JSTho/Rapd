@@ -321,6 +321,12 @@ plot 'stats.csv' index "DATA" using (timecolumn(1,"%Y-%m-%d")):4 with lines, '' 
         return 1;
       }
       currsz += bd.size();
+      {
+        // bd is the pruned part only: add the size of the prunable part
+        cryptonote::blobdata full_bd;
+        if (db->get_tx_blob(tx_id, full_bd) && full_bd.size() > bd.size())
+          currsz += full_bd.size() - bd.size();
+      }
       currtxs++;
       if (do_fees || do_emission) {
         tx_fee_amount += get_tx_fee(tx);

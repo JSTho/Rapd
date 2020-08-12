@@ -930,7 +930,7 @@ namespace cryptonote
 
     tvc.resize(tx_blobs.size());
     tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
-    tools::threadpool::waiter waiter;
+    tools::threadpool::waiter waiter(tpool);
     std::vector<blobdata>::const_iterator it = tx_blobs.begin();
     for (size_t i = 0; i < tx_blobs.size(); i++, ++it) {
       tpool.submit(&waiter, [&, i, it] {
@@ -946,7 +946,7 @@ namespace cryptonote
         }
       });
     }
-    if (!waiter.wait(&tpool))
+    if (!waiter.wait())
       return false;
     it = tx_blobs.begin();
     std::vector<bool> already_have(tx_blobs.size(), false);
@@ -979,7 +979,7 @@ namespace cryptonote
         });
       }
     }
-    if (!waiter.wait(&tpool))
+    if (!waiter.wait())
       return false;
 
     std::vector<tx_verification_batch_info> tx_info;

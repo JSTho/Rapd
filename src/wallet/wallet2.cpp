@@ -2450,7 +2450,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
     int num_vouts_received = 0;
     tx_pub_key = pub_key_field.pub_key;
     tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
-    tools::threadpool::waiter waiter;
+    tools::threadpool::waiter waiter(tpool);
     const cryptonote::account_keys& keys = m_account.get_keys();
     crypto::key_derivation derivation;
 
@@ -2523,7 +2523,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
           tpool.submit(&waiter, boost::bind(&wallet2::check_acc_out_precomp_once, this, std::cref(tx.vout[i]), std::cref(derivation), std::cref(additional_derivations), i,
             std::cref(is_out_data_ptr), std::ref(tx_scan_info[i]), std::ref(output_found[i])), true);
         }
-        THROW_WALLET_EXCEPTION_IF(!waiter.wait(&tpool), error::wallet_internal_error, "Exception in thread pool");
+        THROW_WALLET_EXCEPTION_IF(!waiter.wait(), error::wallet_internal_error, "Exception in thread pool");
         // then scan all outputs from 0
         hw::device &hwdev = m_account.get_device();
         boost::unique_lock<hw::device> hwdev_lock (hwdev);
@@ -2552,7 +2552,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
         tpool.submit(&waiter, boost::bind(&wallet2::check_acc_out_precomp_once, this, std::cref(tx.vout[i]), std::cref(derivation), std::cref(additional_derivations), i,
             std::cref(is_out_data_ptr), std::ref(tx_scan_info[i]), std::ref(output_found[i])), true);
       }
-      THROW_WALLET_EXCEPTION_IF(!waiter.wait(&tpool), error::wallet_internal_error, "Exception in thread pool");
+      THROW_WALLET_EXCEPTION_IF(!waiter.wait(), error::wallet_internal_error, "Exception in thread pool");
 
       hw::device &hwdev = m_account.get_device();
       boost::unique_lock<hw::device> hwdev_lock (hwdev);
@@ -3430,7 +3430,7 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
   size_t txidx = 0;
   // each waiter is declared after the data its jobs use, so that if an exception (from data the
   // daemon sent) unwinds this function, the waiter waits for the jobs before that data is freed
-  tools::threadpool::waiter cache_waiter;
+  tools::threadpool::waiter cache_waiter(tpool);
   crypto::hash prev_block_id;
   bool has_prev_block = m_blockchain.is_in_bounds(start_height - 1);
   // Use one task per transaction for small refreshes.
@@ -3473,7 +3473,7 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
     }
   }
   THROW_WALLET_EXCEPTION_IF(txidx != num_txes, error::wallet_internal_error, "txidx does not match tx_cache_data size");
-  THROW_WALLET_EXCEPTION_IF(!cache_waiter.wait(&tpool), error::wallet_internal_error, "Exception in thread pool");
+  THROW_WALLET_EXCEPTION_IF(!cache_waiter.wait(), error::wallet_internal_error, "Exception in thread pool");
 
   hw::device &hwdev =  m_account.get_device();
   hw::reset_mode rst(hwdev);
@@ -3489,7 +3489,7 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
     }
   };
 
-  tools::threadpool::waiter derivation_waiter;
+  tools::threadpool::waiter derivation_waiter(tpool);
   for (size_t i = 0; i < tx_cache_data.size(); ++i)
   {
     if (tx_cache_data[i].empty())
@@ -3502,7 +3502,7 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
         gender(iod);
     }, true);
   }
-  THROW_WALLET_EXCEPTION_IF(!derivation_waiter.wait(&tpool), error::wallet_internal_error, "Exception in thread pool");
+  THROW_WALLET_EXCEPTION_IF(!derivation_waiter.wait(), error::wallet_internal_error, "Exception in thread pool");
 
   auto geniod = [&](const cryptonote::transaction &tx, size_t n_vouts, size_t txidx) {
     for (size_t k = 0; k < n_vouts; ++k)
@@ -3526,7 +3526,7 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
     }
   };
 
-  tools::threadpool::waiter output_waiter;
+  tools::threadpool::waiter output_waiter(tpool);
   txidx = 0;
   for (size_t i = 0; i < blocks.size(); ++i)
   {
@@ -3552,7 +3552,7 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
     }
   }
   THROW_WALLET_EXCEPTION_IF(txidx != tx_cache_data.size(), error::wallet_internal_error, "txidx did not reach expected value");
-  THROW_WALLET_EXCEPTION_IF(!output_waiter.wait(&tpool), error::wallet_internal_error, "Exception in thread pool");
+  THROW_WALLET_EXCEPTION_IF(!output_waiter.wait(), error::wallet_internal_error, "Exception in thread pool");
   hwdev.set_mode(hw::device::NONE);
 
   size_t current_index = start_height;
@@ -3630,7 +3630,7 @@ void wallet2::pull_and_parse_next_blocks(bool first, bool try_incremental, uint6
 
     tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
     boost::mutex error_lock; // used by the jobs below, so declared before their waiter
-    tools::threadpool::waiter waiter;
+    tools::threadpool::waiter waiter(tpool);
     size_t num_txes = 0;
     parsed_blocks.resize(blocks.size());
     for (size_t i = 0; i < blocks.size(); ++i)
@@ -3639,7 +3639,7 @@ void wallet2::pull_and_parse_next_blocks(bool first, bool try_incremental, uint6
       tpool.submit(&waiter, boost::bind(&wallet2::parse_block_round, this, std::cref(blocks[i].block),
         std::ref(parsed_blocks[i].block), std::ref(parsed_blocks[i].hash), std::ref(parsed_blocks[i].error)), true);
     }
-    if (!waiter.wait(&tpool))
+    if (!waiter.wait())
       error = true;
     for (size_t i = 0; i < blocks.size(); ++i)
     {
@@ -3670,7 +3670,7 @@ void wallet2::pull_and_parse_next_blocks(bool first, bool try_incremental, uint6
         }, true);
       }
     }
-    if (!waiter.wait(&tpool))
+    if (!waiter.wait())
       error = true;
     // these blocks reach the daemon's height: no need for another, empty, call to find out
     last = !error && !blocks.empty() && cryptonote::get_block_height(parsed_blocks.back().block) + 1 == current_height;
@@ -4238,7 +4238,7 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
   crypto::hash last_tx_hash_id = m_transfers.size() ? m_transfers.back().m_txid : null_hash;
   std::list<crypto::hash> short_chain_history;
   tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
-  tools::threadpool::waiter waiter;
+  tools::threadpool::waiter waiter(tpool);
   uint64_t blocks_start_height;
   std::vector<cryptonote::block_complete_entry> blocks;
   std::vector<parsed_block> parsed_blocks;
@@ -4290,7 +4290,7 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
   const epee::scope_guard reset_pool_on_failure([&]() {
     if (!pool_processed)
     {
-      waiter.wait(&tpool);
+      waiter.wait();
       reset_pool_info_query_time();
     }
   });
@@ -4334,7 +4334,7 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
         catch (const tools::error::out_of_hashchain_bounds_error&)
         {
           // the pull job still reads and changes short_chain_history: let it finish first
-          waiter.wait(&tpool);
+          waiter.wait();
           MINFO("Daemon claims next refresh block is out of hash chain bounds, resetting hash chain");
           cryptonote::block b;
           generate_genesis(b);
@@ -4364,7 +4364,7 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
         }
         blocks_fetched += added_blocks;
       }
-      waiter.wait(&tpool);
+      waiter.wait();
 
       // handle error from async fetching thread
       if (error)
@@ -4395,18 +4395,18 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
     catch (const tools::error::password_needed&)
     {
       blocks_fetched += added_blocks;
-      waiter.wait(&tpool);
+      waiter.wait();
       throw;
     }
     catch (const error::reorg_depth_error&)
     {
-      waiter.wait(&tpool);
+      waiter.wait();
       throw;
     }
     catch (const std::exception&)
     {
       blocks_fetched += added_blocks;
-      waiter.wait(&tpool);
+      waiter.wait();
       if (check_pool)
         reset_pool_info_query_time();
       if(try_count < 3)

@@ -6,16 +6,15 @@ After=network.target
 User=xcash
 Group=xcash
 WorkingDirectory=~
-RuntimeDirectory=xcash
 StateDirectory=xcash
 LogsDirectory=xcash
 
 # Clearnet config
 #
-Type=forking
-PIDFile=/run/xcash/xcashd.pid
-ExecStart=/usr/bin/xcashd --config-file /etc/xcashd.conf \
-    --detach --pidfile /run/xcash/xcashd.pid
+Type=simple
+ExecStart=/usr/bin/xcashd --config-file /etc/xcashd.conf --non-interactive
+StandardOutput=null
+StandardError=null
 
 # Tor config
 #

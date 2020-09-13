@@ -38,7 +38,6 @@
 
 #define CRYPTONOTE_MAX_BLOCK_NUMBER                     500000000
 #define CRYPTONOTE_MAX_BLOCK_SIZE                       500000000  // block header blob limit, never used!
-#define CRYPTONOTE_GETBLOCKTEMPLATE_MAX_BLOCK_SIZE	196608 //size of block (bytes) that is the maximum that miners will produce
 #define CRYPTONOTE_MAX_TX_SIZE                          1000000000
 #define CRYPTONOTE_MAX_RELAYED_TX_SIZE                  1000000 // pre-parse cap for txs not received inside a block (Monero's CRYPTONOTE_MAX_TX_SIZE)
 #define CRYPTONOTE_PUBLIC_ADDRESS_TEXTBLOB_VER          0
@@ -189,7 +188,6 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 // #define ALLOW_DEBUG_COMMANDS
 
 #define CRYPTONOTE_NAME                         "X-CASH"
-#define CRYPTONOTE_POOLDATA_FILENAME            "X-CASH_poolstate.bin"
 #define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "X-CASH_data.mdb"
 #define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "X-CASH_lock.mdb"
 #define P2P_NET_DATA_FILENAME                   "X-CASH_p2pstate.bin"

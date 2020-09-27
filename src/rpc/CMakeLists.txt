@@ -52,7 +52,7 @@ set(rpc_headers
 set(daemon_rpc_server_headers)
 
 
-set(rpc_daemon_private_headers
+set(rpc_private_headers
   core_rpc_server.h
   core_rpc_server_commands_defs.h
   core_rpc_server_error_codes.h)

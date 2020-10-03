@@ -65,7 +65,7 @@ For detailed information about the Migration Network:
 
 ## 🤝 Contributing
 
-We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to contribute.
+We welcome contributions! See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for guidelines on how to contribute.
 
 ## 📄 License
 

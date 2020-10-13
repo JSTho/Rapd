@@ -261,7 +261,7 @@ TEST(wallet_storage, upgrade_legacy_unencrypted_keys)
     const crypto::secret_key spend_key = account.generate();
     const crypto::secret_key view_key = account.get_keys().m_view_secret_key;
 
-    std::string account_data;
+    epee::byte_slice account_data;
     ASSERT_TRUE(epee::serialization::store_t_to_binary(account, account_data));
 
     crypto::chacha_key key;
@@ -275,7 +275,7 @@ TEST(wallet_storage, upgrade_legacy_unencrypted_keys)
             rapidjson::Document json;
             json.SetObject();
             rapidjson::Value value;
-            value.SetString(account_data.data(), account_data.size(), json.GetAllocator());
+            value.SetString(reinterpret_cast<const char*>(account_data.data()), account_data.size(), json.GetAllocator());
             json.AddMember("key_data", value, json.GetAllocator());
             rapidjson::StringBuffer buffer;
             rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
@@ -283,7 +283,7 @@ TEST(wallet_storage, upgrade_legacy_unencrypted_keys)
             plaintext.assign(buffer.GetString(), buffer.GetSize());
         }
         else
-            plaintext.assign(account_data.data(), account_data.size());
+            plaintext.assign(reinterpret_cast<const char*>(account_data.data()), account_data.size());
 
         tools::wallet2::keys_file_data legacy_keys;
         legacy_keys.iv = crypto::rand<crypto::chacha_iv>();

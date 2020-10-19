@@ -41,6 +41,7 @@ using namespace boost::placeholders;
 
 #include "version.h"
 #include "string_tools.h"
+#include "file_io_utils.h"
 #include "common/util.h"
 #include "common/dns_utils.h"
 #include "net/net_helper.h"
@@ -111,6 +112,7 @@ namespace nodetool
     command_line::add_arg(desc, arg_p2p_add_priority_node);
     command_line::add_arg(desc, arg_p2p_add_exclusive_node);
     command_line::add_arg(desc, arg_p2p_seed_node);
+    command_line::add_arg(desc, arg_ban_list);
     command_line::add_arg(desc, arg_p2p_hide_my_port);
     command_line::add_arg(desc, arg_no_sync);
     command_line::add_arg(desc, arg_no_igd);
@@ -390,6 +392,36 @@ namespace nodetool
 
       if (!parse_peers_and_add_to_container(vm, arg_p2p_seed_node, m_seed_nodes))
         return false;
+    }
+
+    if (!command_line::is_arg_defaulted(vm, arg_ban_list))
+    {
+      const std::string ban_list = command_line::get_arg(vm, arg_ban_list);
+
+      const boost::filesystem::path ban_list_path(ban_list);
+      boost::system::error_code ec;
+      if (!boost::filesystem::exists(ban_list_path, ec))
+      {
+        throw std::runtime_error("Can't find ban list file " + ban_list + " - " + ec.message());
+      }
+
+      std::string banned_ips;
+      if (!epee::file_io_utils::load_file_to_string(ban_list_path.string(), banned_ips))
+      {
+        throw std::runtime_error("Failed to read ban list file " + ban_list);
+      }
+
+      std::istringstream iss(banned_ips);
+      for (std::string line; std::getline(iss, line); )
+      {
+        epee::net_utils::network_address parsed_addr;
+        if (!epee::net_utils::create_network_address(parsed_addr, line, 0))
+        {
+          MERROR("Invalid IP address: " << line);
+          continue;
+        }
+        block_host(parsed_addr, std::numeric_limits<time_t>::max());
+      }
     }
 
     if(command_line::has_arg(vm, arg_p2p_hide_my_port))

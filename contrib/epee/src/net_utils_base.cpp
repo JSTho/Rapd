@@ -36,6 +36,20 @@ namespace epee { namespace net_utils
 	bool ipv6_network_address::is_loopback() const { return m_address.is_loopback(); }
 	bool ipv6_network_address::is_local() const { return m_address.is_link_local(); }
 
+	boost::optional<ipv4_network_address> get_ipv4_mapped_address(const ipv6_network_address& address)
+	{
+		const boost::asio::ip::address_v6 ip = address.ip();
+		if (!ip.is_v4_mapped())
+			return boost::none;
+
+		// the last four bytes hold the IPv4 address in network byte order, the order ipv4_network_address keeps
+		// (boost's make_address_v4(v4_mapped, ...) needs Boost 1.66)
+		const boost::asio::ip::address_v6::bytes_type bytes = ip.to_bytes();
+		uint32_t ipv4 = 0;
+		std::memcpy(std::addressof(ipv4), bytes.data() + 12, sizeof(ipv4));
+		return ipv4_network_address{ipv4, address.port()};
+	}
+
 
 	bool ipv4_network_subnet::equal(const ipv4_network_subnet& other) const noexcept
 	{ return is_same_host(other) && m_mask == other.m_mask; }
@@ -87,6 +101,13 @@ namespace epee { namespace net_utils
 		if (!self_ || !other_self) return false;
 		if (typeid(*self_) != typeid(*other_self)) return false;
 		return self_->is_same_host(*other_self);
+	}
+
+	boost::optional<ipv4_network_address> get_ipv4_mapped_address(const network_address& address)
+	{
+		if (address.get_type_id() != ipv6_network_address::get_type_id())
+			return boost::none;
+		return get_ipv4_mapped_address(address.as<const ipv6_network_address>());
 	}
 
   std::string print_connection_context(const connection_context_base& ctx)

@@ -1472,12 +1472,23 @@ namespace nodetool
     if(!local_peers_count)
       return false;//no peers
 
+    // IPv4 address of an IPv4 peer, or of an IPv6 peer whose address maps an IPv4 one
+    const auto get_ipv4 = [](const epee::net_utils::network_address &address) -> boost::optional<uint32_t> {
+      if (address.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
+        return address.as<const epee::net_utils::ipv4_network_address>().ip();
+      const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(address);
+      if (mapped)
+        return mapped->ip();
+      return boost::none;
+    };
+
     // build a set of all the /16 we're connected to, and prefer a peer that's not in that set
     std::set<uint32_t> classB;
     zone.m_net_server.get_config_object().foreach_connection([&](const p2p_connection_context& cntxt)
     {
-      if (cntxt.m_remote_address.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
-        classB.insert(cntxt.m_remote_address.template as<const epee::net_utils::ipv4_network_address>().ip() & 0x0000ffff);
+      const boost::optional<uint32_t> ip = get_ipv4(cntxt.m_remote_address);
+      if (ip)
+        classB.insert(*ip & 0x0000ffff);
       return true;
     });
 
@@ -1497,18 +1508,21 @@ namespace nodetool
         const size_t this_idx = idx++;
         if (!hosts_added.insert(pe.adr.host_str()).second)
           return true;
-        if (skip_duplicate_class_B && pe.adr.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id() &&
-            classB.count(pe.adr.template as<const epee::net_utils::ipv4_network_address>().ip() & 0x0000ffff))
+        if (skip_duplicate_class_B)
         {
-          ++skipped;
-          return true;
+          const boost::optional<uint32_t> ip = get_ipv4(pe.adr);
+          if (ip && classB.count(*ip & 0x0000ffff))
+          {
+            ++skipped;
+            return true;
+          }
         }
         filtered.push_back(this_idx);
         return true;
       });
       if (skipped == 0 || !filtered.empty())
         break;
-      MINFO("Skipping " << skipped << " possible peers as they share a class B with existing peers");
+      MDEBUG("Skipping " << skipped << " possible peers as they share a class B with existing peers");
     }
     if (filtered.empty())
       return false;

@@ -33,7 +33,7 @@ set(functional_tests_sources
 set(functional_tests_headers
   transactions_flow_test.h)
 
-add_executable(functional_tests
+xcash_add_minimal_executable(functional_tests
   ${functional_tests_sources}
   ${functional_tests_headers})
 target_link_libraries(functional_tests

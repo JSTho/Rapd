@@ -62,7 +62,7 @@ set(core_tests_headers
   rct.h
   bulletproofs.h)
 
-add_executable(core_tests
+xcash_add_minimal_executable(core_tests
   ${core_tests_sources}
   ${core_tests_headers})
 target_link_libraries(core_tests

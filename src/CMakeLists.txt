@@ -75,6 +75,8 @@ function (xcash_add_executable name)
     PROPERTY
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   enable_stack_trace("${name}")
+  
+  xcash_set_target_no_relink("${name}")
 endfunction ()
 
 function (xcash_add_library name)
@@ -92,6 +94,7 @@ function (xcash_add_library_with_deps)
   set(objlib obj_${XCASH_ADD_LIBRARY_NAME})
   add_library(${objlib} OBJECT ${XCASH_ADD_LIBRARY_SOURCES})
   add_library("${XCASH_ADD_LIBRARY_NAME}" $<TARGET_OBJECTS:${objlib}>)
+  xcash_set_target_no_relink("${XCASH_ADD_LIBRARY_NAME}")
   if (XCASH_ADD_LIBRARY_DEPENDS)
     add_dependencies(${objlib} ${XCASH_ADD_LIBRARY_DEPENDS})
   endif()

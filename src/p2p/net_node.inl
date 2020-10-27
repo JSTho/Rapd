@@ -1492,6 +1492,14 @@ namespace nodetool
       return true;
     });
 
+    // host of a peer, with an IPv6 address that maps an IPv4 one taken as that IPv4 host
+    const auto get_host_string = [](const epee::net_utils::network_address &address) {
+      const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(address);
+      if (mapped)
+        return epee::net_utils::ipv4_network_address(mapped->ip(), 0).host_str();
+      return address.host_str();
+    };
+
     // candidate indices: each host once, so a host running several nodes gets no extra chance,
     // and first without the /16 we are already connected to, unless that leaves nothing
     std::vector<size_t> filtered;
@@ -1506,7 +1514,7 @@ namespace nodetool
         if (filtered.size() >= limit)
           return false;
         const size_t this_idx = idx++;
-        if (!hosts_added.insert(pe.adr.host_str()).second)
+        if (!hosts_added.insert(get_host_string(pe.adr)).second)
           return true;
         if (skip_duplicate_class_B)
         {

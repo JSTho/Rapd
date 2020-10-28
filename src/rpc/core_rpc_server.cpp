@@ -177,6 +177,16 @@ namespace cryptonote
     if (!rpc_config)
       return false;
 
+    std::string bind_ip_str = rpc_config->bind_ip;
+    if (restricted)
+    {
+      const auto restricted_rpc_port_arg = cryptonote::core_rpc_server::arg_rpc_restricted_bind_port;
+      const bool has_restricted_rpc_port_arg = !command_line::is_arg_defaulted(vm, restricted_rpc_port_arg);
+      if (has_restricted_rpc_port_arg && port == command_line::get_arg(vm, restricted_rpc_port_arg))
+      {
+        bind_ip_str = rpc_config->restricted_bind_ip;
+      }
+    }
     disable_rpc_ban = rpc_config->disable_rpc_ban;
     if (!set_bootstrap_daemon(command_line::get_arg(vm, arg_bootstrap_daemon_address),
       command_line::get_arg(vm, arg_bootstrap_daemon_login)))
@@ -205,7 +215,7 @@ namespace cryptonote
       return false;
     }
     const bool inited = epee::http_server_impl_base<core_rpc_server, connection_context>::init(
-      rng, std::move(port), std::move(rpc_config->bind_ip), std::move(rpc_config->access_control_origins), std::move(http_login), std::move(rpc_config->user_agent),
+      rng, std::move(port), std::move(bind_ip_str), std::move(rpc_config->access_control_origins), std::move(http_login), std::move(rpc_config->user_agent),
       max_connections_public, max_connections_private, max_connections, command_line::get_arg(vm, arg_rpc_response_soft_limit)
     );
     m_net_server.get_config_object().m_max_content_length = MAX_RPC_CONTENT_LENGTH;

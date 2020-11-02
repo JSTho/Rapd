@@ -865,6 +865,11 @@ namespace cryptonote
   {
     PERF_TIMER(on_send_raw_tx);
 
+    {
+      bool ok;
+      use_bootstrap_daemon_if_necessary<COMMAND_RPC_SEND_RAW_TX>(invoke_http_mode::JON, "/sendrawtransaction", req, res, ok);
+    }
+
     const bool restricted = m_restricted && ctx;
 
     bool skip_validation = false;
@@ -879,6 +884,10 @@ namespace cryptonote
       {
         CHECK_CORE_READY();
       }
+    }
+    else
+    {
+      CHECK_CORE_READY();
     }
 
     std::string tx_blob;

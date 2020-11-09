@@ -32,6 +32,8 @@
 #include "common/json_util.h"
 #include "storages/http_abstract_invoke.h"
 
+#include <boost/thread.hpp>
+
 using namespace epee;
 
 namespace tools

@@ -42,6 +42,8 @@ using namespace epee;
 #include "storages/portable_storage_template_helper.h" // epee json include
 #include "serialization/keyvalue_serialization.h"
 
+#include <boost/bind/bind.hpp>
+
 using namespace boost::placeholders;
 
 #undef XCASH_DEFAULT_LOG_CATEGORY

@@ -33,6 +33,7 @@
 #include "common/command_line.h"
 #include "net/net_utils_base.h"
 #include "daemon/command_parser_executor.h"
+#include <boost/filesystem.hpp>
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
 #define XCASH_DEFAULT_LOG_CATEGORY "daemon"

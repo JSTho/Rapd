@@ -30,6 +30,7 @@
 
 #include <sstream>
 #include <algorithm>
+#include <boost/filesystem.hpp>
 
 #include "include_base_utils.h"
 #include "string_tools.h"

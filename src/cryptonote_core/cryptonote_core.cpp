@@ -57,6 +57,8 @@ using namespace epee;
 #include "common/notify.h"
 #include "version.h"
 
+#include <boost/filesystem.hpp>
+
 #undef XCASH_DEFAULT_LOG_CATEGORY
 #define XCASH_DEFAULT_LOG_CATEGORY "cn"
 

@@ -380,7 +380,8 @@ namespace nodetool
     auto by_addr_it_wt = m_peers_white.get<by_addr>().find(ple.adr);
     if(by_addr_it_wt == m_peers_white.get<by_addr>().end())
     {
-      //put new record into white list
+      //put new record into white list, keeping only the latest entry for a given host
+      erase_entries_on_host(m_peers_white, ple.adr);
       m_peers_white.insert(ple);
       trim_white_peerlist();
     }else

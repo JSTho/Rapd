@@ -99,8 +99,24 @@ namespace epee { namespace net_utils
 		network_address::interface const* const other_self = other.self.get();
 		if (self_ == other_self) return true;
 		if (!self_ || !other_self) return false;
-		if (typeid(*self_) != typeid(*other_self)) return false;
-		return self_->is_same_host(*other_self);
+		if (typeid(*self_) == typeid(*other_self))
+			return self_->is_same_host(*other_self);
+		const auto this_id = get_type_id();
+		if (this_id == ipv4_network_address::get_type_id() && other.get_type_id() == ipv6_network_address::get_type_id())
+		{
+			const boost::optional<ipv4_network_address> mapped =
+				get_ipv4_mapped_address(other.as<const ipv6_network_address>());
+			if (mapped)
+				return is_same_host(*mapped);
+		}
+		else if (this_id == ipv6_network_address::get_type_id() && other.get_type_id() == ipv4_network_address::get_type_id())
+		{
+			const boost::optional<ipv4_network_address> mapped =
+				get_ipv4_mapped_address(this->as<const ipv6_network_address>());
+			if (mapped)
+				return other.is_same_host(*mapped);
+		}
+		return false;
 	}
 
 	boost::optional<ipv4_network_address> get_ipv4_mapped_address(const network_address& address)

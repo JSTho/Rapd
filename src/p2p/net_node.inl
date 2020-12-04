@@ -1388,6 +1388,11 @@ namespace nodetool
   template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::handle_remote_peerlist(const std::list<peerlist_entry>& peerlist, time_t local_time, const epee::net_utils::connection_context_base& context)
   {
+    if(peerlist.size() > P2P_DEFAULT_PEERS_IN_HANDSHAKE)
+    {
+      LOG_WARNING_CC(context, "peer sent too many peer list entries: " << peerlist.size());
+      return false;
+    }
     int64_t delta = 0;
     std::list<peerlist_entry> peerlist_ = peerlist;
     if(!fix_time_delta(peerlist_, local_time, delta))

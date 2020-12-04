@@ -201,7 +201,7 @@ namespace nodetool
   }
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler>
-  bool node_server<t_payload_net_handler>::block_host(const epee::net_utils::network_address &addr, time_t seconds)
+  bool node_server<t_payload_net_handler>::block_host(epee::net_utils::network_address addr, time_t seconds)
   {
     const time_t now = time(nullptr);
 
@@ -211,7 +211,8 @@ namespace nodetool
       limit = std::numeric_limits<time_t>::max();
     else
       limit = now + seconds;
-    m_blocked_hosts[addr.host_str()] = limit;
+    const std::string host_str = addr.host_str();
+    m_blocked_hosts[host_str] = limit;
 
     // drop any connection to that IP
     std::list<boost::uuids::uuid> conns;
@@ -223,12 +224,12 @@ namespace nodetool
       }
       return true;
     });
+    m_peerlist.evict_host_from_peerlist(addr);
+
     for (const auto &c: conns)
       m_net_server.get_config_object().close(c);
 
-    m_peerlist.evict_host_from_peerlist(addr);
-
-    MCLOG_CYAN(el::Level::Info, "global", "Host " << addr.host_str() << " blocked.");
+    MCLOG_CYAN(el::Level::Info, "global", "Host " << host_str << " blocked.");
     return true;
   }
   //-----------------------------------------------------------------------------------

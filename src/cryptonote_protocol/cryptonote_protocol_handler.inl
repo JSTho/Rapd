@@ -1743,7 +1743,7 @@ skip:
       drop_connection(context, false, false);
       return 1;
     }
-    if (arg.total_height < arg.m_block_ids.size() || arg.start_height > arg.total_height - arg.m_block_ids.size())
+    if (arg.total_height < arg.m_block_ids.size() || arg.start_height > arg.total_height - arg.m_block_ids.size() || arg.start_height >= m_core.get_current_blockchain_height())
     {
       LOG_ERROR_CCONTEXT("sent invalid start/nblocks/height, dropping connection");
       drop_connection(context, true, false);
@@ -1770,8 +1770,15 @@ skip:
     }
 
     uint64_t added = 0;
+    std::unordered_set<crypto::hash> blocks_found;
     for(auto& bl_id: arg.m_block_ids)
     {
+      if (!blocks_found.insert(bl_id).second)
+      {
+        LOG_ERROR_CCONTEXT("Duplicate blocks in chain entry response, dropping connection");
+        drop_connection(context, true, false);
+        return 1;
+      }
       context.m_needed_objects.push_back(bl_id);
       if (++added == n_use_blocks)
         break;

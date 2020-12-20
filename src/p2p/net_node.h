@@ -166,6 +166,7 @@ namespace nodetool
     virtual bool block_host(epee::net_utils::network_address address, time_t seconds = P2P_IP_BLOCKTIME);
     virtual bool unblock_host(const epee::net_utils::network_address &address);
     virtual std::map<std::string, time_t> get_blocked_hosts() { CRITICAL_REGION_LOCAL(m_blocked_hosts_lock); return m_blocked_hosts; }
+    bool is_host_blocked(const epee::net_utils::network_address &address, time_t *seconds);
   private:
     SEED_NODES_LIST_1;
     bool islimitup=false;

@@ -1116,7 +1116,10 @@ namespace cryptonote
   {
     struct request_t
     {
+      bool include_blocked;
+
       BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_OPT(include_blocked, false)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<request_t> request;

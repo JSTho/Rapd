@@ -211,17 +211,28 @@ namespace nodetool
   template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::is_remote_host_allowed(const epee::net_utils::network_address &address)
   {
+    return !is_host_blocked(address, NULL);
+  }
+  //-----------------------------------------------------------------------------------
+  template<class t_payload_net_handler>
+  bool node_server<t_payload_net_handler>::is_host_blocked(const epee::net_utils::network_address &address, time_t *t)
+  {
     CRITICAL_REGION_LOCAL(m_blocked_hosts_lock);
+    const time_t now = time(nullptr);
+    if (t)
+      *t = 0;
     auto it = m_blocked_hosts.find(address.host_str());
     if(it == m_blocked_hosts.end())
-      return true;
-    if(time(nullptr) >= it->second)
+      return false;
+    if(now >= it->second)
     {
       m_blocked_hosts.erase(it);
       MCLOG_CYAN(el::Level::Info, "global", "Host " << address.host_str() << " unblocked.");
-      return true;
+      return false;
     }
-    return false;
+    if (t)
+      *t = it->second - now;
+    return true;
   }
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler>

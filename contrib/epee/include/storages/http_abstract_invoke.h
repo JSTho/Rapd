@@ -97,7 +97,7 @@ namespace epee
         return false;
       }
 
-      return serialization::load_t_from_binary(result_struct, pri->m_body);
+      return serialization::load_t_from_binary(result_struct, pri->m_body, &serialization::default_http_bin_limits);
     }
 
     template<class t_request, class t_response, class t_transport>

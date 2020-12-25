@@ -41,8 +41,15 @@ namespace epee
 {
   namespace serialization
   {
+    // smallest encoded size of one array element, used to reject impossible array lengths
+    template<typename T> struct ps_min_bytes { static const size_t strict = sizeof(T); };
+    template<> struct ps_min_bytes<std::string> { static const size_t strict = 2; };
+    template<> struct ps_min_bytes<section> { static const size_t strict = 1; };
+    template<> struct ps_min_bytes<array_entry> { static const size_t strict = 1; };
+
     struct throwable_buffer_reader
     {
+      void set_limits(size_t objects, size_t fields, size_t strings) { m_max_objects = objects; m_max_fields = fields; m_max_strings = strings; }
       throwable_buffer_reader(const void* ptr, size_t sz);
       void read(void* target, size_t count);
       void read_sec_name(std::string& sce_name);
@@ -80,6 +87,8 @@ namespace epee
       const uint8_t* m_ptr;
       size_t m_count;
       size_t m_recursion_count;
+      size_t m_objects, m_fields, m_strings;
+      size_t m_max_objects, m_max_fields, m_max_strings;
     };
 
     inline throwable_buffer_reader::throwable_buffer_reader(const void* ptr, size_t sz)
@@ -91,6 +100,8 @@ namespace epee
       m_ptr = (uint8_t*)ptr;
       m_count = sz;
       m_recursion_count = 0;
+      m_objects = m_fields = m_strings = 0;
+      m_max_objects = m_max_fields = m_max_strings = std::numeric_limits<size_t>::max();
     }
     inline 
     void throwable_buffer_reader::read(void* target, size_t count)
@@ -107,6 +118,7 @@ namespace epee
       RECURSION_LIMITATION();
       uint8_t name_len = 0;
       read(name_len);
+      CHECK_AND_ASSERT_THROW_MES(name_len > 0, "Section name is missing");
       sce_name.resize(name_len);
       read((void*)sce_name.data(), name_len);
     }
@@ -136,7 +148,17 @@ namespace epee
       //for pod types
       array_entry_t<type_name> sa;
       size_t size = read_varint();
-      CHECK_AND_ASSERT_THROW_MES(size <= m_count, "Invalid");
+      CHECK_AND_ASSERT_THROW_MES(size <= m_count / ps_min_bytes<type_name>::strict, "Size sanity check failed");
+      if (std::is_same<type_name, section>::value)
+      {
+        CHECK_AND_ASSERT_THROW_MES(size <= m_max_objects - m_objects, "Too many objects");
+        m_objects += size;
+      }
+      else if (std::is_same<type_name, std::string>::value)
+      {
+        CHECK_AND_ASSERT_THROW_MES(size <= m_max_strings - m_strings, "Too many strings");
+        m_strings += size;
+      }
       //TODO: add some optimization here later
       while(size--)
         sa.m_array.push_back(read<type_name>());        
@@ -209,6 +231,8 @@ namespace epee
     inline storage_entry throwable_buffer_reader::read_se<section>()
     {
       RECURSION_LIMITATION();
+      CHECK_AND_ASSERT_THROW_MES(m_objects < m_max_objects, "Too many objects");
+      ++m_objects;
       section s;//use extra variable due to vs bug, line "storage_entry se(section()); " can't be compiled in visual studio
       storage_entry se(s);
       section& section_entry = boost::get<section>(se);
@@ -260,11 +284,14 @@ namespace epee
       RECURSION_LIMITATION();
       sec.m_entries.clear();
       size_t count = read_varint();
+      CHECK_AND_ASSERT_THROW_MES(count <= m_max_fields - m_fields, "Too many object fields");
+      m_fields += count;
       while(count--)
       {
         //read section name string
         std::string sec_name;
         read_sec_name(sec_name);
+        CHECK_AND_ASSERT_THROW_MES(!sec.m_entries.count(sec_name), "duplicate key: " << sec_name);
         sec.m_entries.insert(std::make_pair(sec_name, load_storage_entry()));
       }
     }

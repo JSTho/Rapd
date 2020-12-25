@@ -46,6 +46,11 @@ namespace epee
     /************************************************************************/
     /*                                                                      */
     /************************************************************************/
+    struct ps_limits_t { size_t n_objects; size_t n_fields; size_t n_strings; };
+    // peers: XCash syncs 100 blocks per request (Monero 20), so the string limit is raised accordingly
+    static const ps_limits_t default_levin_limits = { 8192, 16384, 16384 * 5 };
+    static const ps_limits_t default_http_bin_limits = { 65536 * 3, 65536 * 3, 65536 * 3 };
+
     class portable_storage
     {
     public:
@@ -83,7 +88,7 @@ namespace epee
 
       //-------------------------------------------------------------------------------
       bool		store_to_binary(binarybuffer& target);
-      bool		load_from_binary(const binarybuffer& target);
+      bool		load_from_binary(const binarybuffer& target, const ps_limits_t* limits = nullptr);
       template<class trace_policy>
       bool		  dump_as_xml(std::string& targetObj, const std::string& root_name = "");
       bool		  dump_as_json(std::string& targetObj, size_t indent = 0, bool insert_newlines = true);
@@ -148,7 +153,7 @@ namespace epee
       CATCH_ENTRY("portable_storage::store_to_binary", false)
     }
     inline
-    bool portable_storage::load_from_binary(const binarybuffer& source)
+    bool portable_storage::load_from_binary(const binarybuffer& source, const ps_limits_t* limits)
     {
       m_root.m_entries.clear();
       if(source.size() < sizeof(storage_block_header))
@@ -171,6 +176,8 @@ namespace epee
       }
       TRY_ENTRY();
       throwable_buffer_reader buf_reader(source.data()+sizeof(storage_block_header), source.size()-sizeof(storage_block_header));
+      if(limits)
+        buf_reader.set_limits(limits->n_objects, limits->n_fields, limits->n_strings);
       buf_reader.read(m_root);
       return true;//TODO:
       CATCH_ENTRY("portable_storage::load_from_binary", false);

@@ -308,6 +308,9 @@ PRAGMA_WARNING_DISABLE_VS(4355)
     TRY_ENTRY();
     //_info("[sock " << socket_.native_handle() << "] Async read calledback.");
     
+    if (m_was_shutdown)
+      return;
+
     if (!e)
     {
 		{
@@ -340,6 +343,9 @@ PRAGMA_WARNING_DISABLE_VS(4355)
 				}
 			} while(delay > 0);
 		} // any form of sleeping
+
+		if (m_was_shutdown)
+			return;
 		
       //_info("[sock " << socket_.native_handle() << "] RECV " << bytes_transferred);
       logger_handle_net_read(bytes_transferred);
@@ -554,6 +560,8 @@ PRAGMA_WARNING_DISABLE_VS(4355)
         boost::this_thread::sleep(boost::posix_time::milliseconds( ms ) );
         m_send_que_lock.lock();
         _dbg1("sleep for queue: " << ms);
+        if (m_was_shutdown)
+          return false;
 
         if (retry > retry_limit) {
             MWARNING("send queue is full (" << m_send_que.size() << " messages, " << m_send_que_bytes << " bytes) and the peer is not reading, shutting down connection");

@@ -2216,9 +2216,9 @@ bool Blockchain::find_blockchain_supplement(const uint64_t req_start_block, cons
 
   m_db->block_txn_start(true);
   total_height = get_current_blockchain_height();
-  size_t count = 0, size = 0;
+  size_t count = 0, size = 0, tx_count = 0;
   blocks.reserve(std::min(std::min(max_count, (size_t)10000), (size_t)(total_height - start_height)));
-  for(uint64_t i = start_height; i < total_height && count < max_count && (size < FIND_BLOCKCHAIN_SUPPLEMENT_MAX_SIZE || count < 3); i++, count++)
+  for(uint64_t i = start_height; i < total_height && count < max_count && (size < FIND_BLOCKCHAIN_SUPPLEMENT_MAX_SIZE || count < 3) && (tx_count < COMMAND_RPC_GET_BLOCKS_FAST_MAX_TX_COUNT || count < 3); i++, count++)
   {
     blocks.resize(blocks.size()+1);
     blocks.back().first.first = m_db->get_block_blob_from_height(i);
@@ -2232,6 +2232,7 @@ bool Blockchain::find_blockchain_supplement(const uint64_t req_start_block, cons
     size += blocks.back().first.first.size();
     for (const auto &t: txs)
       size += t.size();
+    tx_count += txs.size();
 
     CHECK_AND_ASSERT_MES(txs.size() == b.tx_hashes.size(), false, "mismatched sizes of b.tx_hashes and txs");
     blocks.back().second.reserve(txs.size());

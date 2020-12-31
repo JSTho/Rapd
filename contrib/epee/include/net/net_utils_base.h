@@ -218,6 +218,9 @@ namespace net_utils
 	/************************************************************************/
 	struct connection_context_base
 	{
+    // per-command cap on peer packets; protocol contexts override this
+    static std::size_t get_max_bytes(int) { return static_cast<std::size_t>(-1); }
+
     const boost::uuids::uuid m_connection_id;
     const network_address m_remote_address;
     const bool     m_is_income;

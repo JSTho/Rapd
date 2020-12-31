@@ -146,6 +146,7 @@ public:
   stream_state m_state;
 
   int32_t m_oponent_protocol_ver;
+  bool m_handshake_seen;
   bool m_connection_initialized;
 
   struct invoke_response_handler_base
@@ -271,6 +272,7 @@ public:
     m_protocol_released = false;
     m_wait_count = 0;
     m_oponent_protocol_ver = 0;
+    m_handshake_seen = false;
     m_connection_initialized = false;
   }
   virtual ~async_protocol_handler()
@@ -369,6 +371,12 @@ public:
       return false;
     }
 
+    if(!m_handshake_seen && m_cache_in_buffer.size() + cb > LEVIN_INITIAL_MAX_PACKET_SIZE + sizeof(bucket_head2))
+    {
+      MWARNING(m_connection_context << "Too much data before handshake, connection will be closed.");
+      return false;
+    }
+
     if(m_cache_in_buffer.size() +  cb > m_config.m_max_packet_size)
     {
       MWARNING(m_connection_context << "Maximum packet size exceed!, m_max_packet_size = " << m_config.m_max_packet_size
@@ -412,6 +420,8 @@ public:
           }
 
           bool is_response = (m_oponent_protocol_ver == LEVIN_PROTOCOL_VER_1 && m_current_head.m_flags&LEVIN_PACKET_RESPONSE);
+          if(m_current_head.m_command == LEVIN_HANDSHAKE_COMMAND_ID)
+            m_handshake_seen = true;
 
           MDEBUG(m_connection_context << "LEVIN_PACKET_RECIEVED. [len=" << m_current_head.m_cb
             << ", flags" << m_current_head.m_flags 
@@ -509,6 +519,12 @@ public:
           m_cache_in_buffer.erase(0, sizeof(bucket_head2));
           m_state = stream_state_body;
           m_oponent_protocol_ver = m_current_head.m_protocol_version;
+          const uint64_t command_max = t_connection_context::get_max_bytes(m_current_head.m_command);
+          if(m_current_head.m_cb > command_max || (!m_handshake_seen && m_current_head.m_cb > LEVIN_INITIAL_MAX_PACKET_SIZE))
+          {
+            LOG_ERROR_CC(m_connection_context, "Packet too large for command " << m_current_head.m_command << ": " << m_current_head.m_cb << " bytes, connection will be closed.");
+            return false;
+          }
           if(m_current_head.m_cb > m_config.m_max_packet_size)
           {
             LOG_ERROR_CC(m_connection_context, "Maximum packet size exceed!, m_max_packet_size = " << m_config.m_max_packet_size 

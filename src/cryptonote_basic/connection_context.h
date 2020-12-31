@@ -42,6 +42,23 @@ namespace cryptonote
     cryptonote_connection_context(): m_state(state_before_handshake), m_remote_blockchain_height(0), m_last_response_height(0),
         m_last_request_time(boost::posix_time::microsec_clock::universal_time()), m_callback_request_count(0), m_last_known_hash(crypto::null_hash) {}
 
+    static std::size_t get_max_bytes(int command)
+    {
+      switch (command)
+      {
+        case 1001: return 65536;              // handshake
+        case 1002: return 65536;              // timed sync
+        case 1003: return 4096;               // ping
+        case 1007: return 4096;               // support flags
+        case 2003: return 1024 * 1024 * 2;    // request get objects
+        case 2006: return 512 * 1024;         // request chain
+        case 2007: return 1024 * 1024 * 4;    // response chain entry
+        case 2008: return 1024 * 1024 * 4;    // fluffy block
+        case 2009: return 1024 * 1024;        // request fluffy missing tx
+        default:   return static_cast<std::size_t>(-1); // bounded by the 100 MB global cap
+      }
+    }
+
     enum state
     {
       state_before_handshake = 0, //default state

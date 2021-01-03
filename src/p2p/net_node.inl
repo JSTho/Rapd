@@ -904,6 +904,7 @@ namespace nodetool
         }
 
         pi = context.peer_id = rsp.node_data.peer_id;
+        context.support_flags = rsp.node_data.support_flags;
         m_peerlist.set_peer_just_seen(rsp.node_data.peer_id, context.m_remote_address);
 
         if(rsp.node_data.peer_id == m_config.m_peer_id)
@@ -932,10 +933,11 @@ namespace nodetool
     }
     else if (!just_take_peerlist)
     {
-      try_get_support_flags(context_, [](p2p_connection_context& flags_context, const uint32_t& support_flags) 
-      {
-        flags_context.support_flags = support_flags;
-      });
+      if (context_.support_flags == 0)
+        try_get_support_flags(context_, [](p2p_connection_context& flags_context, const uint32_t& support_flags) 
+        {
+          flags_context.support_flags = support_flags;
+        });
     }
 
     return hsh_result;
@@ -1630,6 +1632,7 @@ namespace nodetool
     else
       node_data.my_port = 0;
     node_data.network_id = m_network_id;
+    node_data.support_flags = m_config.m_support_flags;
     return true;
   }
   //-----------------------------------------------------------------------------------
@@ -1972,6 +1975,7 @@ namespace nodetool
     //associate peer_id with this connection
     context.peer_id = arg.node_data.peer_id;
     context.m_in_timedsync = false;
+    context.support_flags = arg.node_data.support_flags;
 
     if(arg.node_data.my_port)
     {
@@ -1995,10 +1999,11 @@ namespace nodetool
       });
     }
     
-    try_get_support_flags(context, [](p2p_connection_context& flags_context, const uint32_t& support_flags) 
-    {
-      flags_context.support_flags = support_flags;
-    });
+    if (context.support_flags == 0)
+      try_get_support_flags(context, [](p2p_connection_context& flags_context, const uint32_t& support_flags) 
+      {
+        flags_context.support_flags = support_flags;
+      });
 
     //fill response
     m_peerlist.get_peerlist_head(rsp.local_peerlist_new, true);

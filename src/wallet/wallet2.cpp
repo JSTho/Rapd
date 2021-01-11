@@ -30,6 +30,7 @@
 
 #include <numeric>
 #include <tuple>
+#include <queue>
 #include <unordered_map>
 #include <unordered_set>
 #include <boost/format.hpp>
@@ -1553,6 +1554,61 @@ std::string wallet2::get_subaddress_label(const cryptonote::subaddress_index& in
     return "";
   }
   return m_subaddress_labels[index.major][index.minor];
+}
+//----------------------------------------------------------------------------------------------------
+void wallet2::scan_tx(const std::vector<crypto::hash> &txids)
+{
+  // Get the transactions from daemon in batches and add them to a priority queue ordered in chronological order
+  typedef std::pair<cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry, crypto::hash> tx_entry_t;
+  auto cmp_tx_entry = [](const tx_entry_t& l, const tx_entry_t& r)
+  { return l.first.block_height > r.first.block_height; };
+
+  std::priority_queue<tx_entry_t, std::vector<tx_entry_t>, decltype(cmp_tx_entry)> txq(cmp_tx_entry);
+  const size_t SLICE_SIZE =  100; // RESTRICTED_TRANSACTIONS_COUNT as defined in rpc/core_rpc_server.cpp, hardcoded in daemon code
+  for(size_t slice = 0; slice < txids.size(); slice += SLICE_SIZE) {
+    cryptonote::COMMAND_RPC_GET_TRANSACTIONS::request req = AUTO_VAL_INIT(req);
+    cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response res = AUTO_VAL_INIT(res);
+    req.decode_as_json = false;
+    req.prune = false; // the full blob is needed to check the transaction hash
+
+    size_t ntxes = slice + SLICE_SIZE > txids.size() ? txids.size() - slice : SLICE_SIZE;
+    for (size_t i = slice; i < slice + ntxes; ++i)
+     req.txs_hashes.push_back(epee::string_tools::pod_to_hex(txids[i]));
+
+    {
+      const boost::lock_guard<boost::recursive_mutex> lock{m_daemon_rpc_mutex};
+      bool r = invoke_http_json("/gettransactions", req, res, rpc_timeout);
+      THROW_WALLET_EXCEPTION_IF(!r, error::wallet_internal_error, "Failed to get transaction from daemon");
+      THROW_WALLET_EXCEPTION_IF(res.status != CORE_RPC_STATUS_OK, error::wallet_internal_error, "Failed to get transaction from daemon");
+      THROW_WALLET_EXCEPTION_IF(res.txs.size() != req.txs_hashes.size(), error::wallet_internal_error, "Failed to get transaction from daemon");
+    }
+
+    for (size_t i = 0; i < res.txs.size(); ++i)
+    {
+      cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry &tx_info = res.txs[i];
+      if (tx_info.in_pool)
+      {
+        tx_info.block_height = 0;
+        tx_info.block_timestamp = 0;
+        tx_info.output_indices.clear();
+      }
+      txq.push(std::make_pair(tx_info, txids[slice + i]));
+    }
+  }
+
+  // Process the transactions in chronologically ascending order
+  while(!txq.empty()) {
+    const auto& e = txq.top();
+    const auto& tx_info = e.first;
+    cryptonote::blobdata bd;
+    cryptonote::transaction tx;
+    crypto::hash tx_hash, tx_prefix_hash;
+    THROW_WALLET_EXCEPTION_IF(!epee::string_tools::parse_hexstr_to_binbuff(tx_info.as_hex, bd), error::wallet_internal_error, "Failed to get transaction from daemon (2)");
+    THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(bd, tx, tx_hash, tx_prefix_hash), error::wallet_internal_error, "Failed to get transaction from daemon (2)");
+    THROW_WALLET_EXCEPTION_IF(tx_hash != e.second, error::wallet_internal_error, "Daemon returned a different transaction than requested");
+    process_new_transaction(tx_hash, tx, tx_info.output_indices, tx_info.block_height, 0, tx_info.block_timestamp, false, tx_info.in_pool, tx_info.double_spend_seen, {}, {});
+    txq.pop();
+  }
 }
 //----------------------------------------------------------------------------------------------------
 void wallet2::set_subaddress_label(const cryptonote::subaddress_index& index, const std::string &label)

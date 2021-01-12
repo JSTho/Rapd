@@ -76,7 +76,7 @@ int ColdOutputsFuzzer::run(const std::string &filename)
   }
   try
   {
-    std::pair<size_t, std::vector<tools::wallet2::transfer_details>> outputs;
+    std::pair<uint64_t, std::vector<tools::wallet2::transfer_details>> outputs;
     std::stringstream iss;
     iss << s;
     binary_archive<false> ar(iss);

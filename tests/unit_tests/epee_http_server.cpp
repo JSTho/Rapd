@@ -362,8 +362,6 @@ TEST(http_server, send_failure_stops_requests)
     bool call_run_once_service_io() override { return true; }
     bool request_callback() override { return true; }
     boost::asio::io_context& get_io_context() override { return context; }
-    bool add_ref() override { return true; }
-    bool release() override { return true; }
 
     boost::asio::io_context context;
     bool allow_send = true;
@@ -567,7 +565,7 @@ TEST(http_server, rpc_incomplete_request_expires)
   tcp::socket socket{context};
   acceptor.accept(socket);
   const auto shared = std::make_shared<connection_t::shared_state>();
-  const auto connection = boost::make_shared<connection_t>(context, std::move(socket), shared,
+  const auto connection = std::make_shared<connection_t>(context, std::move(socket), shared,
     epee::net_utils::e_connection_type_RPC, epee::net_utils::ssl_support_t::e_ssl_support_disabled);
   uint32_t ip = 0;
   ASSERT_TRUE(epee::string_tools::get_ip_int32_from_string(ip, "8.8.8.8"));

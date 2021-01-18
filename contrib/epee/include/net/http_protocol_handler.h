@@ -68,6 +68,14 @@ namespace net_utils
 			bool m_disable_md5{false};
 
 			unsigned get_timeout_shift(const net_utils::network_address& address, unsigned shift);
+
+			template<typename T>
+			static bool after_init_connection(const std::shared_ptr<T>& self)
+			{
+				if (!self)
+					return false;
+				return self->m_protocol_handler.after_init_connection();
+			}
 		};
 
 		// RPC limits groupable IPv6 clients by /64 to avoid per-address limit bypasses.

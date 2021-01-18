@@ -27,6 +27,7 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <algorithm>
+#include <boost/iterator/indirect_iterator.hpp>
 #include <boost/uuid/nil_generator.hpp>
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid.hpp>
@@ -85,18 +86,6 @@ namespace
             return io_service_;
         }
 
-        virtual bool add_ref() override final
-        {
-            ++ref_count_;
-            return true;
-        }
-
-        virtual bool release() override final
-        {
-            --ref_count_;
-            return true;
-        }
-
     public:
         test_endpoint(boost::asio::io_context& io_service)
           : epee::net_utils::i_service_endpoint(),
@@ -113,38 +102,72 @@ namespace
         std::deque<epee::byte_slice> send_queue_;
     };
 
-    class test_connection
+    class test_connection final : public epee::net_utils::service_endpoint<epee::levin::async_protocol_handler<cryptonote::levin::detail::p2p_context>>
     {
-        test_endpoint endpoint_;
-        cryptonote::levin::detail::p2p_context context_;
-        epee::levin::async_protocol_handler<cryptonote::levin::detail::p2p_context> handler_;
+        boost::asio::io_context& io_service_;
+        std::deque<epee::byte_slice> send_queue_;
+
+        virtual bool do_send(epee::byte_slice message) override final
+        {
+            send_queue_.push_back(std::move(message));
+            return true;
+        }
+
+        virtual bool close(bool) override final
+        {
+            return true;
+        }
+
+        virtual bool send_done() override final
+        {
+            throw std::logic_error{"send_done not implemented"};
+        }
+
+        virtual bool call_run_once_service_io() override final
+        {
+            return io_service_.run_one();
+        }
+
+        virtual bool request_callback() override final
+        {
+            throw std::logic_error{"request_callback not implemented"};
+        }
+
+        virtual boost::asio::io_context& get_io_context() override final
+        {
+            return io_service_;
+        }
 
     public:
         test_connection(boost::asio::io_context& io_service, cryptonote::levin::connections& connections, boost::uuids::random_generator& random_generator, const bool is_incoming)
-          : endpoint_(io_service),
-            context_(),
-            handler_(std::addressof(endpoint_), connections, context_)
+          : epee::net_utils::service_endpoint<epee::levin::async_protocol_handler<cryptonote::levin::detail::p2p_context>>(connections),
+            io_service_(io_service),
+            send_queue_()
         {
             using base_type = epee::net_utils::connection_context_base;
-            static_cast<base_type&>(context_) = base_type{random_generator(), {}, is_incoming, false};
-            context_.m_state = cryptonote::cryptonote_connection_context::state_normal;
-            handler_.after_init_connection();
+            static_cast<base_type&>(context) = base_type{random_generator(), {}, is_incoming, false};
+            context.m_state = cryptonote::cryptonote_connection_context::state_normal;
         }
+
+        virtual ~test_connection() noexcept override final
+        try {}
+        catch (...)
+        {}
 
         //\return Number of messages processed
         std::size_t process_send_queue(const bool valid = true)
         {
             std::size_t count = 0;
-            for ( ; !endpoint_.send_queue_.empty(); ++count, endpoint_.send_queue_.pop_front())
+            for ( ; !send_queue_.empty(); ++count, send_queue_.pop_front())
             {
-                EXPECT_EQ(valid, handler_.handle_recv(endpoint_.send_queue_.front().data(), endpoint_.send_queue_.front().size()));
+                EXPECT_EQ(valid, m_protocol_handler.handle_recv(send_queue_.front().data(), send_queue_.front().size()));
             }
             return count;
         }
 
         const boost::uuids::uuid& get_id() const noexcept
         {
-            return context_.m_connection_id;
+            return context.m_connection_id;
         }
     };
 
@@ -280,8 +303,9 @@ namespace
 
         void add_connection(const bool is_incoming)
         {
-            contexts_.emplace_back(io_service_, *connections_, random_generator_, is_incoming);
-            EXPECT_TRUE(connection_ids_.emplace(contexts_.back().get_id()).second);
+            contexts_.emplace_back(std::make_shared<test_connection>(io_service_, *connections_, random_generator_, is_incoming));
+            connections_->after_init_connection(contexts_.back());
+            EXPECT_TRUE(connection_ids_.emplace(contexts_.back()->get_id()).second);
             EXPECT_EQ(connection_ids_.size(), connections_->get_connections_count());
         }
 
@@ -297,7 +321,7 @@ namespace
         boost::uuids::random_generator random_generator_;
         boost::asio::io_context io_service_;
         test_receiver receiver_;
-        std::deque<test_connection> contexts_;
+        std::deque<std::shared_ptr<test_connection>> contexts_;
     };
 }
 
@@ -553,13 +577,13 @@ TEST_F(levin_notify, flood)
 
     ASSERT_EQ(10u, contexts_.size());
     {
-        auto context = contexts_.begin();
+        auto context = boost::make_indirect_iterator(contexts_.begin());
         EXPECT_TRUE(notifier.send_txs(txs, context->get_id(), false));
 
         io_service_.restart();
         ASSERT_LT(0u, io_service_.poll());
         EXPECT_EQ(0u, context->process_send_queue());
-        for (++context; context != contexts_.end(); ++context)
+        for (++context; context.base() != contexts_.end(); ++context)
             EXPECT_EQ(1u, context->process_send_queue());
 
         ASSERT_EQ(9u, receiver_.notified_size());
@@ -573,13 +597,13 @@ TEST_F(levin_notify, flood)
 
     ASSERT_EQ(10u, contexts_.size());
     {
-        auto context = contexts_.begin();
+        auto context = boost::make_indirect_iterator(contexts_.begin());
         EXPECT_TRUE(notifier.send_txs(txs, context->get_id(), true));
 
         io_service_.restart();
         ASSERT_LT(0u, io_service_.poll());
         EXPECT_EQ(0u, context->process_send_queue());
-        for (++context; context != contexts_.end(); ++context)
+        for (++context; context.base() != contexts_.end(); ++context)
             EXPECT_EQ(1u, context->process_send_queue());
 
         ASSERT_EQ(9u, receiver_.notified_size());
@@ -619,15 +643,15 @@ TEST_F(levin_notify, private_flood)
 
     ASSERT_EQ(10u, contexts_.size());
     {
-        auto context = contexts_.begin();
+        auto context = boost::make_indirect_iterator(contexts_.begin());
         EXPECT_TRUE(notifier.send_txs(txs, context->get_id(), false));
 
         io_service_.restart();
         ASSERT_LT(0u, io_service_.poll());
         EXPECT_EQ(0u, context->process_send_queue());
-        for (++context; context != contexts_.end(); ++context)
+        for (++context; context.base() != contexts_.end(); ++context)
         {
-            const bool is_incoming = ((context - contexts_.begin()) % 2 == 0);
+            const bool is_incoming = ((context.base() - contexts_.begin()) % 2 == 0);
             EXPECT_EQ(is_incoming ? 0u : 1u, context->process_send_queue());
         }
 
@@ -642,15 +666,15 @@ TEST_F(levin_notify, private_flood)
 
     ASSERT_EQ(10u, contexts_.size());
     {
-        auto context = contexts_.begin();
+        auto context = boost::make_indirect_iterator(contexts_.begin());
         EXPECT_TRUE(notifier.send_txs(txs, context->get_id(), true));
 
         io_service_.restart();
         ASSERT_LT(0u, io_service_.poll());
         EXPECT_EQ(0u, context->process_send_queue());
-        for (++context; context != contexts_.end(); ++context)
+        for (++context; context.base() != contexts_.end(); ++context)
         {
-            const bool is_incoming = ((context - contexts_.begin()) % 2 == 0);
+            const bool is_incoming = ((context.base() - contexts_.begin()) % 2 == 0);
             EXPECT_EQ(is_incoming ? 0u : 1u, context->process_send_queue());
         }
 
@@ -695,7 +719,7 @@ TEST_F(levin_notify, noise)
     {
         std::size_t sent = 0;
         for (auto& context : contexts_)
-            sent += context.process_send_queue();
+            sent += context->process_send_queue();
 
         EXPECT_EQ(2u, sent);
         EXPECT_EQ(0u, receiver_.notified_size());
@@ -708,7 +732,7 @@ TEST_F(levin_notify, noise)
     {
         std::size_t sent = 0;
         for (auto& context : contexts_)
-            sent += context.process_send_queue();
+            sent += context->process_send_queue();
 
         ASSERT_EQ(2u, sent);
         while (sent--)
@@ -727,7 +751,7 @@ TEST_F(levin_notify, noise)
     {
         std::size_t sent = 0;
         for (auto& context : contexts_)
-            sent += context.process_send_queue();
+            sent += context->process_send_queue();
 
         EXPECT_EQ(2u, sent);
         EXPECT_EQ(0u, receiver_.notified_size());
@@ -739,7 +763,7 @@ TEST_F(levin_notify, noise)
     {
         std::size_t sent = 0;
         for (auto& context : contexts_)
-            sent += context.process_send_queue();
+            sent += context->process_send_queue();
 
         ASSERT_EQ(2u, sent);
         while (sent--)
@@ -765,13 +789,13 @@ TEST_F(levin_notify, command_max_bytes)
         bytes = dest.finalize_notify(ping_command);
     }
 
-    EXPECT_EQ(1, get_connections().send(bytes.clone(), contexts_.front().get_id()));
-    EXPECT_EQ(1u, contexts_.front().process_send_queue(true));
+    EXPECT_EQ(1, get_connections().send(bytes.clone(), contexts_.front()->get_id()));
+    EXPECT_EQ(1u, contexts_.front()->process_send_queue(true));
     EXPECT_EQ(1u, receiver_.notified_size());
 
     const received_message msg = receiver_.get_raw_notification();
     EXPECT_EQ(ping_command, msg.command);
-    EXPECT_EQ(contexts_.front().get_id(), msg.connection);
+    EXPECT_EQ(contexts_.front()->get_id(), msg.connection);
     EXPECT_EQ(payload, msg.payload);
 
     {
@@ -781,7 +805,7 @@ TEST_F(levin_notify, command_max_bytes)
         bytes = dest.finalize_notify(ping_command);
     }
 
-    EXPECT_EQ(1, get_connections().send(std::move(bytes), contexts_.front().get_id()));
-    EXPECT_EQ(1u, contexts_.front().process_send_queue(false));
+    EXPECT_EQ(1, get_connections().send(std::move(bytes), contexts_.front()->get_id()));
+    EXPECT_EQ(1u, contexts_.front()->process_send_queue(false));
     EXPECT_EQ(0u, receiver_.notified_size());
 }

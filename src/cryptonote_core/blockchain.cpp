@@ -68,6 +68,7 @@
 #include "serialization/containers.h"
 #include "common/perf_timer.h"
 #include "common/notify.h"
+#include "time_helper.h"
 
 #include "blockchain_xcash.h"
 #include "temp_consensus_validator.h"

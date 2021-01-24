@@ -222,8 +222,7 @@ namespace multisig
     std::string msg_no_magic;
     CHECK_AND_ASSERT_THROW_MES(tools::base58::decode(m_msg.substr(MULTISIG_KEX_MSG_V2_MAGIC_1.size()), msg_no_magic),
       "Multisig kex msg decoding error.");
-    std::istringstream msg_no_magic_ss(msg_no_magic);
-    binary_archive<false> b_archive(msg_no_magic_ss);
+    binary_archive<false> b_archive{epee::strspan<std::uint8_t>(msg_no_magic)};
     crypto::signature msg_signature;
 
     if (m_msg.substr(0, MULTISIG_KEX_MSG_V2_MAGIC_1.size()) == MULTISIG_KEX_MSG_V2_MAGIC_1)

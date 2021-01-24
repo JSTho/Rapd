@@ -77,7 +77,7 @@ struct variant_reader
       current_type x;
       if(!do_serialize(ar, x))
       {
-        ar.stream().setstate(std::ios::failbit);
+        ar.set_fail();
         return false;
       }
       v = x;
@@ -98,7 +98,7 @@ struct variant_reader<Archive, Variant, TBegin, TBegin>
 
   static inline bool read(Archive &ar, Variant &v, variant_tag_type t)
   {
-    ar.stream().setstate(std::ios::failbit);
+    ar.set_fail();
     return false;
   }
 };
@@ -113,7 +113,7 @@ static bool do_serialize(Archive<false> &ar, boost::variant<T...> &v) {
        typename boost::mpl::begin<types>::type,
        typename boost::mpl::end<types>::type>::read(ar, v, t))
     {
-      ar.stream().setstate(std::ios::failbit);
+      ar.set_fail();
       return false;
     }
     ar.end_variant();
@@ -134,7 +134,7 @@ struct variant_write_visitor : public boost::static_visitor<bool>
       ar.write_variant_tag(variant_serialization_traits<Archive<true>, T>::get_tag());
       if(!do_serialize(ar, rv))
       {
-        ar.stream().setstate(std::ios::failbit);
+        ar.set_fail();
         return false;
       }
       ar.end_variant();

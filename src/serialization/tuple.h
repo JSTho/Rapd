@@ -80,12 +80,12 @@ bool do_serialize_tuple_nth(Archive<W>& ar, std::tuple<Ts...>& v)
   if constexpr (I == tuple_size)
   {
     ar.end_array();
-    return ar.stream().good();
+    return ar.good();
   }
   else
   {
     if (!::serialization::detail::serialize_tuple_element(ar, std::get<I>(v))
-        || !ar.stream().good())
+        || !ar.good())
       return false;
 
     return do_serialize_tuple_nth<I + 1, BackwardsCompat>(ar, v);
@@ -106,7 +106,7 @@ bool do_serialize(Archive<W>& ar, std::tuple<Ts...>& v)
 
 #define TUPLE_COMPACT_FIELDS(v)                          \
   do {                                                   \
-    if (!do_serialize_tuple<false>(ar, v) || !ar.stream().good()) \
+    if (!do_serialize_tuple<false>(ar, v) || !ar.good()) \
       return false;                                      \
   } while (0);
 

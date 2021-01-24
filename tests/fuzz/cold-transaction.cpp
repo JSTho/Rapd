@@ -78,9 +78,7 @@ int ColdTransactionFuzzer::run(const std::string &filename)
   try
   {
     tools::wallet2::unsigned_tx_set exported_txs;
-    std::stringstream iss;
-    iss << s;
-    binary_archive<false> ar(iss);
+    binary_archive<false> ar{epee::strspan<std::uint8_t>(s)};
     ::serialization::serialize(ar, exported_txs);
     std::vector<tools::wallet2::pending_tx> ptx;
     bool success = wallet.sign_tx(exported_txs, "/tmp/cold-transaction-test-signed", ptx);

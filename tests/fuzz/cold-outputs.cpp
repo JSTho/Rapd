@@ -77,9 +77,7 @@ int ColdOutputsFuzzer::run(const std::string &filename)
   try
   {
     std::pair<uint64_t, std::vector<tools::wallet2::transfer_details>> outputs;
-    std::stringstream iss;
-    iss << s;
-    binary_archive<false> ar(iss);
+    binary_archive<false> ar{epee::strspan<std::uint8_t>(s)};
     ::serialization::serialize(ar, outputs);
     size_t n_outputs = wallet.import_outputs(outputs);
     std::cout << boost::lexical_cast<std::string>(n_outputs) << " outputs imported" << std::endl;

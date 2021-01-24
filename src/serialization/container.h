@@ -117,13 +117,13 @@ bool do_serialize_container(Archive<false> &ar, C &v, size_t max_cnt)
 {
   size_t cnt;
   ar.begin_array(cnt);
-  if (!ar.stream().good())
+  if (!ar.good())
     return false;
   v.clear();
 
   // very basic sanity checks
   if (max_cnt < cnt || ar.remaining_bytes() < cnt) {
-    ar.stream().setstate(std::ios::failbit);
+    ar.set_fail();
     return false;
   }
 
@@ -136,7 +136,7 @@ bool do_serialize_container(Archive<false> &ar, C &v, size_t max_cnt)
     if (!::serialization::detail::serialize_container_element(ar, e))
       return false;
     ::serialization::detail::do_add(v, std::move(e));
-    if (!ar.stream().good())
+    if (!ar.good())
       return false;
   }
   ar.end_array();
@@ -148,13 +148,13 @@ bool do_serialize_container(Archive<true> &ar, C &v, size_t max_cnt)
 {
   size_t cnt = v.size();
   if (cnt > max_cnt) {
-    ar.stream().setstate(std::ios::failbit);
+    ar.set_fail();
     return false;
   }
   ar.begin_array(cnt);
   for (auto i = v.begin(); i != v.end(); ++i)
   {
-    if (!ar.stream().good())
+    if (!ar.good())
       return false;
     if (i != v.begin())
       ar.delimit_array();
@@ -162,7 +162,7 @@ bool do_serialize_container(Archive<true> &ar, C &v, size_t max_cnt)
     auto &i_ref = const_cast<serializable_value_type&>(reinterpret_cast<const serializable_value_type&>(*i));
     if(!::serialization::detail::serialize_container_element(ar, i_ref))
       return false;
-    if (!ar.stream().good())
+    if (!ar.good())
       return false;
   }
   ar.end_array();

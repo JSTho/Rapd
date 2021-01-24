@@ -216,7 +216,7 @@ namespace cryptonote
       ar.tag("vin");
       if (!deserialize_vin(ar))
       {
-        ar.stream().setstate(std::ios::failbit);
+        ar.set_fail();
         return false;
       }
 
@@ -238,7 +238,7 @@ namespace cryptonote
       auto &v = vin;
       size_t cnt = 0;
       ar.begin_array(cnt);
-      if (!ar.stream().good())
+      if (!ar.good())
         return false;
       v.clear();
 
@@ -258,7 +258,7 @@ namespace cryptonote
         v.emplace_back();
         if (!::serialization::detail::serialize_container_element(ar, v.back()))
           return false;
-        if (!ar.stream().good())
+        if (!ar.good())
           return false;
 
         // 2. If coinbase, only 1 txin_gen.
@@ -284,7 +284,7 @@ namespace cryptonote
       ar.end_array();
       v.shrink_to_fit();
 
-      return ar.stream().good();
+      return ar.good();
     }
 
   public:
@@ -376,7 +376,7 @@ namespace cryptonote
         {
           ar.begin_object();
           bool r = rct_signatures.serialize_rctsig_base(ar, vin.size(), vout.size());
-          if (!r || !ar.stream().good()) return false;
+          if (!r || !ar.good()) return false;
           ar.end_object();
           if (rct_signatures.type != rct::RCTTypeNull)
           {
@@ -384,7 +384,7 @@ namespace cryptonote
             ar.begin_object();
             r = rct_signatures.p.serialize_rctsig_prunable(ar, rct_signatures.type, vin.size(), vout.size(),
                 vin.size() > 0 && vin[0].type() == typeid(txin_to_key) ? boost::get<txin_to_key>(vin[0]).key_offsets.size() - 1 : 0);
-            if (!r || !ar.stream().good()) return false;
+            if (!r || !ar.good()) return false;
             ar.end_object();
           }
         }
@@ -406,11 +406,11 @@ namespace cryptonote
         {
           ar.begin_object();
           bool r = rct_signatures.serialize_rctsig_base(ar, vin.size(), vout.size());
-          if (!r || !ar.stream().good()) return false;
+          if (!r || !ar.good()) return false;
           ar.end_object();
         }
       }
-      return ar.stream().good();
+      return ar.good();
     }
 
   private:

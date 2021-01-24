@@ -103,7 +103,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
   ar.begin_object();
   const bool r = do_serialize_object(ar, v, args...);
   ar.end_object();
-  return r && ar.stream().good();
+  return r && ar.good();
 }
 
 /* the following add a trait to a set and define the serialization DSL*/
@@ -210,7 +210,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
  * \brief self-explanatory
  */
 #define END_SERIALIZE()				\
-  return ar.stream().good();			\
+  return ar.good();				\
   }
 
 /*! \macro FIELD_N(t,f)
@@ -221,7 +221,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
   do {							\
     ar.tag(t);						\
     bool r = do_serialize(ar, f);			\
-    if (!r || !ar.stream().good()) return false;	\
+    if (!r || !ar.good()) return false;			\
   } while(0);
 
 /*! \macro FIELD(f)
@@ -232,7 +232,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
   do {							\
     ar.tag(#f);						\
     bool r = do_serialize(ar, f);			\
-    if (!r || !ar.stream().good()) return false;	\
+    if (!r || !ar.good()) return false;			\
   } while(0);
 
 /*! \macro FIELD_F(f)
@@ -248,7 +248,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
 #define FIELDS(f)							\
   do {									\
     bool r = do_serialize(ar, f);					\
-    if (!r || !ar.stream().good()) return false;			\
+    if (!r || !ar.good()) return false;					\
   } while(0);
 
 /*! \macro CONTAINER_FIELD_CAPPED(f, c)
@@ -260,7 +260,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
   do {							\
     ar.tag(#f);						\
     bool r = ::do_serialize_container(ar, f, c);		\
-    if (!r || !ar.stream().good()) return false;	\
+    if (!r || !ar.good()) return false;	\
   } while(0);
 
 /*! \macro VARINT_FIELD(f)
@@ -270,7 +270,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
   do {						\
     ar.tag(#f);					\
     ar.serialize_varint(f);			\
-    if (!ar.stream().good()) return false;	\
+    if (!ar.good()) return false;		\
   } while(0);
 
 /*! \macro VARINT_FIELD_N(t, f)
@@ -281,7 +281,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
   do {						\
     ar.tag(t);					\
     ar.serialize_varint(f);			\
-    if (!ar.stream().good()) return false;	\
+    if (!ar.good()) return false;		\
   } while(0);
 
 /*! \macro VARINT_FIELD_F(f)
@@ -297,7 +297,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
   do {						\
     ar.tag("magic");				\
     ar.serialize_blob((void*)magic.data(), magic.size()); \
-    if (!ar.stream().good()) return false;	\
+    if (!ar.good()) return false;		\
     if (magic != m) return false;		\
   } while(0);
 
@@ -308,7 +308,7 @@ inline auto do_serialize(Archive &ar, T &v, Args&&... args)
   do {						\
     ar.tag("version");				\
     ar.serialize_varint(version);		\
-    if (!ar.stream().good()) return false;	\
+    if (!ar.good()) return false;		\
   } while(0);
 
 
@@ -344,10 +344,10 @@ namespace serialization {
      *
      * \brief self explanatory
      */
-    template<class Stream>
-    bool do_check_stream_state(Stream& s, boost::mpl::bool_<true>, bool noeof)
+    template<class Archive>
+    bool do_check_stream_state(Archive& ar, boost::mpl::bool_<true>, bool noeof)
     {
-      return s.good();
+      return ar.good();
     }
     /*! \fn do_check_stream_state
      *
@@ -355,15 +355,13 @@ namespace serialization {
      *
      * \detailed Also checks to make sure that the stream is not at EOF
      */
-    template<class Stream>
-    bool do_check_stream_state(Stream& s, boost::mpl::bool_<false>, bool noeof)
+    template<class Archive>
+    bool do_check_stream_state(Archive& ar, boost::mpl::bool_<false>, bool noeof)
     {
       bool result = false;
-      if (s.good())
+      if (ar.good())
 	{
-	  std::ios_base::iostate state = s.rdstate();
-	  result = noeof || EOF == s.peek();
-	  s.clear(state);
+	  result = noeof || ar.eof();
 	}
       return result;
     }
@@ -376,7 +374,7 @@ namespace serialization {
   template<class Archive>
   bool check_stream_state(Archive& ar, bool noeof = false)
   {
-    return detail::do_check_stream_state(ar.stream(), typename Archive::is_saving(), noeof);
+    return detail::do_check_stream_state(ar, typename Archive::is_saving(), noeof);
   }
 
   /*! \fn serialize

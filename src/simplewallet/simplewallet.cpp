@@ -9990,7 +9990,7 @@ void simple_wallet::print_accounts()
   const auto balances = m_wallet->balances_per_account(account_indices, false);
 
   size_t num_untagged_accounts = m_wallet->get_num_subaddress_accounts();
-  for (const std::pair<std::string, std::string> p : account_tags.first)
+  for (const std::pair<const std::string, std::string>& p : account_tags.first)
   {
     const std::string& tag = p.first;
     print_accounts(tag, account_tags, balances);

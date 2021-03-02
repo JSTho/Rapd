@@ -535,6 +535,30 @@ macro (xcash_enable_coverage)
   endif()
 endmacro()
 
+function (xcash_add_library name)
+    xcash_add_library_with_deps(NAME "${name}" SOURCES ${ARGN})
+endfunction()
+
+function (xcash_add_library_with_deps)
+  cmake_parse_arguments(XCASH_ADD_LIBRARY "" "NAME" "DEPENDS;SOURCES" ${ARGN})
+  source_group("${XCASH_ADD_LIBRARY_NAME}" FILES ${XCASH_ADD_LIBRARY_SOURCES})
+
+  # Define a ("virtual") object library and an actual library that links those
+  # objects together. The virtual libraries can be arbitrarily combined to link
+  # any subset of objects into one library archive. This is used for releasing
+  # libwallet, which combines multiple components.
+  set(objlib obj_${XCASH_ADD_LIBRARY_NAME})
+  add_library(${objlib} OBJECT ${XCASH_ADD_LIBRARY_SOURCES})
+  add_library("${XCASH_ADD_LIBRARY_NAME}" $<TARGET_OBJECTS:${objlib}>)
+  xcash_set_target_no_relink("${XCASH_ADD_LIBRARY_NAME}")
+  if (XCASH_ADD_LIBRARY_DEPENDS)
+    add_dependencies(${objlib} ${XCASH_ADD_LIBRARY_DEPENDS})
+  endif()
+  set_property(TARGET "${XCASH_ADD_LIBRARY_NAME}" PROPERTY FOLDER "libs")
+  target_compile_definitions(${objlib}
+    PRIVATE $<TARGET_PROPERTY:${XCASH_ADD_LIBRARY_NAME},INTERFACE_COMPILE_DEFINITIONS>)
+endfunction ()
+
 
 # Generate header for embedded translations
 # Generate header for embedded translations, use target toolchain if depends, otherwise use the

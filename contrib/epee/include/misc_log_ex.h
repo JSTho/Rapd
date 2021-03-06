@@ -48,7 +48,7 @@
 // stream), so log statements keep any side effects they had before.
 #define XCASH_LOG_WRITE(level,cat,color,action,x) \
   do { \
-    if (ELPP->vRegistry()->allowed(level, cat)) { \
+    if (el::Loggers::allowed(level, cat)) { \
       std::stringstream xcash_log_ss_; \
       xcash_log_ss_ << x; \
       el::base::Writer(level, color, __FILE__, __LINE__, ELPP_FUNC, action).construct(1, cat) << xcash_log_ss_.str(); \

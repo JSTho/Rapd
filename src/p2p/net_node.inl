@@ -965,6 +965,23 @@ namespace nodetool
     {
       return {};
     }
+    if (!m_enable_dns_seed_nodes)
+    {
+      // TODO: a domain can be set through socks, so that the remote side does the lookup for the DNS seed nodes.
+      // The seed lists hold host names, and resolving them would send DNS requests outside the proxy,
+      // so only the entries that are IP addresses are used.
+      std::set<std::string> ip_addrs;
+      for (const std::string &addr : get_seed_nodes(m_nettype))
+      {
+        const auto parsed = net::get_network_address(addr, cryptonote::get_config(m_nettype).P2P_DEFAULT_PORT);
+        if (parsed && (parsed->get_type_id() == epee::net_utils::ipv4_network_address::get_type_id() || parsed->get_type_id() == epee::net_utils::ipv6_network_address::get_type_id()))
+          ip_addrs.insert(addr);
+      }
+      if (ip_addrs.empty() && m_nettype != cryptonote::FAKECHAIN)
+        MWARNING("No seed nodes: seed node host names are not resolved while a proxy is used without DNS leaks allowed");
+      m_fallback_seed_nodes_added.test_and_set();
+      return ip_addrs;
+    }
     if (m_nettype == cryptonote::TESTNET)
     {
       return get_seed_nodes(cryptonote::TESTNET);
@@ -1084,10 +1101,20 @@ namespace nodetool
   }
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler>
-  bool node_server<t_payload_net_handler>::init(const boost::program_options::variables_map& vm)
+  bool node_server<t_payload_net_handler>::init(const boost::program_options::variables_map& vm, const std::string& proxy, bool proxy_dns_leaks_allowed)
   {
     bool res = handle_command_line(vm);
     CHECK_AND_ASSERT_MES(res, false, "Failed to handle command line");
+    if (proxy.size())
+    {
+      const auto endpoint = net::get_tcp_endpoint(proxy);
+      CHECK_AND_ASSERT_MES(endpoint, false, "Failed to parse proxy: " << proxy << " - " << endpoint.error());
+      network_zone& public_zone = m_network_zones[epee::net_utils::zone::public_];
+      public_zone.m_connect = &socks_connect;
+      public_zone.m_proxy_address = *endpoint;
+      public_zone.m_can_pingback = false;
+      m_enable_dns_seed_nodes &= proxy_dns_leaks_allowed;
+    }
 
     m_fallback_seed_nodes_added.clear();
     if (m_nettype == cryptonote::TESTNET)

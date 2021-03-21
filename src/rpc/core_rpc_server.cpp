@@ -172,7 +172,7 @@ namespace cryptonote
     if (rpc_config->login)
       http_login.emplace(std::move(rpc_config->login->username), std::move(rpc_config->login->password).password());
 
-    bool store_ssl_key = !restricted && rpc_config->ssl_options.auth.certificate_path.empty();
+    bool store_ssl_key = !restricted && rpc_config->ssl_options && rpc_config->ssl_options.auth.certificate_path.empty();
     const auto ssl_base_path = (boost::filesystem::path{data_dir} / "rpc_ssl").string();
     if (store_ssl_key && boost::filesystem::exists(ssl_base_path + ".crt"))
     {

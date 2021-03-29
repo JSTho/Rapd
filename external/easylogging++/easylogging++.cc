@@ -2431,16 +2431,17 @@ void sanitize(std::string &s)
       return '?';
     return c;
   };
-  std::string sc;
-  sc.reserve(s.size());
   size_t avail = s.size();
   const char *ptr = s.data();
+  size_t w_offset = 0;
   while (avail--)
   {
     std::uint32_t cp = 0;
+    size_t rbytes = 1;
     if ((*ptr & 0x80) == 0)
     {
       cp = *ptr++;
+      rbytes = 1;
     }
     else if ((*ptr & 0xe0) == 0xc0)
     {
@@ -2449,6 +2450,7 @@ void sanitize(std::string &s)
       cp = (*ptr++ & 0x1f) << 6;
       cp |= *ptr++ & 0x3f;
       --avail;
+      rbytes = 2;
     }
     else if ((*ptr & 0xf0) == 0xe0)
     {
@@ -2458,6 +2460,7 @@ void sanitize(std::string &s)
       cp |= (*ptr++ & 0x3f) << 6;
       cp |= *ptr++ & 0x3f;
       avail -= 2;
+      rbytes = 3;
     }
     else if ((*ptr & 0xf8) == 0xf0)
     {
@@ -2468,6 +2471,7 @@ void sanitize(std::string &s)
       cp |= (*ptr++ & 0x3f) << 6;
       cp |= *ptr++ & 0x3f;
       avail -= 3;
+      rbytes = 4;
     }
     else
       throw std::runtime_error("Invalid UTF-8");
@@ -2493,9 +2497,12 @@ void sanitize(std::string &s)
     }
     else
       throw std::runtime_error("Invalid code point UTF-8 transformation");
-    sc.append(wbuf, bytes);
+    if (bytes > rbytes)
+      throw std::runtime_error("In place sanitization requires replacements to not take more space than the original code points");
+    memcpy(&s[w_offset], wbuf, bytes);
+    w_offset += bytes;
   }
-  s = std::move(sc);
+  s.resize(w_offset);
 }
 
 } // namespace base

@@ -11460,7 +11460,7 @@ void wallet2::check_tx_key_helper(const crypto::hash &txid, const crypto::key_de
   {
     std::string err;
     uint64_t bc_height = get_daemon_blockchain_height(err);
-    if (err.empty())
+    if (err.empty() && bc_height > res.txs.front().block_height)
       confirmations = bc_height - res.txs.front().block_height;
   }
 }

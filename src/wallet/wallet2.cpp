@@ -10838,7 +10838,7 @@ uint64_t wallet2::get_approximate_blockchain_height() const
   // Calculated blockchain height
   uint64_t approx_blockchain_height = ((HF_TIME_TWO_MINUTE_BLOCK_TIME - HF_TIME_ONE_MINUTE_BLOCK_TIME) / DIFFICULTY_TARGET_V1) + ((HF_TIME_FIVE_MINUTE_BLOCK_TIME - HF_TIME_TWO_MINUTE_BLOCK_TIME) / DIFFICULTY_TARGET_V12) + (((uint64_t)time(NULL) - HF_TIME_FIVE_MINUTE_BLOCK_TIME) / DIFFICULTY_TARGET_V13) + ESTIMATE_BLOCKS;
   // testnet got some huge rollbacks, so the estimation is way off
-  static const uint64_t approximate_testnet_rolled_back_blocks = 303967;
+  static const uint64_t approximate_testnet_rolled_back_blocks = 342100;
   if (m_nettype == TESTNET && approx_blockchain_height > approximate_testnet_rolled_back_blocks)
     approx_blockchain_height -= approximate_testnet_rolled_back_blocks;
   LOG_PRINT_L2("Calculated blockchain height: " << approx_blockchain_height);

@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include <string>
+
 namespace cryptonote
 {
   typedef std::string blobdata;

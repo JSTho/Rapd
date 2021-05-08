@@ -4517,7 +4517,7 @@ bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete
     if (reached_end_of_cache)
       break;
 
-    for (const auto &tx_blob : entry.txs)
+    for (size_t i = 0; i < entry.txs.size(); ++i)
     {
       if (tx_index >= txes.size())
         SCAN_TABLE_QUIT("tx_index is out of sync");

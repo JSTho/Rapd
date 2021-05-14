@@ -39,8 +39,12 @@ if(STACK_TRACE)
   find_package(Backtrace)
 endif()
 
+xcash_find_all_headers(EASYLOGGING_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}")
+
 add_library(easylogging
-  easylogging++.cc)
+  easylogging++.cc
+  ${EASYLOGGING_HEADERS}
+  )
 
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}")
 include_directories("${CMAKE_CURRENT_BINARY_DIR}")

@@ -39,6 +39,8 @@
 #include <boost/mpl/assert.hpp>
 #include <boost/mpl/contains.hpp>
 
+#include <boost/mpl/contains.hpp>
+
 namespace epee
 {
   namespace serialization

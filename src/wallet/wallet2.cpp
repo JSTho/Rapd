@@ -3507,6 +3507,13 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
         blocks_fetched += added_blocks;
       }
       waiter.wait(&tpool);
+
+      // handle error from async fetching thread
+      if (error)
+      {
+        throw std::runtime_error("proxy exception in refresh thread");
+      }
+
       if(!first && (!pulling || blocks_start_height == next_blocks_start_height))
       {
         m_node_rpc_proxy.set_height(m_blockchain.size());
@@ -3514,12 +3521,6 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
       }
 
       first = false;
-
-      // handle error from async fetching thread
-      if (error)
-      {
-        throw std::runtime_error("proxy exception in refresh thread");
-      }
 
       if (!next_blocks.empty())
       {

@@ -1030,6 +1030,9 @@ struct Wallet
     //! returns true if the keys file is locked
     virtual bool isKeysFileLocked() = 0;
 
+    //! attempt to reconnect to hardware device
+    virtual bool reconnectDevice() = 0;
+
     /*!
      * \brief Queries backing device for wallet keys
      * \return Device they are on

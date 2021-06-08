@@ -1323,6 +1323,3 @@ struct WalletManagerFactory
 
 
 }
-
-namespace Bitxcash = XCash;
-

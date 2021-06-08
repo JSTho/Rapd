@@ -274,5 +274,3 @@ void TransactionHistoryImpl::refresh()
 }
 
 } // namespace
-
-namespace Bitxcash = XCash;

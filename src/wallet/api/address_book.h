@@ -66,6 +66,3 @@ private:
 };
 
 }
-
-namespace Bitxcash = XCash;
-

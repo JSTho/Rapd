@@ -3357,7 +3357,3 @@ std::string WalletImpl::revote() {
 }
 
 } // namespace
-
-namespace Bitxcash = XCash;
-
-

@@ -155,5 +155,3 @@ bool TransactionInfoImpl::isDoubleSpendSeen() const
 }
 
 } // namespace
-
-namespace Bitxcash = XCash;

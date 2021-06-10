@@ -164,6 +164,15 @@ function (xcash_set_target_no_relink target)
   endif()
 endfunction()
 
+option(STRIP_TARGETS "Strip symbols from targets?" OFF)
+function (xcash_set_target_strip target)
+  if (STRIP_TARGETS)
+    set_target_properties("${target}" PROPERTIES LINK_FLAGS_RELEASE -s)
+    set_target_properties("${target}" PROPERTIES LINK_FLAGS_DEBUG -s)
+    # Stripping from Debug might make sense if you're low on disk space, but want to test if debug version builds properly.
+  endif()
+endfunction()
+
 function (xcash_add_minimal_executable name)
   source_group("${name}"
     FILES
@@ -171,7 +180,8 @@ function (xcash_add_minimal_executable name)
 
   add_executable("${name}"
     ${ARGN})
-    xcash_set_target_no_relink( ${name} )
+    xcash_set_target_no_relink("${name}")
+    xcash_set_target_strip    ("${name}")
 endfunction()
 
 # Finds all headers in a directory and its subdirs, to be able to search for them and autosave in IDEs.
@@ -551,6 +561,7 @@ function (xcash_add_library_with_deps)
   add_library(${objlib} OBJECT ${XCASH_ADD_LIBRARY_SOURCES})
   add_library("${XCASH_ADD_LIBRARY_NAME}" $<TARGET_OBJECTS:${objlib}>)
   xcash_set_target_no_relink("${XCASH_ADD_LIBRARY_NAME}")
+  xcash_set_target_strip    ("${XCASH_ADD_LIBRARY_NAME}")
   if (XCASH_ADD_LIBRARY_DEPENDS)
     add_dependencies(${objlib} ${XCASH_ADD_LIBRARY_DEPENDS})
   endif()

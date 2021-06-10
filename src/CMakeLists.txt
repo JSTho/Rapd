@@ -77,6 +77,7 @@ function (xcash_add_executable name)
   enable_stack_trace("${name}")
   
   xcash_set_target_no_relink("${name}")
+  xcash_set_target_strip    ("${name}")
 endfunction ()
 
 include(Version)

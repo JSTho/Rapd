@@ -1022,6 +1022,7 @@ elseif(Boost_FOUND)
   set(CMAKE_FIND_LIBRARY_SUFFIXES ${OLD_LIB_SUFFIXES})
 endif()
 
+add_definitions(-DBOOST_ASIO_ENABLE_SEQUENTIAL_STRAND_ALLOCATION)
 add_definitions(-DBOOST_NO_AUTO_PTR)
 
 include_directories(SYSTEM ${Boost_INCLUDE_DIRS})

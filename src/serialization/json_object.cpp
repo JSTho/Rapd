@@ -1024,9 +1024,12 @@ void toJsonValue(rapidjson::Writer<rapidjson::StringBuffer>& dest, const rct::rc
   };
 
   INSERT_INTO_JSON_OBJECT(dest, type, sig.type);
-  INSERT_INTO_JSON_OBJECT(dest, encrypted, sig.ecdhInfo);
-  INSERT_INTO_JSON_OBJECT(dest, commitments, transform(sig.outPk, just_mask));
-  INSERT_INTO_JSON_OBJECT(dest, fee, sig.txnFee);
+  if (sig.type != rct::RCTTypeNull)
+  {
+    INSERT_INTO_JSON_OBJECT(dest, encrypted, sig.ecdhInfo);
+    INSERT_INTO_JSON_OBJECT(dest, commitments, transform(sig.outPk, just_mask));
+    INSERT_INTO_JSON_OBJECT(dest, fee, sig.txnFee);
+  }
 
   // prunable
   {
@@ -1056,9 +1059,12 @@ void fromJsonValue(const rapidjson::Value& val, rct::rctSig& sig)
   std::vector<rct::key> commitments;
 
   GET_FROM_JSON_OBJECT(val, sig.type, type);
+  if (sig.type != rct::RCTTypeNull)
+  {
   GET_FROM_JSON_OBJECT(val, sig.ecdhInfo, encrypted);
   GET_FROM_JSON_OBJECT(val, commitments, commitments);
   GET_FROM_JSON_OBJECT(val, sig.txnFee, fee);
+  }
 
   // prunable
   {

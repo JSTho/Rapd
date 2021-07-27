@@ -83,6 +83,7 @@ namespace nodetool
     bool remove_from_peer_gray(const peerlist_entry& pe);
     bool get_and_empty_anchor_peerlist(std::vector<anchor_peerlist_entry>& apl);
     bool remove_from_peer_anchor(const epee::net_utils::network_address& addr);
+    void evict_host_from_peerlist(const epee::net_utils::network_address& addr);
     
   private:
     struct by_time{};
@@ -502,6 +503,27 @@ namespace nodetool
     return true;
 
     CATCH_ENTRY_L0("peerlist_manager::get_and_empty_anchor_peerlist()", false);
+  }
+  //--------------------------------------------------------------------------------------------------
+  template<typename T>
+  static inline void erase_entries_on_host(T &list, const epee::net_utils::network_address &addr)
+  {
+    for (auto it = list.begin(); it != list.end(); )
+    {
+      if (it->adr.is_same_host(addr))
+        it = list.erase(it);
+      else
+        ++it;
+    }
+  }
+  //--------------------------------------------------------------------------------------------------
+  inline
+  void peerlist_manager::evict_host_from_peerlist(const epee::net_utils::network_address& addr)
+  {
+    CRITICAL_REGION_LOCAL(m_peerlist_lock);
+    erase_entries_on_host(m_peers_white, addr);
+    erase_entries_on_host(m_peers_gray, addr);
+    erase_entries_on_host(m_peers_anchor, addr);
   }
   //--------------------------------------------------------------------------------------------------
   inline

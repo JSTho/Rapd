@@ -226,6 +226,8 @@ namespace nodetool
     for (const auto &c: conns)
       m_net_server.get_config_object().close(c);
 
+    m_peerlist.evict_host_from_peerlist(addr);
+
     MCLOG_CYAN(el::Level::Info, "global", "Host " << addr.host_str() << " blocked.");
     return true;
   }
@@ -1402,6 +1404,8 @@ namespace nodetool
         const epee::net_utils::ipv4_network_address &ipv4 = it->adr.template as<const epee::net_utils::ipv4_network_address>();
         ignore = ipv4.ip() == 0 || ipv4.port() == 0;
       }
+      if(!ignore && !is_remote_host_allowed(it->adr))
+        ignore = true;
       if(ignore) it = peerlist_.erase(it); else ++it;
     }
     LOG_DEBUG_CC(context, "REMOTE PEERLIST: TIME_DELTA: " << delta << ", remote peerlist size=" << peerlist_.size());

@@ -164,12 +164,12 @@ static void check_results(const std::vector<std::string> &intermediate_infos,
   for (size_t i = 0; i < wallets.size(); ++i)
   {
     EXPECT_TRUE(!intermediate_infos[i].empty());
-    bool ready;
-    uint32_t threshold, total;
-    EXPECT_TRUE(wallets[i].multisig(&ready, &threshold, &total));
-    EXPECT_TRUE(ready);
-    EXPECT_TRUE(threshold == M);
-    EXPECT_TRUE(total == wallets.size());
+    const multisig::multisig_account_status ms_status{wallets[i].get_multisig_status()};
+    EXPECT_TRUE(ms_status.multisig_is_active);
+    EXPECT_TRUE(ms_status.kex_is_done);
+    EXPECT_TRUE(ms_status.is_ready);
+    EXPECT_TRUE(ms_status.threshold == M);
+    EXPECT_TRUE(ms_status.total == wallets.size());
 
     wallets[i].decrypt_keys("");
 
@@ -231,10 +231,8 @@ static void make_wallets(const unsigned int M, const unsigned int N, const bool 
   }
 
   // wallets should not be multisig yet
-  for (const auto &wallet: wallets)
-  {
-    ASSERT_FALSE(wallet.multisig());
-  }
+  for (const auto& wallet: wallets)
+    ASSERT_FALSE(wallet.get_multisig_status().multisig_is_active);
 
   // make wallets multisig, get second round kex messages (if appropriate)
   std::vector<std::string> intermediate_infos(wallets.size());
@@ -247,16 +245,15 @@ static void make_wallets(const unsigned int M, const unsigned int N, const bool 
   ++rounds_complete;
 
   // perform kex rounds until kex is complete
-  bool ready;
-  wallets[0].multisig(&ready);
-  while (!ready)
+  multisig::multisig_account_status ms_status{wallets[0].get_multisig_status()};
+  while (!ms_status.is_ready)
   {
     if (force_update)
       intermediate_infos = exchange_round_force_update(wallets, intermediate_infos, rounds_complete + 1);
     else
       intermediate_infos = exchange_round(wallets, intermediate_infos);
 
-    wallets[0].multisig(&ready);
+    ms_status = wallets[0].get_multisig_status();
     ++rounds_complete;
   }
 
@@ -281,12 +278,11 @@ static void make_multisig_wallets(std::vector<tools::wallet2>& wallets, const un
   for (size_t i = 0; i < wallets.size(); ++i)
     next_infos[i] = wallets[i].make_multisig("", infos, M);
 
-  bool ready = false;
-  wallets[0].multisig(&ready);
-  while (!ready)
+  multisig::multisig_account_status ms_status{wallets[0].get_multisig_status()};
+  while (!ms_status.is_ready)
   {
     next_infos = exchange_round(wallets, next_infos);
-    wallets[0].multisig(&ready);
+    ms_status = wallets[0].get_multisig_status();
   }
   check_results(next_infos, wallets, M);
 }
@@ -366,22 +362,17 @@ TEST(multisig, reload_after_intermediate_exchange)
   for (size_t i = 0; i < wallets.size(); ++i)
     next_infos.push_back(wallets[i].exchange_multisig_keys(i == 0 ? password : "", intermediate_infos));
 
-  bool ready = true;
-  ASSERT_TRUE(wallets[0].multisig(&ready));
-  ASSERT_FALSE(ready);
+  ASSERT_FALSE(wallets[0].get_multisig_status().is_ready);
   wallets[0].store();
   wallets[0].deinit();
 
   tools::wallet2 reopened;
   reopened.init("");
   ASSERT_NO_THROW(reopened.load(wallet_path.string(), password));
-  ready = true;
-  EXPECT_TRUE(reopened.multisig(&ready));
-  EXPECT_FALSE(ready);
+  EXPECT_TRUE(reopened.get_multisig_status().multisig_is_active);
+  EXPECT_FALSE(reopened.get_multisig_status().is_ready);
   EXPECT_NO_THROW(reopened.exchange_multisig_keys(password, next_infos));
-  ready = false;
-  EXPECT_TRUE(reopened.multisig(&ready));
-  EXPECT_TRUE(ready);
+  EXPECT_TRUE(reopened.get_multisig_status().is_ready);
   for (size_t i = 1; i < wallets.size(); ++i)
   {
     EXPECT_NO_THROW(wallets[i].exchange_multisig_keys("", next_infos));

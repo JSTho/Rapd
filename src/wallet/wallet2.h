@@ -57,6 +57,7 @@
 #include "common/unordered_containers_boost_serialization.h"
 #include "crypto/chacha.h"
 #include "crypto/hash.h"
+#include "multisig/multisig_account.h"
 #include "ringct/rctTypes.h"
 #include "ringct/rctOps.h"
 #include "checkpoints/checkpoints.h"
@@ -978,7 +979,7 @@ private:
     // UNDEFINED until then, after a daemon change or reconnect, or when offline.
     cryptonote::network_type get_daemon_nettype() const { return m_node_rpc_proxy.get_daemon_nettype(); }
     bool watch_only() const { return m_watch_only; }
-    bool multisig(bool *ready = NULL, uint32_t *threshold = NULL, uint32_t *total = NULL) const;
+    multisig::multisig_account_status get_multisig_status() const;
     bool has_multisig_partial_key_images() const;
     bool has_unknown_key_images() const;
     bool get_multisig_seed(epee::wipeable_string& seed, const epee::wipeable_string &passphrase = std::string()) const;

@@ -71,7 +71,6 @@ namespace hw {
     public:
 
         device()  {}
-        device(const device &hwdev) {}
         virtual ~device()   {}
 
         explicit virtual operator bool() const = 0;

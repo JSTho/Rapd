@@ -142,8 +142,6 @@ namespace hw {
         void send_simple(unsigned char ins, unsigned char p1 = 0x00);
 
 
-        // hw running mode
-        device_mode mode;
         // map public destination key to ephemeral destination key
         Keymap key_map;
 

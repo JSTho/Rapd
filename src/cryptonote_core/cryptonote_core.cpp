@@ -1007,8 +1007,9 @@ namespace cryptonote
         continue;
       }
 
-      const size_t weight = get_transaction_weight(results[i].tx, it->size());
-      ok &= add_new_tx(results[i].tx, results[i].hash, *it, weight, tvc[i], keeped_by_block, relayed, do_not_relay);
+      results[i].blob_size = it->size();
+      results[i].weight = get_transaction_weight(results[i].tx, it->size());
+      ok &= add_new_tx(results[i].tx, results[i].hash, *it, results[i].weight, tvc[i], keeped_by_block, relayed, do_not_relay);
       if(tvc[i].m_verifivation_failed)
       {MERROR_VER("Transaction verification failed: " << results[i].hash);}
       else if(tvc[i].m_verifivation_impossible)

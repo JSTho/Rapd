@@ -290,6 +290,16 @@ namespace
       return make_transaction({temp_account.get_keys().m_account_address});
     }
 
+    cryptonote::txpool_event make_event()
+    {
+      cryptonote::txpool_event event{make_transaction(), {}, 0, 0, true};
+      const cryptonote::blobdata blob = cryptonote::tx_to_blob(event.tx);
+      event.hash = cryptonote::get_transaction_hash(event.tx);
+      event.blob_size = blob.size();
+      event.weight = cryptonote::get_transaction_weight(event.tx, event.blob_size);
+      return event;
+    }
+
     cryptonote::block make_block()
     {
       cryptonote::block block{};
@@ -411,7 +421,7 @@ TEST_F(zmq_pub, NoBlocking)
 
 TEST_F(zmq_pub, DefaultDrop)
 {
-  EXPECT_EQ(0u, pub->send_txpool_add({{make_transaction(), {}, true}}));
+  EXPECT_EQ(0u, pub->send_txpool_add({make_event()}));
 
   const cryptonote::block bl = make_block();
   EXPECT_EQ(0u,pub->send_chain_main(5, {std::addressof(bl), 1}));
@@ -426,7 +436,7 @@ TEST_F(zmq_pub, JsonFullTxpool)
 
   std::vector<cryptonote::txpool_event> events
   {
-   {make_transaction(), {}, true}, {make_transaction(), {}, true}
+   make_event(), make_event()
   };
 
   EXPECT_NO_THROW(pub->send_txpool_add(events));
@@ -472,7 +482,7 @@ TEST_F(zmq_pub, JsonMinimalTxpool)
 
   std::vector<cryptonote::txpool_event> events
   {
-   {make_transaction(), {}, true}, {make_transaction(), {}, true}
+   make_event(), make_event()
   };
 
   EXPECT_NO_THROW(pub->send_txpool_add(events));
@@ -568,7 +578,7 @@ TEST_F(zmq_pub, JsonFullAll)
   {
     std::vector<cryptonote::txpool_event> events
     {
-     {make_transaction(), {}, true}, {make_transaction(), {}, true}
+     make_event(), make_event()
     };
 
     EXPECT_EQ(1u, pub->send_txpool_add(events));
@@ -635,7 +645,7 @@ TEST_F(zmq_pub, JsonMinimalAll)
   {
     std::vector<cryptonote::txpool_event> events
     {
-     {make_transaction(), {}, true}, {make_transaction(), {}, true}
+     make_event(), make_event()
     };
 
     EXPECT_EQ(1u, pub->send_txpool_add(events));
@@ -702,7 +712,7 @@ TEST_F(zmq_pub, JsonAll)
   {
     std::vector<cryptonote::txpool_event> events
     {
-     {make_transaction(), {}, true}, {make_transaction(), {}, true}
+     make_event(), make_event()
     };
 
     EXPECT_EQ(1u, pub->send_txpool_add(events));
@@ -788,7 +798,7 @@ TEST_F(zmq_pub, JsonTxpoolWeakPtrSkip)
 
   std::vector<cryptonote::txpool_event> events
   {
-    {make_transaction(), {}, true}, {make_transaction(), {}, true}
+    make_event(), make_event()
   };
 
   pub.reset();
@@ -801,7 +811,7 @@ TEST_F(zmq_server, pub)
 
   std::vector<cryptonote::txpool_event> events
   {
-   {make_transaction(), {}, true}, {make_transaction(), {}, true}
+   make_event(), make_event()
   };
 
   const std::array<cryptonote::block, 1> blocks{{make_block()}};

@@ -136,7 +136,7 @@ using namespace cryptonote;
 
 // in seconds, with XCash's current block time (five minute blocks), as the gamma picker uses
 #define DEFAULT_UNLOCK_TIME (CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE * DIFFICULTY_TARGET_V13)
-#define RECENT_SPEND_WINDOW (50 * DIFFICULTY_TARGET_V13)
+#define RECENT_SPEND_WINDOW (15 * DIFFICULTY_TARGET_V13)
 
 static const std::string MULTISIG_SIGNATURE_MAGIC = "SigMultisigPkV1";
 static const std::string MULTISIG_EXTRA_INFO_MAGIC = "MultisigxV1";

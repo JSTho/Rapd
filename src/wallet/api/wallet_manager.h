@@ -93,7 +93,7 @@ public:
     std::string resolveOpenAlias(const std::string &address, bool &dnssec_valid) const override;
 
 private:
-    WalletManagerImpl() {}
+    WalletManagerImpl();
     friend struct WalletManagerFactory;
     epee::net_utils::http::http_simple_client m_http_client;
     std::string m_errorString;

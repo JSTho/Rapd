@@ -1216,7 +1216,7 @@ bool bulletproof_VERIFY(const std::vector<const Bulletproof*> &proofs)
   sub_acc_p3(&check1, Y2);
   sub_acc_p3(&check1, Y3);
   sub_acc_p3(&check1, Y4);
-  if (!ge_p3_is_point_at_infinity(&check1))
+  if (!ge_p3_is_point_at_infinity_vartime(&check1))
   {
     MERROR("Verification failure at step 1");
     return false;
@@ -1239,7 +1239,7 @@ bool bulletproof_VERIFY(const std::vector<const Bulletproof*> &proofs)
   add_acc_p3(&check2, multiexp(multiexp_data, true));
   PERF_TIMER_STOP(VERIFY_step2_check);
 
-  if (!ge_p3_is_point_at_infinity(&check2))
+  if (!ge_p3_is_point_at_infinity_vartime(&check2))
   {
     MERROR("Verification failure at step 2");
     return false;

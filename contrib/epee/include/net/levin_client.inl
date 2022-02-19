@@ -82,7 +82,7 @@ int levin_client_impl::invoke(int command, const std::string& in_buff, std::stri
 	bucket_head head = {0};
 	head.m_signature = LEVIN_SIGNATURE;
 	head.m_cb = in_buff.size();
-	head.m_have_to_return_data = true;
+	head.m_have_to_return_data = 1;
 	head.m_command = command;
 	if(!m_transport.send(&head, sizeof(head)))
 		return -1;
@@ -118,7 +118,7 @@ int levin_client_impl::notify(int command, const std::string& in_buff)
 	bucket_head head = {0};
 	head.m_signature = LEVIN_SIGNATURE;
 	head.m_cb = in_buff.size();
-	head.m_have_to_return_data = false;
+	head.m_have_to_return_data = 0;
 	head.m_command = command;
 	
 	if(!m_transport.send((const char*)&head, sizeof(head)))
@@ -141,7 +141,7 @@ inline
   bucket_head2 head = {0};
   head.m_signature = LEVIN_SIGNATURE;
   head.m_cb = in_buff.size();
-  head.m_have_to_return_data = true;
+  head.m_have_to_return_data = 1;
   head.m_command = command;
   head.m_protocol_version = LEVIN_PROTOCOL_VER_1;
   head.m_flags = LEVIN_PACKET_REQUEST;
@@ -179,7 +179,7 @@ inline
   bucket_head2 head = {0};
   head.m_signature = LEVIN_SIGNATURE;
   head.m_cb = in_buff.size();
-  head.m_have_to_return_data = false;
+  head.m_have_to_return_data = 0;
   head.m_command = command;
   head.m_protocol_version = LEVIN_PROTOCOL_VER_1;
   head.m_flags = LEVIN_PACKET_REQUEST;

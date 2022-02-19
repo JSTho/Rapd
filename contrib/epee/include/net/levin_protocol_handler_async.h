@@ -502,7 +502,7 @@ public:
                                                                   return_buff, 
                                                                   m_connection_context);
               m_current_head.m_cb = return_buff.size();
-              m_current_head.m_have_to_return_data = false;
+              m_current_head.m_have_to_return_data = 0;
               m_current_head.m_protocol_version = LEVIN_PROTOCOL_VER_1;
               m_current_head.m_flags = LEVIN_PACKET_RESPONSE;
               std::string send_buff((const char*)&m_current_head, sizeof(m_current_head));
@@ -618,7 +618,7 @@ public:
       bucket_head2 head = {0};
       head.m_signature = LEVIN_SIGNATURE;
       head.m_cb = in_buff.size();
-      head.m_have_to_return_data = true;
+      head.m_have_to_return_data = 1;
 
       head.m_flags = LEVIN_PACKET_REQUEST;
       head.m_command = command;
@@ -676,7 +676,7 @@ public:
     bucket_head2 head = {0};
     head.m_signature = LEVIN_SIGNATURE;
     head.m_cb = in_buff.size();
-    head.m_have_to_return_data = true;
+    head.m_have_to_return_data = 1;
 
     head.m_flags = LEVIN_PACKET_REQUEST;
     head.m_command = command;
@@ -749,7 +749,7 @@ public:
 
     bucket_head2 head = {0};
     head.m_signature = LEVIN_SIGNATURE;
-    head.m_have_to_return_data = false;
+    head.m_have_to_return_data = 0;
     head.m_cb = in_buff.size();
 
     head.m_command = command;

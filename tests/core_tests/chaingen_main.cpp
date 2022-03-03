@@ -34,6 +34,8 @@
 #include "common/command_line.h"
 #include "transaction_tests.h"
 
+#include <boost/regex.hpp>
+
 namespace po = boost::program_options;
 
 namespace

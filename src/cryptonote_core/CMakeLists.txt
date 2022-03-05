@@ -38,16 +38,7 @@ set(cryptonote_core_sources
 
 set(cryptonote_core_headers)
 
-set(cryptonote_core_private_headers
-  blockchain_storage_boost_serialization.h
-  blockchain.h
-  blockchain_xcash.h
-  cryptonote_core.h
-  tx_pool.h
-  tx_sanity_check.h
-  cryptonote_tx_utils.h
-  temp_consensus_leader_service.h
-  temp_consensus_validator.h)
+xcash_find_all_headers(cryptonote_core_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
 xcash_private_headers(cryptonote_core
   ${cryptonote_core_private_headers})

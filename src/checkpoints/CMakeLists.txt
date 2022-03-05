@@ -41,8 +41,7 @@ set(checkpoints_sources
 
 set(checkpoints_headers)
 
-set(checkpoints_private_headers
-  checkpoints.h)
+xcash_find_all_headers(checkpoints_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
 xcash_private_headers(checkpoints
   ${checkpoints_private_headers})

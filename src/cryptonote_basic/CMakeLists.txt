@@ -54,20 +54,7 @@ set(cryptonote_basic_sources
 
 set(cryptonote_basic_headers)
 
-set(cryptonote_basic_private_headers
-  account.h
-  account_boost_serialization.h
-  connection_context.h
-  cryptonote_basic.h
-  cryptonote_basic_impl.h
-  cryptonote_boost_serialization.h
-  cryptonote_format_utils.h
-  cryptonote_stat_info.h
-  difficulty.h
-  hardfork.h
-  miner.h
-  tx_extra.h
-  verification_context.h)
+xcash_find_all_headers(cryptonote_basic_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
 xcash_private_headers(cryptonote_basic
   ${cryptonote_basic_private_headers})

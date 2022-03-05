@@ -33,11 +33,7 @@ set(ringct_basic_sources
   multiexp.cc
   bulletproofs.cc)
 
-set(ringct_basic_private_headers
-  rctOps.h
-  rctTypes.h
-  multiexp.h
-  bulletproofs.h)
+xcash_find_all_headers(ringct_basic_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
 xcash_private_headers(ringct_basic
   ${crypto_private_headers})

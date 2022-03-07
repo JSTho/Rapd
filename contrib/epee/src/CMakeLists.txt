@@ -38,7 +38,6 @@ xcash_add_library(epee byte_slice.cpp byte_stream.cpp hex.cpp abstract_http_clie
     misc_os_dependent.cpp
     net_parse_helpers.cpp
     http_base.cpp
-    tiny_ini.cpp
     ${EPEE_HEADERS_PUBLIC}
     )
 if (EPEE_READLINE)

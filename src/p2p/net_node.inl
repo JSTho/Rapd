@@ -50,7 +50,6 @@ using namespace boost::placeholders;
 #include "math_helper.h"
 #include "p2p_protocol_defs.h"
 #include "net_peerlist_boost_serialization.h"
-#include "net/local_ip.h"
 #include "crypto/crypto.h"
 #include "storages/levin_abstract_invoke2.h"
 #include "cryptonote_core/cryptonote_core.h"

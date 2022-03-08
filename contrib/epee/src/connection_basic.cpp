@@ -64,7 +64,6 @@
 #include <boost/thread/thread.hpp>
 #include <boost/filesystem.hpp>
 #include "misc_language.h"
-#include "pragma_comp_defs.h"
 #include <fstream>
 #include <sstream>
 #include <iomanip>

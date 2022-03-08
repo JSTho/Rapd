@@ -40,6 +40,7 @@
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/optional/optional.hpp>
+#include <boost/algorithm/string.hpp>
 using namespace boost::placeholders;
 #include <array>
 #include <atomic>

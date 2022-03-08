@@ -28,7 +28,7 @@
 
 #include <vector>
 #include <atomic>
-#include "misc_os_dependent.h"
+#include "time_helper.h"
 #include "perf_timer.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY

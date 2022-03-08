@@ -35,7 +35,6 @@ xcash_add_library(epee byte_slice.cpp byte_stream.cpp hex.cpp abstract_http_clie
     connection_basic.cpp network_throttle.cpp network_throttle-detail.cpp mlocker.cpp buffer.cpp
     file_io_utils.cpp parserse_base_utils.cpp net_ssl.cpp portable_storage.cpp
     misc_language.cpp
-    misc_os_dependent.cpp
     net_parse_helpers.cpp
     http_base.cpp
     ${EPEE_HEADERS_PUBLIC}

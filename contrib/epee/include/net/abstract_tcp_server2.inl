@@ -48,7 +48,6 @@
 #include "string_tools.h"
 #include "misc_language.h"
 #include "net/local_ip.h"
-#include "pragma_comp_defs.h"
 
 #include <sstream>
 #include <iomanip>
@@ -73,7 +72,6 @@
 
 using namespace boost::placeholders;
 
-PRAGMA_WARNING_PUSH
 namespace epee
 {
 namespace net_utils
@@ -81,8 +79,6 @@ namespace net_utils
   /************************************************************************/
   /*                                                                      */
   /************************************************************************/
-PRAGMA_WARNING_DISABLE_VS(4355)
-
   template<class t_protocol_handler>
   connection<t_protocol_handler>::connection( boost::asio::io_service& io_service,
   	typename t_protocol_handler::config_type& config, 
@@ -106,7 +102,7 @@ PRAGMA_WARNING_DISABLE_VS(4355)
   {
     MDEBUG("test, connection constructor set m_connection_type="<<m_connection_type);
   }
-PRAGMA_WARNING_DISABLE_VS(4355)
+
   //---------------------------------------------------------------------------------
   template<class t_protocol_handler>
   connection<t_protocol_handler>::~connection() noexcept(false)
@@ -939,8 +935,6 @@ PRAGMA_WARNING_DISABLE_VS(4355)
     }
   }
   //-----------------------------------------------------------------------------
-PUSH_WARNINGS
-DISABLE_GCC_WARNING(maybe-uninitialized)
   template<class t_protocol_handler>
   bool boosted_tcp_server<t_protocol_handler>::init_server(const std::string port, const std::string& address) 
   {
@@ -952,7 +946,6 @@ DISABLE_GCC_WARNING(maybe-uninitialized)
     }
     return this->init_server(p, address);
   }
-POP_WARNINGS
   //---------------------------------------------------------------------------------
   template<class t_protocol_handler>
   bool boosted_tcp_server<t_protocol_handler>::worker_thread()
@@ -1372,4 +1365,3 @@ POP_WARNINGS
   
 } // namespace
 } // namespace
-PRAGMA_WARNING_POP

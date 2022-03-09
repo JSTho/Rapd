@@ -123,13 +123,13 @@ PRAGMA_WARNING_POP
 		time_t tail = time_;
 PRAGMA_WARNING_PUSH
 PRAGMA_WARNING_DISABLE_VS(4244)
-		int days = tail/(60*60*24);
+		const int days = static_cast<int>(tail/(60*60*24));
 		tail = tail%(60*60*24);
-		int hours = tail/(60*60);
+		const int hours = static_cast<int>(tail/(60*60));
 		tail = tail%(60*60);
-		int minutes = tail/(60);
+		const int minutes = static_cast<int>(tail/60);
 		tail = tail%(60);
-		int seconds = tail;
+		const int seconds = static_cast<int>(tail);
 PRAGMA_WARNING_POP
 		res = std::string() + "d" + boost::lexical_cast<std::string>(days) + ".h" + boost::lexical_cast<std::string>(hours) + ".m" + boost::lexical_cast<std::string>(minutes) + ".s" + boost::lexical_cast<std::string>(seconds);
 		return res;

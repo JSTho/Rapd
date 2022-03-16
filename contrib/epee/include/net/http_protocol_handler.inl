@@ -441,6 +441,12 @@ namespace net_utils
 				m_state = http_state_error;
 				return false;
 			}
+			if(m_len_summary > m_config.m_max_content_length)
+			{
+				LOG_ERROR_CC(m_conn_context, "HTTP request body of " << m_len_summary << " bytes exceeds the limit of " << m_config.m_max_content_length);
+				m_state = http_state_error;
+				return false;
+			}
 			if(0 == m_len_summary)
 			{	//current query finished, next will be next query
 				if(handle_request_and_send_response(m_query_info))

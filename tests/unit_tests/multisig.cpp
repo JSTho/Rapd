@@ -554,6 +554,45 @@ TEST(multisig, refuses_tx_set_without_ringct)
   EXPECT_EQ(std::string::npos, other_error.find("not a RingCT transaction"));
 }
 
+// The tx secret keys of a multisig transaction are derived from the proposer's entropy and the key images of the
+// inputs, so that the proposer cannot reuse them. A set with other keys is refused before anything is signed.
+TEST(multisig, refuses_tx_keys_not_derived_from_inputs)
+{
+  std::vector<tools::wallet2> wallets(2);
+  make_wallets(wallets, 2);
+
+  const auto sign_error = [&wallets](const crypto::secret_key &entropy) -> std::string
+  {
+    tools::wallet2::multisig_tx_set set;
+    set.m_ptx.resize(1);
+    tools::wallet2::pending_tx &ptx = set.m_ptx[0];
+    tools::wallet2::tx_construction_data &cd = ptx.construction_data;
+    cd.sources.resize(1);
+    cd.sources[0].outputs.push_back(std::make_pair(uint64_t(0), rct::ctkey({rct::pkGen(), rct::identity()})));
+    cd.sources[0].real_output = 0;
+    cd.sources[0].amount = 1000;
+    cd.sources[0].multisig_kLRki.ki = rct::pkGen();
+    cd.change_dts.amount = 0;
+    cd.use_rct = true;
+    ptx.multisig_sigs.resize(1);
+    ptx.tx_key = rct::rct2sk(rct::skGen());
+    ptx.multisig_tx_key_entropy = entropy;
+    std::vector<crypto::hash> txids;
+    try
+    {
+      wallets[0].sign_multisig_tx(set, txids);
+    }
+    catch (const std::exception &e)
+    {
+      return e.what();
+    }
+    return "signed";
+  };
+
+  EXPECT_NE(std::string::npos, sign_error(crypto::null_skey).find("no tx key entropy"));
+  EXPECT_NE(std::string::npos, sign_error(rct::rct2sk(rct::skGen())).find("not derived from its inputs"));
+}
+
 // Checks on unsigned transaction sets (cold signing), kept here with the other transaction set tests.
 namespace
 {

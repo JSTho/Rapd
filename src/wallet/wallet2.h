@@ -556,6 +556,7 @@ private:
       std::vector<crypto::secret_key> additional_tx_keys;
       std::vector<cryptonote::tx_destination_entry> dests;
       std::vector<multisig_sig> multisig_sigs;
+      crypto::secret_key multisig_tx_key_entropy = crypto::null_skey;
 
       tx_construction_data construction_data;
 
@@ -572,6 +573,7 @@ private:
         FIELD(dests)
         FIELD(construction_data)
         FIELD(multisig_sigs)
+        // multisig_tx_key_entropy is serialized by multisig_tx_set: this format is also the one of signed tx sets
       END_SERIALIZE()
     };
 
@@ -634,6 +636,22 @@ private:
       BEGIN_SERIALIZE_OBJECT()
         FIELD(m_ptx)
         FIELD(m_signers)
+        // the tx key entropy of each transaction, kept out of pending_tx's format
+        std::vector<crypto::secret_key> tx_key_entropy;
+        if (typename Archive<W>::is_saving())
+        {
+          tx_key_entropy.reserve(m_ptx.size());
+          for (const pending_tx &ptx: m_ptx)
+            tx_key_entropy.push_back(ptx.multisig_tx_key_entropy);
+        }
+        FIELD(tx_key_entropy)
+        if (!typename Archive<W>::is_saving())
+        {
+          if (tx_key_entropy.size() != m_ptx.size())
+            return false;
+          for (size_t n = 0; n < m_ptx.size(); ++n)
+            m_ptx[n].multisig_tx_key_entropy = tx_key_entropy[n];
+        }
       END_SERIALIZE()
     };
 

@@ -105,7 +105,7 @@ using namespace cryptonote;
 
 #define UNSIGNED_TX_PREFIX "X-CASH unsigned tx set\005"
 #define SIGNED_TX_PREFIX "X-CASH signed tx set\005"
-#define MULTISIG_UNSIGNED_TX_PREFIX "X-CASH multisig unsigned tx set\001"
+#define MULTISIG_UNSIGNED_TX_PREFIX "X-CASH multisig unsigned tx set\002"
 
 #define RECENT_OUTPUT_RATIO (0.5) // 50% of outputs are from the recent zone
 #define RECENT_OUTPUT_DAYS (1.8) // last 1.8 day makes up the recent zone (taken from xcashlink.pdf, Miller et al)
@@ -198,6 +198,98 @@ namespace
   {
     sanity_check_tx_construction_data(tx);
     CHECK_AND_ASSERT_THROW_MES(tx.use_rct, "Multisig transaction is not a RingCT transaction");
+  }
+
+  // Multisig tx secret keys, made as Monero's multisig tx builder makes them (edcc09455, with the wipe fix of
+  // 96cdcb9cf): a hash chain from a seed made of the proposer's entropy and the key images of the inputs. A
+  // multisig transaction that is mined spends key images no other one can, so its output keys are new.
+  void make_tx_secret_key_seed(const crypto::secret_key& tx_secret_key_entropy,
+    const std::vector<cryptonote::tx_source_entry>& sources,
+    crypto::secret_key& tx_secret_key_seed)
+  {
+    // seed = H(H("domain separator"), entropy, {KI})
+    static const std::string domain_separator{config::HASH_KEY_MULTISIG_TX_PRIVKEYS_SEED};
+
+    rct::keyV hash_context;
+    hash_context.reserve(2 + sources.size());
+    auto hash_context_wiper = epee::misc_utils::create_scope_leave_handler([&]{
+        memwipe(hash_context.data(), hash_context.size() * sizeof(rct::key));
+      });
+    hash_context.emplace_back();
+    rct::cn_fast_hash(hash_context.back(), domain_separator.data(), domain_separator.size());  //domain sep
+    hash_context.emplace_back(rct::sk2rct(tx_secret_key_entropy));  //entropy
+
+    for (const cryptonote::tx_source_entry& source : sources)
+      hash_context.emplace_back(source.multisig_kLRki.ki);  //{KI}
+
+    // set the seed
+    tx_secret_key_seed = rct::rct2sk(rct::cn_fast_hash(hash_context));
+  }
+
+  void make_tx_secret_keys(const crypto::secret_key& tx_secret_key_seed,
+    const std::size_t num_tx_keys,
+    std::vector<crypto::secret_key>& tx_secret_keys)
+  {
+    // make tx secret keys as a hash chain of the seed
+    // h1 = H_n(seed || H("domain separator"))
+    // h2 = H_n(seed || h1)
+    // h3 = H_n(seed || h2)
+    // ...
+    static const std::string domain_separator{config::HASH_KEY_MULTISIG_TX_PRIVKEYS};
+
+    rct::keyV hash_context;
+    hash_context.resize(2);
+    auto hash_context_wiper = epee::misc_utils::create_scope_leave_handler([&]{
+        memwipe(hash_context.data(), hash_context.size() * sizeof(rct::key));
+      });
+    hash_context[0] = rct::sk2rct(tx_secret_key_seed);
+    rct::cn_fast_hash(hash_context[1], domain_separator.data(), domain_separator.size());
+
+    tx_secret_keys.clear();
+    tx_secret_keys.resize(num_tx_keys);
+
+    for (crypto::secret_key& tx_secret_key : tx_secret_keys)
+    {
+      // advance the hash chain
+      hash_context[1] = rct::hash_to_scalar(hash_context);
+
+      // set this key
+      tx_secret_key = rct::rct2sk(hash_context[1]);
+    }
+  }
+
+  bool collect_tx_secret_keys(const std::vector<crypto::secret_key>& tx_secret_keys,
+    crypto::secret_key& tx_secret_key,
+    std::vector<crypto::secret_key>& tx_aux_secret_keys)
+  {
+    if (tx_secret_keys.size() == 0)
+      return false;
+
+    tx_secret_key = tx_secret_keys[0];
+    tx_aux_secret_keys.clear();
+    tx_aux_secret_keys.reserve(tx_secret_keys.size() - 1);
+    for (std::size_t tx_key_index{1}; tx_key_index < tx_secret_keys.size(); ++tx_key_index)
+      tx_aux_secret_keys.emplace_back(tx_secret_keys[tx_key_index]);
+
+    return true;
+  }
+
+  // the sources are taken in the order Monero's builder sorts them in before making the seed
+  void make_multisig_tx_secret_keys(const crypto::secret_key &tx_secret_key_entropy,
+    std::vector<cryptonote::tx_source_entry> sources,
+    const size_t num_additional_tx_keys,
+    crypto::secret_key &tx_secret_key,
+    std::vector<crypto::secret_key> &tx_aux_secret_keys)
+  {
+    CHECK_AND_ASSERT_THROW_MES(!(tx_secret_key_entropy == crypto::null_skey), "Multisig tx key entropy is missing");
+    std::sort(sources.begin(), sources.end(), [](const cryptonote::tx_source_entry &lhs, const cryptonote::tx_source_entry &rhs){
+      return memcmp(&lhs.multisig_kLRki.ki, &rhs.multisig_kLRki.ki, sizeof(rct::key)) > 0;
+    });
+    crypto::secret_key tx_secret_key_seed;
+    make_tx_secret_key_seed(tx_secret_key_entropy, sources, tx_secret_key_seed);
+    std::vector<crypto::secret_key> tx_secret_keys;
+    make_tx_secret_keys(tx_secret_key_seed, 1 + num_additional_tx_keys, tx_secret_keys);
+    CHECK_AND_ASSERT_THROW_MES(collect_tx_secret_keys(tx_secret_keys, tx_secret_key, tx_aux_secret_keys), "Failed to make multisig tx keys");
   }
 
   const tools::wallet2::tx_construction_data &get_construction_data(const tools::wallet2::tx_construction_data &tx) { return tx; }
@@ -8067,6 +8159,19 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
     {
       range_proof_type = rct::RangeProofPaddedBulletproof;
     }
+    // the tx secret keys must be the ones derived from the proposer's entropy and the key images of the inputs
+    THROW_WALLET_EXCEPTION_IF(!ptx.additional_tx_keys.empty() && ptx.additional_tx_keys.size() != sd.splitted_dsts.size(),
+        error::wallet_internal_error, "Multisig transaction has a wrong number of additional tx keys");
+    {
+      crypto::secret_key derived_tx_key;
+      std::vector<crypto::secret_key> derived_additional_tx_keys;
+      THROW_WALLET_EXCEPTION_IF(ptx.multisig_tx_key_entropy == crypto::null_skey, error::wallet_internal_error,
+          "Multisig transaction has no tx key entropy: refusing to sign");
+      make_multisig_tx_secret_keys(ptx.multisig_tx_key_entropy, sd.sources, ptx.additional_tx_keys.size(), derived_tx_key, derived_additional_tx_keys);
+      THROW_WALLET_EXCEPTION_IF(!(derived_tx_key == ptx.tx_key) || derived_additional_tx_keys != ptx.additional_tx_keys,
+          error::wallet_internal_error, "Multisig transaction keys are not derived from its inputs: refusing to sign");
+    }
+
     std::vector<rct::key> amount_keys;
     bool r = cryptonote::construct_tx_with_tx_key(m_account.get_keys(), m_subaddresses, sources, sd.splitted_dsts, ptx.change_dts.addr, sd.extra, tx, sd.unlock_time, "private", 0, ptx.tx_key, ptx.additional_tx_keys, sd.use_rct, range_proof_type, &msout, false, &amount_keys);
     THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sd.sources, sd.splitted_dsts, sd.unlock_time, m_nettype);
@@ -9703,9 +9808,27 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
   crypto::secret_key tx_key;
   std::vector<crypto::secret_key> additional_tx_keys;
   rct::multisig_out msout;
+  crypto::secret_key multisig_tx_key_entropy = crypto::null_skey;
   LOG_PRINT_L2("constructing tx");
   auto sources_copy = sources;
-  bool r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sources, splitted_dsts, change_dts.addr, extra, tx, unlock_time, tx_privacy_settings, (uint8_t)m_nettype, tx_key, additional_tx_keys, true, range_proof_type, m_multisig ? &msout : NULL);
+  bool r;
+  if (m_multisig)
+  {
+    // the tx secret keys of a multisig tx are derived from fresh entropy and the key images of its inputs, so
+    // the other signers can check that the proposer did not choose them (to repeat the output keys of an
+    // earlier transaction, which burns the funds sent)
+    multisig_tx_key_entropy = rct::rct2sk(rct::skGen());
+    size_t num_stdaddresses = 0, num_subaddresses = 0;
+    cryptonote::account_public_address single_dest_subaddress;
+    cryptonote::classify_addresses(splitted_dsts, change_dts.addr, num_stdaddresses, num_subaddresses, single_dest_subaddress);
+    const bool need_additional_txkeys = num_subaddresses > 0 && (num_stdaddresses > 0 || num_subaddresses > 1);
+    make_multisig_tx_secret_keys(multisig_tx_key_entropy, sources, need_additional_txkeys ? splitted_dsts.size() : 0, tx_key, additional_tx_keys);
+    r = cryptonote::construct_tx_with_tx_key(m_account.get_keys(), m_subaddresses, sources, splitted_dsts, change_dts.addr, extra, tx, unlock_time, tx_privacy_settings, (uint8_t)m_nettype, tx_key, additional_tx_keys, true, range_proof_type, &msout);
+  }
+  else
+  {
+    r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sources, splitted_dsts, change_dts.addr, extra, tx, unlock_time, tx_privacy_settings, (uint8_t)m_nettype, tx_key, additional_tx_keys, true, range_proof_type, NULL);
+  }
   LOG_PRINT_L2("constructed tx, r="<<r);
   THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sources, dsts, unlock_time, m_nettype);
   THROW_WALLET_EXCEPTION_IF(upper_transaction_weight_limit <= get_transaction_weight(tx), error::tx_too_big, tx, upper_transaction_weight_limit);
@@ -9786,6 +9909,7 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
   ptx.additional_tx_keys = additional_tx_keys;
   ptx.dests = dsts;
   ptx.multisig_sigs = multisig_sigs;
+  ptx.multisig_tx_key_entropy = multisig_tx_key_entropy;
   ptx.construction_data.sources = sources_copy;
   ptx.construction_data.change_dts = change_dts;
   ptx.construction_data.splitted_dsts = splitted_dsts;

@@ -1285,8 +1285,8 @@ private:
     void always_confirm_transfers(bool always) { m_always_confirm_transfers = always; }
     bool print_ring_members() const { return m_print_ring_members; }
     void print_ring_members(bool value) { m_print_ring_members = value; }
-    bool multisig_enabled() const { return m_enable_multisig; }
-    void enable_multisig(bool value) { m_enable_multisig = value; }
+    bool is_multisig_enabled() const { return m_enable_multisig; }
+    void enable_multisig(bool enable) { m_enable_multisig = enable; }
     bool store_tx_info() const { return m_store_tx_info; }
     void store_tx_info(bool store) { m_store_tx_info = store; }
     uint32_t default_mixin() const { return m_default_mixin; }

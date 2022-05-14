@@ -824,6 +824,7 @@ wallet2::wallet2(network_type nettype, uint64_t kdf_rounds, bool unattended):
   m_multisig_rounds_passed(0),
   m_always_confirm_transfers(true),
   m_print_ring_members(false),
+  m_enable_multisig(false),
   m_store_tx_info(true),
   m_default_mixin(BLOCKCHAIN_DEFAULT_MIXIN),
   m_default_priority(0),
@@ -3061,6 +3062,9 @@ bool wallet2::store_keys(const std::string& keys_file_name, const epee::wipeable
   value2.SetInt(m_print_ring_members ? 1 :0);
   json.AddMember("print_ring_members", value2, json.GetAllocator());
 
+  value2.SetInt(m_enable_multisig ? 1 : 0);
+  json.AddMember("enable_multisig", value2, json.GetAllocator());
+
   value2.SetInt(m_store_tx_info ? 1 :0);
   json.AddMember("store_tx_info", value2, json.GetAllocator());
 
@@ -3229,6 +3233,7 @@ bool wallet2::load_keys(const std::string& keys_file_name, const epee::wipeable_
     m_multisig_derivations.clear();
     m_always_confirm_transfers = false;
     m_print_ring_members = false;
+    m_enable_multisig = false;
     m_default_mixin = BLOCKCHAIN_DEFAULT_MIXIN;
     m_default_priority = 0;
     m_auto_refresh = true;
@@ -3330,6 +3335,8 @@ bool wallet2::load_keys(const std::string& keys_file_name, const epee::wipeable_
     m_always_confirm_transfers = field_always_confirm_transfers;
     GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, print_ring_members, int, Int, false, true);
     m_print_ring_members = field_print_ring_members;
+    GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, enable_multisig, int, Int, false, false);
+    m_enable_multisig = field_enable_multisig;
     GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, store_tx_keys, int, Int, false, true);
     GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, store_tx_info, int, Int, false, true);
     m_store_tx_info = ((field_store_tx_keys != 0) || (field_store_tx_info != 0));    
@@ -3959,6 +3966,8 @@ std::string wallet2::make_multisig(const epee::wipeable_string &password,
   const std::vector<crypto::public_key> &spend_keys,
   uint32_t threshold)
 {
+  THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
+    "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   CHECK_AND_ASSERT_THROW_MES(!view_keys.empty(), "empty view keys");
   CHECK_AND_ASSERT_THROW_MES(view_keys.size() == spend_keys.size(), "Mismatched view/spend key sizes");
   CHECK_AND_ASSERT_THROW_MES(threshold > 1 && threshold <= spend_keys.size() + 1, "Invalid threshold");
@@ -4084,6 +4093,8 @@ std::string wallet2::make_multisig(const epee::wipeable_string &password,
 std::string wallet2::exchange_multisig_keys(const epee::wipeable_string &password,
   const std::vector<std::string> &info)
 {
+  THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
+    "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   THROW_WALLET_EXCEPTION_IF(info.empty(),
     error::wallet_internal_error, "Empty multisig info");
 
@@ -4106,6 +4117,8 @@ std::string wallet2::exchange_multisig_keys(const epee::wipeable_string &passwor
   std::unordered_set<crypto::public_key> derivations,
   std::vector<crypto::public_key> signers)
 {
+  THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
+    "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   CHECK_AND_ASSERT_THROW_MES(!derivations.empty(), "empty pkeys");
   CHECK_AND_ASSERT_THROW_MES(!signers.empty(), "empty signers");
 
@@ -4271,6 +4284,8 @@ std::string wallet2::make_multisig(const epee::wipeable_string &password,
   const std::vector<std::string> &info,
   uint32_t threshold)
 {
+  THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
+    "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   std::vector<crypto::secret_key> secret_keys(info.size());
   std::vector<crypto::public_key> public_keys(info.size());
   unpack_multisig_info(info, public_keys, secret_keys);
@@ -5998,6 +6013,8 @@ bool wallet2::load_multisig_tx_from_file(const std::string &filename, multisig_t
 //----------------------------------------------------------------------------------------------------
 bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs, std::vector<crypto::hash> &txids)
 {
+  THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
+    "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   THROW_WALLET_EXCEPTION_IF(exported_txs.m_ptx.empty(), error::wallet_internal_error, "No tx found");
 
   const crypto::public_key local_signer = get_multisig_signer_public_key();
@@ -11121,6 +11138,8 @@ crypto::key_image wallet2::get_multisig_composite_key_image(size_t n) const
 //----------------------------------------------------------------------------------------------------
 cryptonote::blobdata wallet2::export_multisig()
 {
+  THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
+    "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   std::vector<tools::wallet2::multisig_info> info;
 
   const crypto::public_key signer = get_multisig_signer_public_key();
@@ -11192,6 +11211,8 @@ void wallet2::update_multisig_rescan_info(const std::vector<std::vector<rct::key
 //----------------------------------------------------------------------------------------------------
 size_t wallet2::import_multisig(std::vector<cryptonote::blobdata> blobs)
 {
+  THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
+    "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   CHECK_AND_ASSERT_THROW_MES(m_multisig, "Wallet is not multisig");
 
   std::vector<std::vector<tools::wallet2::multisig_info>> info;

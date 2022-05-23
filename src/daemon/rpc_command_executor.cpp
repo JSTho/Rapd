@@ -922,7 +922,7 @@ bool t_rpc_command_executor::print_transaction(crypto::hash transaction_hash,
       crypto::hash tx_hash, tx_prefix_hash;
       cryptonote::transaction tx;
       cryptonote::blobdata blob;
-      if (!string_tools::parse_hexstr_to_binbuff(as_hex, blob))
+      if (!epee::string_tools::parse_hexstr_to_binbuff(as_hex, blob))
       {
         tools::fail_msg_writer() << "Failed to parse tx to get json format";
       }

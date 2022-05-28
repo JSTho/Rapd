@@ -42,6 +42,10 @@ namespace hw {
 
   #ifdef WITH_DEVICE_LEDGER
 
+    namespace {
+        bool apdu_verbose =true;
+    }
+
     #undef XCASH_DEFAULT_LOG_CATEGORY
     #define XCASH_DEFAULT_LOG_CATEGORY "device.ledger"
 

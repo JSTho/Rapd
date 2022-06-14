@@ -882,7 +882,7 @@ namespace rct {
           if (semantics) {
             // results must outlive the waiter, whose destructor waits for the jobs writing to it
             std::deque<bool> results(rv.outPk.size(), false);
-            tools::threadpool& tpool = tools::threadpool::getInstance();
+            tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
             tools::threadpool::waiter waiter;
             DP("range proofs verified?");
             for (size_t i = 0; i < rv.outPk.size(); i++)
@@ -934,7 +934,7 @@ namespace rct {
         // results must outlive the waiter: the early returns below (sum check, aggregate
         // bulletproof) happen while range proof jobs may still be writing to it
         std::deque<bool> results;
-        tools::threadpool& tpool = tools::threadpool::getInstance();
+        tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
         tools::threadpool::waiter waiter;
         std::vector<const Bulletproof*> proofs;
         size_t max_non_bp_proofs = 0, offset = 0;
@@ -1054,7 +1054,7 @@ namespace rct {
         const size_t threads = std::max(rv.outPk.size(), rv.mixRing.size());
 
         std::deque<bool> results(threads);
-        tools::threadpool& tpool = tools::threadpool::getInstance();
+        tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
         tools::threadpool::waiter waiter;
 
         const keyV &pseudoOuts = bulletproof ? rv.p.pseudoOuts : rv.pseudoOuts;

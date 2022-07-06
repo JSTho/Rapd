@@ -258,7 +258,7 @@ namespace tools
 
       bool is_rct() const { return m_rct; }
       uint64_t amount() const { return m_amount; }
-      const crypto::public_key &get_public_key() const { return boost::get<const cryptonote::txout_to_key>(m_tx.vout[m_internal_output_index].target).key; }
+      const crypto::public_key &get_public_key() const { THROW_WALLET_EXCEPTION_IF(m_tx.vout.size() <= m_internal_output_index, error::wallet_internal_error, "Too few outputs, outputs may be corrupted"); return boost::get<const cryptonote::txout_to_key>(m_tx.vout[m_internal_output_index].target).key; }
 
       BEGIN_SERIALIZE_OBJECT()
         FIELD(m_block_height)

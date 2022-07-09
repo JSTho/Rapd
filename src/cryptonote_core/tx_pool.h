@@ -323,8 +323,10 @@ namespace cryptonote
      * @brief tell the pool that certain transactions were just relayed
      *
      * @param txs the list of transactions (and their hashes)
+     * @param just_broadcasted true if a tx was just broadcasted
+     *
      */
-    void set_relayed(const std::vector<std::pair<crypto::hash, cryptonote::blobdata>>& txs);
+    void set_relayed(const std::vector<std::pair<crypto::hash, cryptonote::blobdata>>& txs, std::vector<bool> &just_broadcasted);
 
     /**
      * @brief get the total number of transactions in the pool

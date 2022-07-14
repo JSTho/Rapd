@@ -43,3 +43,13 @@
 #    define VA_ARGS_COMMAPREFIX(...) , ## __VA_ARGS__
 #endif
 
+namespace std
+{
+	template<> struct hash<epee::net_utils::zone>
+	{
+		std::size_t operator()(const epee::net_utils::zone _z) const
+		{
+			return static_cast<std::size_t>(_z);
+		}
+	};
+} // std

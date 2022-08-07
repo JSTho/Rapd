@@ -11440,6 +11440,8 @@ std::string wallet2::export_outputs_to_str() const
 //----------------------------------------------------------------------------------------------------
 size_t wallet2::import_outputs(const std::vector<tools::wallet2::transfer_details> &outputs)
 {
+  THROW_WALLET_EXCEPTION_IF(watch_only(), error::wallet_internal_error, "Hot wallets cannot import outputs");
+
   m_transfers.clear();
   m_transfers.reserve(outputs.size());
   for (size_t i = 0; i < outputs.size(); ++i)

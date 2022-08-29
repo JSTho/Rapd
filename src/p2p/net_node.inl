@@ -2465,7 +2465,7 @@ namespace nodetool
   }
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler> template<class t_callback>
-  bool node_server<t_payload_net_handler>::try_ping(basic_node_data& node_data, p2p_connection_context& context, const t_callback &cb)
+  bool node_server<t_payload_net_handler>::try_ping(basic_node_data& node_data, p2p_connection_context& context, t_callback &&cb)
   {
     if(!node_data.my_port)
       return false;
@@ -2517,9 +2517,9 @@ namespace nodetool
     }
     // Cancellation callbacks can run during destruction of the node's io_service.
     const auto config = zone.m_net_server.get_config_shared();
-    bool r = zone.m_net_server.connect_async(ip, port, zone.m_config.m_net_config.ping_connection_timeout, [cb, slot, config, address, pr](
+    bool r = zone.m_net_server.connect_async(ip, port, zone.m_config.m_net_config.ping_connection_timeout, [cb = std::forward<t_callback>(cb), slot, config, address, pr] (
       const typename net_server::t_connection_context& ping_context,
-      const boost::system::error_code& ec)->bool
+      const boost::system::error_code& ec) mutable ->bool
     {
       if(ec)
       {
@@ -2531,7 +2531,7 @@ namespace nodetool
       COMMAND_PING::response rsp;
 
       bool inv_call_res = epee::net_utils::async_invoke_remote_command2<COMMAND_PING::response>(ping_context, COMMAND_PING::ID, req, *config,
-        [pr, cb, ping_context, address, slot, config](int code, const COMMAND_PING::response& rsp, p2p_connection_context& context)
+        [pr, cb = std::move(cb), ping_context = std::move(ping_context), address, slot, config](int code, const COMMAND_PING::response& rsp, p2p_connection_context& context)
       {
         const epee::scope_guard release_slot([&] { slot->release(); });
         // close on failure too, or a failed pingback stays open until the connection times out
@@ -2581,7 +2581,7 @@ namespace nodetool
       COMMAND_REQUEST_SUPPORT_FLAGS::ID, 
       support_flags_request, 
       m_network_zones.at(epee::net_utils::zone::public_).m_net_server.get_config_object(),
-      [=](int code, const typename COMMAND_REQUEST_SUPPORT_FLAGS::response& rsp, p2p_connection_context& context_)
+      [f = std::move(f)](int code, const typename COMMAND_REQUEST_SUPPORT_FLAGS::response& rsp, p2p_connection_context& context_)
       {  
         if(code < 0)
         {

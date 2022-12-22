@@ -33,7 +33,6 @@
 #include "include_base_utils.h"
 #include "string_tools.h"
 #include "cryptonote_basic/cryptonote_boost_serialization.h"
-#include "common/boost_serialization_helper.h"
 #include "common/base58.h"
 #include "common/password.h"
 #include "common/scoped_message_writer.h"

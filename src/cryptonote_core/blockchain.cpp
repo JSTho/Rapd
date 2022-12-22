@@ -57,7 +57,6 @@
 #include "file_io_utils.h"
 #include "int-util.h"
 #include "common/threadpool.h"
-#include "common/boost_serialization_helper.h"
 #include "common/base58.h"
 #include "warnings.h"
 #include "crypto/crypto.h"

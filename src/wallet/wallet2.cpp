@@ -40,6 +40,8 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/version.hpp>
 #include <boost/algorithm/string/join.hpp>
+#include <boost/archive/binary_iarchive.hpp>
+#include <boost/filesystem/operations.hpp>
 #include <boost/range/adaptor/transformed.hpp>
 #include <openssl/evp.h>
 #include "include_base_utils.h"
@@ -54,7 +56,6 @@ using namespace epee;
 #include "misc_language.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "multisig/multisig.h"
-#include "common/boost_serialization_helper.h"
 #include "common/command_line.h"
 #include "common/threadpool.h"
 #include "profile_tools.h"

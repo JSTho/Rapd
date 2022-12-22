@@ -40,7 +40,7 @@
 #include <boost/serialization/variant.hpp>
 
 #include "include_base_utils.h"
-#include "common/boost_serialization_helper.h"
+#include "chaingen_serialization.h"
 #include "common/command_line.h"
 
 #include "cryptonote_basic/account_boost_serialization.h"

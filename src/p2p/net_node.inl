@@ -55,7 +55,6 @@ using namespace boost::placeholders;
 #include "common/util.h"
 #include "common/dns_utils.h"
 #include "net/error.h"
-#include "net/net_helper.h"
 #include "misc_log_ex.h"
 #include "p2p_protocol_defs.h"
 #include "crypto/crypto.h"
@@ -69,8 +68,6 @@ using namespace boost::placeholders;
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
 #define XCASH_DEFAULT_LOG_CATEGORY "net.p2p"
-
-#define NET_MAKE_IP(b1,b2,b3,b4)  ((LPARAM)(((DWORD)(b1)<<24)+((DWORD)(b2)<<16)+((DWORD)(b3)<<8)+((DWORD)(b4))))
 
 #define MIN_WANTED_SEED_NODES 12
 

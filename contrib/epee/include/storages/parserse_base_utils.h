@@ -31,6 +31,7 @@
 #include <boost/utility/string_ref_fwd.hpp>
 #include <cstdint>
 #include <string>
+#include <cstdint>
 
 namespace epee 
 {

@@ -81,6 +81,7 @@ set(unit_tests_sources
   unbound.cpp
   uri.cpp
   variant.cpp
+  util.cpp
   varint.cpp
   ringct.cpp
   output_selection.cpp

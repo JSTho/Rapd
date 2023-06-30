@@ -123,13 +123,6 @@ namespace cryptonote
     };
 
     /**
-     * @brief Blockchain constructor
-     *
-     * @param tx_pool a reference to the transaction pool to be kept by the Blockchain
-     */
-    Blockchain(tx_memory_pool& tx_pool);
-
-    /**
      * @brief Blockchain destructor
      */
     ~Blockchain();
@@ -1108,6 +1101,13 @@ namespace cryptonote
     std::shared_ptr<tools::Notify> m_reorg_notify;
 
     /**
+     * @brief Blockchain constructor
+     *
+     * @param tx_pool a reference to the transaction pool to be kept by the Blockchain
+     */
+    Blockchain(tx_memory_pool& tx_pool);
+
+    /**
      * @brief collects the keys for all outputs being "spent" as an input
      *
      * This function makes sure that each "input" in an input (mixins) exists
@@ -1458,5 +1458,7 @@ namespace cryptonote
      * At some point, may be used to push an update to miners
      */
     void cache_block_template(const block &b, const cryptonote::account_public_address &address, const blobdata &nonce, const difficulty_type &diff, uint64_t expected_reward, uint64_t pool_cookie);
+
+    friend class BlockchainAndPool;
   };
 }  // namespace cryptonote

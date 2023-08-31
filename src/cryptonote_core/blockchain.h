@@ -1459,6 +1459,6 @@ namespace cryptonote
      */
     void cache_block_template(const block &b, const cryptonote::account_public_address &address, const blobdata &nonce, const difficulty_type &diff, uint64_t expected_reward, uint64_t pool_cookie);
 
-    friend class BlockchainAndPool;
+    friend struct BlockchainAndPool;
   };
 }  // namespace cryptonote

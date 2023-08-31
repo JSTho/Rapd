@@ -599,7 +599,7 @@ private:
 
     std::unordered_map<crypto::hash, transaction> m_parsed_tx_cache;
 
-    friend class BlockchainAndPool;
+    friend struct BlockchainAndPool;
   };
 }
 

@@ -36,6 +36,7 @@
 #include "cryptonote_basic.h"
 #include "difficulty.h"
 #include "math_helper.h"
+#include "syncobj.h"
 #ifdef _WIN32
 #include <windows.h>
 #elif defined(__linux__)

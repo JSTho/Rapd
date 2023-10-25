@@ -63,15 +63,6 @@ namespace string_tools
     return true;
   }
   //----------------------------------------------------------------------------
-  bool validate_hex(uint64_t length, const std::string& str)
-  {
-    if (str.size() != length)
-      return false;
-    for (char c: str)
-      if (!isxdigit(c))
-        return false;
-    return true;
-  }
 }
 }
 

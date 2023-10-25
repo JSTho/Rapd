@@ -286,8 +286,6 @@ POP_WARNINGS
     return hex_to_pod(hex_str, unwrap(s));
   }
   //----------------------------------------------------------------------------
-  bool validate_hex(uint64_t length, const std::string& str);
-  //----------------------------------------------------------------------------
 	inline std::string get_extension(const std::string& str)
 	{
 		std::string res;

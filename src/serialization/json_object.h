@@ -38,6 +38,10 @@
 #define OBJECT_HAS_MEMBER_OR_THROW(val, key) \
   do \
   { \
+    if (!val.IsObject()) \
+    { \
+      throw cryptonote::json::WRONG_TYPE("json object"); \
+    } \
     if (!val.HasMember(key)) \
     { \
       throw cryptonote::json::MISSING_KEY(key); \

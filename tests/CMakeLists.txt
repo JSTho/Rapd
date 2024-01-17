@@ -83,7 +83,6 @@ add_subdirectory(fuzz)
 add_subdirectory(crypto)
 add_subdirectory(functional_tests)
 add_subdirectory(performance_tests)
-add_subdirectory(core_proxy)
 add_subdirectory(unit_tests)
 add_subdirectory(difficulty)
 add_subdirectory(hash)
@@ -118,7 +117,6 @@ set(enabled_tests
     difficulty
     hash
     performance_tests
-    core_proxy
     fuzz
     unit_tests)
 

@@ -97,6 +97,21 @@ public:
       auto restricted_rpc_port = command_line::get_arg(vm, restricted_rpc_port_arg);
       rpcs.emplace_back(new t_rpc{vm, core, p2p, true, testnet ? cryptonote::TESTNET : stagenet ? cryptonote::STAGENET : cryptonote::MAINNET, restricted_rpc_port, "restricted"});
     }
+    else // if --no-zmq specified
+    {
+      // Assert that neither --zmq-rpc-bind-port nor --zmq-rpc-bind-ip is specified b/c
+      // that does not make semantic sense with --no-zmq.
+      if (command_line::get_arg(vm, daemon_args::arg_zmq_rpc_bind_port) !=
+          daemon_args::arg_zmq_rpc_bind_port.default_value)
+      {
+        MWARNING("WARN: --zmq-rpc-bind-port has no effect because --no-zmq was specified");
+      }
+      else if (command_line::get_arg(vm, daemon_args::arg_zmq_rpc_bind_ip) !=
+          daemon_args::arg_zmq_rpc_bind_ip.default_value)
+      {
+        MWARNING("WARN: --zmq-rpc-bind-ip has no effect because --no-zmq was specified");
+      }
+    }
   }
 };
 

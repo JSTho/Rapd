@@ -43,6 +43,7 @@
 
 #include "net_peerlist_boost_serialization.h"
 #include "file_io_utils.h"
+#include "common/util.h"
 
 
 namespace nodetool
@@ -201,11 +202,7 @@ namespace nodetool
     if (!out)
     {
       // if failed, try reading in unportable mode
-#if BOOST_VERSION >= 107400
-      boost::filesystem::copy_file(path, path + ".unportable", boost::filesystem::copy_options::overwrite_existing);
-#else
-      boost::filesystem::copy_file(path, path + ".unportable", boost::filesystem::copy_option::overwrite_if_exists);
-#endif
+      tools::copy_file(path, path + ".unportable");
       src_file.close();
       src_file.open( path , std::ios_base::binary | std::ios_base::in);
       if(src_file.fail())

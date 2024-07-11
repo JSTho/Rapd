@@ -1417,6 +1417,25 @@ TEST_F(db_errors, a_block_template_that_was_kept_can_become_a_block)
   EXPECT_EQ(give({entry(m)}), "");
 }
 
+// The pool has lost a transaction of a block beside the chain, so the node cannot go over to its branch, although that is the longer one
+// now. That does not make bad blocks of them: when they come once more they are taken.
+TEST_F(db_errors, a_branch_whose_transactions_were_lost_can_be_taken_later)
+{
+  ASSERT_EQ(give({entry(m_others[0])}), "");
+  ASSERT_EQ(give({entry(m_ours[0])}), "");
+  const crypto::hash top = get_block_hash(m_others[0].b);
+  ASSERT_EQ(m_core.get_tail_id(), top);
+  ASSERT_EQ(pool(), m_txs_of_first);
+  ASSERT_TRUE(m_chain.flush_txes_from_pool({m_txs_of_first.begin(), m_txs_of_first.end()}));
+  EXPECT_NE(give({entry(m_ours[1])}), "");
+  EXPECT_EQ(m_core.get_tail_id(), top);
+  EXPECT_EQ(m_core.get_current_blockchain_height(), m_height + 1);
+
+  EXPECT_EQ(give({entry(m_ours[0]), entry(m_ours[1])}), "");
+  EXPECT_EQ(m_core.get_tail_id(), get_block_hash(m_ours[1].b));
+  EXPECT_EQ(m_core.get_current_blockchain_height(), m_height + 2);
+}
+
 // The database takes no miner transaction with such an output. That is the block's fault, and not an error of this node
 TEST_F(db_errors, a_block_that_the_database_would_refuse_is_a_bad_one)
 {

@@ -36,7 +36,7 @@
 
 #define XCASH_DEFAULT_LOG_CATEGORY "default"
 #define MAX_LOG_FILE_SIZE 104850000 // 100 MB - 7600 bytes
-#define MAX_LOG_FILES 50
+#define MAX_LOG_FILES 10
 
 // The message is built before the logger lock is taken: evaluating it can take
 // other locks, and code holding those locks may itself log (deadlock otherwise).

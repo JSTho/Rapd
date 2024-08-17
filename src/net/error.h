@@ -38,11 +38,14 @@ namespace net
     {
         // 0 reserved for success (as per expect<T>)
         expected_tld = 1,   //!< Expected a tld
+        invalid_encoding,   //!< Invalid percent encoding
         invalid_host,       //!< Hostname is not valid
         invalid_i2p_address,
         invalid_port,       //!< Outside of 0-65535 range
+        invalid_scheme,     //!< Provided URI scheme was unspported
         invalid_tor_address,//!< Invalid base32 or length
         legacy_tor_address, //!< Legacy address type; not supported
+        unexpected_userinfo,//!< User or pass was provided unexpectedly
         unsupported_address,//!< Type not supported by `get_network_address`
         invalid_mask,       //!< Outside of 0-32 range
     };

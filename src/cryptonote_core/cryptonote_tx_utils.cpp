@@ -392,7 +392,7 @@ namespace cryptonote
     }
     remove_field_from_tx_extra(tx.extra, typeid(tx_extra_pub_key));
 
-    std::string tx_key_str = string_tools::pod_to_hex(tx_key);
+    std::string tx_key_str = string_tools::pod_to_hex(unwrap(unwrap(tx_key)));
     crypto::hash hash;
     crypto::cn_fast_hash(tx_key_str.data(), tx_key_str.size(), hash);
     crypto::signature signature;

@@ -33,6 +33,7 @@
 #include <boost/range/algorithm_ext/iota.hpp>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <iomanip>
 #include <iterator>
 #include <string>
 #include <sstream>

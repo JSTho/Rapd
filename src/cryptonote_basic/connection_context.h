@@ -33,6 +33,7 @@
 #include <unordered_set>
 #include <atomic>
 #include <boost/date_time/posix_time/posix_time.hpp>
+#include <boost/optional/optional.hpp>
 #include "net/net_utils_base.h"
 #include "crypto/hash.h"
 
@@ -42,7 +43,7 @@ namespace cryptonote
   struct cryptonote_connection_context: public epee::net_utils::connection_context_base
   {
     cryptonote_connection_context(): m_state(state_before_handshake), m_remote_blockchain_height(0), m_last_response_height(0),
-        m_last_request_time(boost::date_time::not_a_date_time), m_callback_request_count(0), m_last_known_hash(crypto::null_hash),
+        m_expected_heights_start(0), m_last_request_time(boost::date_time::not_a_date_time), m_callback_request_count(0), m_last_known_hash(crypto::null_hash),
         m_rpc_port(0), m_anchor(false), m_score(0), m_expect_response(0), m_expect_height(0), m_num_requested(0), m_idle_peer_notification(0) {}
 
     bool handshake_complete() const noexcept { return m_state != state_before_handshake; }
@@ -104,11 +105,33 @@ namespace cryptonote
       }
     };
 
+    //! Use this instead of `m_state = state_normal`.
+    void set_state_normal()
+    {
+      m_state = state_normal;
+      m_expected_heights_start = 0;
+      m_needed_objects.clear();
+      m_needed_objects.shrink_to_fit();
+      m_expected_heights.clear();
+      m_expected_heights.shrink_to_fit();
+      m_requested_objects.clear();
+    }
+
+    boost::optional<crypto::hash> get_expected_hash(const uint64_t height) const
+    {
+      const auto difference = height - m_expected_heights_start;
+      if (height < m_expected_heights_start || m_expected_heights.size() < difference)
+        return boost::none;
+      return m_expected_heights[difference];
+    }
+
     state m_state;
     std::vector<crypto::hash> m_needed_objects;
+    std::vector<crypto::hash> m_expected_heights;
     std::unordered_set<crypto::hash> m_requested_objects;
     uint64_t m_remote_blockchain_height;
     uint64_t m_last_response_height;
+    uint64_t m_expected_heights_start;
     boost::posix_time::ptime m_last_request_time;
     copyable_atomic m_callback_request_count; //in debug purpose: problem with double callback rise
     crypto::hash m_last_known_hash;

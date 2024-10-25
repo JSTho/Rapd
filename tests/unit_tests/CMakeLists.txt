@@ -124,7 +124,7 @@ target_link_libraries(unit_tests
     ${GTEST_LIBRARIES}
     ${CMAKE_THREAD_LIBS_INIT}
     ${EXTRA_LIBRARIES}
-    ${ZMQ_LIB})
+    PkgConfig::libzmq)
 if (EPEE_READLINE)
   target_link_libraries(unit_tests PRIVATE epee_readline)
 endif()

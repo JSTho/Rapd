@@ -1959,19 +1959,10 @@ void Blockchain::get_output_key_mask_unlocked(const uint64_t& amount, const uint
 //------------------------------------------------------------------
 bool Blockchain::get_output_distribution(uint64_t amount, uint64_t from_height, uint64_t to_height, uint64_t &start_height, std::vector<uint64_t> &distribution, uint64_t &base) const
 {
-  // rct outputs don't exist before v4
-  if (amount == 0)
-  {
-    switch (m_nettype)
-    {
-      case STAGENET: start_height = stagenet_hard_forks[3].height; break;
-      // case TESTNET: start_height = testnet_hard_forks[3].height; break;
-      case TESTNET: start_height = mainnet_hard_forks[3].height; break;
-      case MAINNET: start_height = mainnet_hard_forks[3].height; break;
-      case FAKECHAIN: start_height = 0; break;
-      default: return false;
-    }
-  }
+  // rct outputs don't exist before v4: until then version 2 transactions are refused
+  // and miner transactions are version 1
+  if (amount == 0 && m_nettype != FAKECHAIN)
+    start_height = m_hardfork->get_earliest_ideal_height_for_version(4);
   else
     start_height = 0;
   base = 0;

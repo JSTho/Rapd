@@ -207,7 +207,8 @@ namespace net_utils
 		m_want_close(false),
 		m_newlines(0),
 		m_psnd_hndlr(psnd_hndlr),
-		m_conn_context(conn_context)
+		m_conn_context(conn_context),
+		m_initialized(false)
 	{
 
 	}

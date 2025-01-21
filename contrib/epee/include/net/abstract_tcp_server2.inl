@@ -178,10 +178,15 @@ PRAGMA_WARNING_DISABLE_VS(4355)
       return false;
     }
 
+    if (!m_protocol_handler.after_init_connection())
+    {
+      _dbg2("[sock " << socket_.native_handle() << "] connection limit reached for " << context.m_remote_address.host_str() << ", shutdowning connection");
+      close();
+      return false;
+    }
+
     m_host = context.m_remote_address.host_str();
     try { host_count(m_host, 1); } catch(...) { /* ignore */ }
-
-    m_protocol_handler.after_init_connection();
 
     reset_timer(boost::posix_time::milliseconds(m_local ? NEW_CONNECTION_TIMEOUT_LOCAL : NEW_CONNECTION_TIMEOUT_REMOTE), false);
 
@@ -531,7 +536,9 @@ PRAGMA_WARNING_DISABLE_VS(4355)
 
     long int retry=0;
     const long int retry_limit = 5*4;
-    while (m_send_que.size() > ABSTRACT_SERVER_SEND_QUE_MAX_COUNT)
+    // the bytes check does not include the message being added (soft limit): a single response
+    // never fails it, but a client that keeps requesting without reading does
+    while (m_send_que.size() > ABSTRACT_SERVER_SEND_QUE_MAX_COUNT || m_send_que_bytes > s_response_soft_limit)
     {
         retry++;
 
@@ -549,7 +556,7 @@ PRAGMA_WARNING_DISABLE_VS(4355)
         _dbg1("sleep for queue: " << ms);
 
         if (retry > retry_limit) {
-            MWARNING("send que size is more than ABSTRACT_SERVER_SEND_QUE_MAX_COUNT(" << ABSTRACT_SERVER_SEND_QUE_MAX_COUNT << "), shutting down connection");
+            MWARNING("send queue is full (" << m_send_que.size() << " messages, " << m_send_que_bytes << " bytes) and the peer is not reading, shutting down connection");
             shutdown();
             return false;
         }
@@ -557,6 +564,7 @@ PRAGMA_WARNING_DISABLE_VS(4355)
 
     m_send_que.resize(m_send_que.size()+1);
     m_send_que.back().assign((const char*)ptr, cb);
+    m_send_que_bytes += cb;
     
     if(m_send_que.size() > 1)
     { // active operation should be in progress, nothing to do, just wait last operation callback
@@ -622,6 +630,9 @@ PRAGMA_WARNING_DISABLE_VS(4355)
       ms = get_default_timeout();
     return ms;
   }
+  //---------------------------------------------------------------------------------
+  template<class t_protocol_handler>
+  std::atomic<std::size_t> connection<t_protocol_handler>::s_response_soft_limit{ABSTRACT_SERVER_SEND_QUE_MAX_BYTES_DEFAULT};
   //---------------------------------------------------------------------------------
   template<class t_protocol_handler>
   unsigned int connection<t_protocol_handler>::host_count(const std::string &host, int delta)
@@ -761,6 +772,7 @@ PRAGMA_WARNING_DISABLE_VS(4355)
       return;
     }
 
+    m_send_que_bytes -= std::min(m_send_que_bytes, m_send_que.front().size());
     m_send_que.pop_front();
     if(m_send_que.empty())
     {

@@ -32,6 +32,7 @@
 
 #include <boost/optional/optional.hpp>
 #include <string>
+#include <unordered_map>
 #include "net_utils_base.h"
 #include "to_nonconst_iterator.h"
 #include "http_auth.h"
@@ -59,6 +60,11 @@ namespace net_utils
                         std::string m_required_user_agent;
 			size_t m_max_content_length{std::numeric_limits<size_t>::max()};
 			critical_section m_lock;
+			std::unordered_map<std::string, std::size_t> m_connections;
+			std::size_t m_connection_count{0};
+			std::size_t m_max_public_ip_connections{3};
+			std::size_t m_max_private_ip_connections{25};
+			std::size_t m_max_connections{100};
 		};
 
 		/************************************************************************/
@@ -72,7 +78,22 @@ namespace net_utils
 			typedef http_server_config config_type;
 
 			simple_http_connection_handler(i_service_endpoint* psnd_hndlr, config_type& config, t_connection_context& conn_context);
-			virtual ~simple_http_connection_handler(){}
+			virtual ~simple_http_connection_handler()
+			{
+				if (!m_initialized)
+					return;
+				CRITICAL_REGION_LOCAL(m_config.m_lock);
+				if (m_config.m_connection_count)
+					--m_config.m_connection_count;
+				auto elem = m_config.m_connections.find(m_limit_host);
+				if (elem != m_config.m_connections.end())
+				{
+					if (elem->second <= 1)
+						m_config.m_connections.erase(elem);
+					else
+						--elem->second;
+				}
+			}
 
 			bool release_protocol()
 			{
@@ -90,6 +111,19 @@ namespace net_utils
 			}
 			bool after_init_connection()
 			{
+				// refuse the connection when the total, or this host's share, is used up
+				const bool is_private = m_conn_context.m_remote_address.is_loopback() || m_conn_context.m_remote_address.is_local();
+				const std::string host = m_conn_context.m_remote_address.host_str();
+				CRITICAL_REGION_LOCAL(m_config.m_lock);
+				if (m_config.m_max_connections <= m_config.m_connection_count)
+					return false;
+				const auto elem = m_config.m_connections.find(host);
+				if (elem != m_config.m_connections.end() && (is_private ? m_config.m_max_private_ip_connections : m_config.m_max_public_ip_connections) <= elem->second)
+					return false;
+				++m_config.m_connections[host];
+				++m_config.m_connection_count;
+				m_limit_host = host;
+				m_initialized = true;
 				return true;
 			}
 			virtual bool handle_recv(const void* ptr, size_t cb);
@@ -147,6 +181,8 @@ namespace net_utils
 		protected:
 			i_service_endpoint* m_psnd_hndlr; 
 			t_connection_context& m_conn_context;
+			bool m_initialized;
+			std::string m_limit_host;
 		};
 
 		template<class t_connection_context>
@@ -215,7 +251,7 @@ namespace net_utils
 			{}
 			bool after_init_connection()
 			{
-				return true;
+				return simple_http_connection_handler<t_connection_context>::after_init_connection();
 			}
 
 		private:

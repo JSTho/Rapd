@@ -61,6 +61,7 @@
 #define XCASH_DEFAULT_LOG_CATEGORY "net"
 
 #define ABSTRACT_SERVER_SEND_QUE_MAX_COUNT 1000
+#define ABSTRACT_SERVER_SEND_QUE_MAX_BYTES_DEFAULT (100 * 1024 * 1024)
 
 namespace epee
 {
@@ -88,6 +89,9 @@ namespace net_utils
   {
   public:
     typedef typename t_protocol_handler::connection_context t_connection_context;
+    /// bytes already queued for sending above which a new response waits for the peer to read,
+    /// and the connection is dropped if it does not
+    static std::atomic<std::size_t> s_response_soft_limit;
     /// Construct a connection with the given io_service.
    
     explicit connection( boost::asio::io_service& io_service,
@@ -219,6 +223,8 @@ namespace net_utils
     size_t get_threads_count(){return m_threads_count;}
 
     void set_connection_filter(i_connection_filter* pfilter);
+
+    void set_response_soft_limit(std::size_t limit) { connection<t_protocol_handler>::s_response_soft_limit = limit; }
 
     bool connect(const std::string& adr, const std::string& port, uint32_t conn_timeot, t_connection_context& cn, const std::string& bind_ip = "0.0.0.0");
     template<class t_callback>

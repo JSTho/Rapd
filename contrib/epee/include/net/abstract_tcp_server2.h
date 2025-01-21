@@ -102,8 +102,6 @@ namespace net_utils
   {
   public:
     typedef typename t_protocol_handler::connection_context t_connection_context;
-    /// bytes already queued for sending above which a new response is refused and the connection dropped
-    static std::atomic<std::size_t> s_response_soft_limit;
   private:
     using connection_t = connection<t_protocol_handler>;
     using connection_ptr = boost::shared_ptr<connection_t>;
@@ -274,12 +272,18 @@ namespace net_utils
     struct shared_state : connection_basic_shared_state
     {
       shared_state()
-        : connection_basic_shared_state(), pfilter(nullptr), plimit(nullptr), config(), stop_signal_sent(false)
+        : connection_basic_shared_state(),
+          pfilter(nullptr),
+          plimit(nullptr),
+          config(),
+          response_soft_limit(ABSTRACT_SERVER_SEND_QUE_MAX_BYTES_DEFAULT),
+          stop_signal_sent(false)
       {}
 
       i_connection_filter* pfilter;
       i_connection_limit* plimit;
       typename t_protocol_handler::config_type config;
+      std::size_t response_soft_limit;
       bool stop_signal_sent;
     };
 
@@ -389,8 +393,7 @@ namespace net_utils
 
     void set_connection_filter(i_connection_filter* pfilter);
     void set_connection_limit(i_connection_limit* plimit);
-
-    void set_response_soft_limit(std::size_t limit) { connection<t_protocol_handler>::s_response_soft_limit = limit; }
+    void set_response_soft_limit(std::size_t limit);
 
     void set_default_remote(epee::net_utils::network_address remote)
     {

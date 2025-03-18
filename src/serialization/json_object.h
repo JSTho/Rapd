@@ -61,9 +61,7 @@
 
 #define GET_FROM_JSON_OBJECT(source, dst, key) \
     OBJECT_HAS_MEMBER_OR_THROW(source, #key) \
-    decltype(dst) dstVal##key; \
-    cryptonote::json::fromJsonValue(source[#key], dstVal##key); \
-    dst = dstVal##key;
+    cryptonote::json::fromJsonValue(source[#key], dst)
 
 namespace cryptonote
 {
@@ -357,7 +355,7 @@ template <typename Vec>
 inline typename std::enable_if<sfinae::is_vector_like<Vec>::value, void>::type toJsonValue(rapidjson::Writer<rapidjson::StringBuffer>& dest, const Vec &vec)
 {
   dest.StartArray();
-  for (auto t : vec)
+  for (const auto& t : vec)
     toJsonValue(dest, t);
   dest.EndArray(vec.size());
 }

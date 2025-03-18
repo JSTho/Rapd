@@ -3523,7 +3523,7 @@ void wallet2::update_pool_state(std::vector<std::tuple<cryptonote::transaction, 
                     [tx_hash](const std::pair<crypto::hash, bool> &e) { return e.first == tx_hash; });
                 if (i != txids.end())
                 {
-                  process_txs.push_back(std::make_tuple(tx, tx_hash, tx_entry.double_spend_seen));
+                  process_txs.emplace_back(std::move(tx), tx_hash, tx_entry.double_spend_seen);
                 }
                 else
                 {

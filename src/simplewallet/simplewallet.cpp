@@ -133,7 +133,7 @@ typedef cryptonote::simple_wallet sw;
   LOCK_IDLE_SCOPE(); \
   boost::optional<tools::password_container> pwd_container = boost::none; \
   if (m_wallet->ask_password() && !(pwd_container = get_and_verify_password())) { code; } \
-  tools::wallet_keys_unlocker unlocker(*m_wallet, pwd_container);
+  tools::wallet_keys_unlocker unlocker(*m_wallet, pwd_container ? &pwd_container->password() : nullptr);
 
 #define SCOPED_WALLET_UNLOCK() SCOPED_WALLET_UNLOCK_ON_BAD_PASSWORD(return true;)
 
@@ -9492,7 +9492,7 @@ bool simple_wallet::export_transfers(const std::vector<std::string>& args_)
     return true;
   std::optional<tools::wallet_keys_unlocker> unlocker;
   if (export_keys)
-    unlocker.emplace(*m_wallet, pwd_container);
+    unlocker.emplace(*m_wallet, pwd_container ? &pwd_container->password() : nullptr);
 
   std::ofstream file(filename);
   if(file.fail()) {

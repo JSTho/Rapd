@@ -637,6 +637,9 @@ namespace cryptonote
   {
     hw::device &hwdev = sender_account_keys.get_device();
     hwdev.open_tx(tx_key);
+    const auto auto_close_tx = epee::misc_utils::create_scope_leave_handler([&hwdev](){
+      hwdev.close_tx();
+    });
 
     // figure out if we need to make additional tx pubkeys
     size_t num_stdaddresses = 0;
@@ -654,7 +657,6 @@ namespace cryptonote
     }
 
     bool r = construct_tx_with_tx_key(sender_account_keys, subaddresses, sources, destinations, change_addr, extra, tx, unlock_time, tx_privacy_settings, network_type_settings, tx_key, additional_tx_keys, rct, range_proof_type, msout);
-    hwdev.close_tx();
     return r;
   }
   //---------------------------------------------------------------

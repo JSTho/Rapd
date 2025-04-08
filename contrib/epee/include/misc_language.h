@@ -31,6 +31,14 @@
 #include <limits>
 #include <boost/thread.hpp>
 #include <boost/utility/value_init.hpp>
+
+#include <algorithm>
+#include <functional>
+#include <utility>
+#include <vector>
+
+#include "scope_guard.h"
+
 namespace epee
 {
 #define STD_TRY_BEGIN() try {
@@ -106,32 +114,16 @@ namespace misc_utils
   /*                                                                      */
   /************************************************************************/
 
-  struct call_befor_die_base
-  {
-    virtual ~call_befor_die_base() = default;
-  };
+  /// name exists for backwards compatibility. if writing new code, you shouldn't
+  /// use this type unless you *need* the scope leaver to be polymorphic because the std::function
+  /// adds unnecessary overhead if you know the type of the functional object at compile-time
+  using auto_scope_leave_caller = scope_guard<std::function<void()>>;
 
-  typedef std::shared_ptr<call_befor_die_base> auto_scope_leave_caller;
-
-
+  // name exists for backwards compatibility
   template<class t_scope_leave_handler>
-  struct call_befor_die: public call_befor_die_base
+  auto_scope_leave_caller create_scope_leave_handler(t_scope_leave_handler &&f)
   {
-    t_scope_leave_handler m_func;
-    call_befor_die(t_scope_leave_handler f):m_func(f)
-    {}
-    ~call_befor_die()
-    {
-      try { m_func(); }
-      catch (...) { /* ignore */ }
-    }
-  };
-
-  template<class t_scope_leave_handler>
-  auto_scope_leave_caller create_scope_leave_handler(t_scope_leave_handler f)
-  {
-    auto_scope_leave_caller slc = std::make_shared<call_befor_die<t_scope_leave_handler>>(f);
-    return slc;
+    return auto_scope_leave_caller(std::forward<t_scope_leave_handler>(f));
   }
 
   template<typename T> struct struct_init: T

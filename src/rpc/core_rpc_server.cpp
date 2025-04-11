@@ -2456,7 +2456,7 @@ namespace cryptonote
   {
     PERF_TIMER(on_get_txids_loose);
 
-    // Maybe don't use bootstrap since this endpoint is meant to retreive TXIDs w/ k-anonymity,
+    // Maybe don't use bootstrap since this endpoint is meant to retrieve TXIDs w/ k-anonymity,
     // so shunting this request to a random node seems counterproductive.
 
 #if BYTE_ORDER == LITTLE_ENDIAN
@@ -2489,7 +2489,7 @@ namespace cryptonote
       error_resp.message = "Could not decode hex txid";
       return false;
     }
-    // Check that txid template is zeroed correctly for number of given matchign bits
+    // Check that txid template is zeroed correctly for number of given matching bits
     else if (search_hash != make_hash32_loose_template(req.num_matching_bits, search_hash))
     {
       error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;

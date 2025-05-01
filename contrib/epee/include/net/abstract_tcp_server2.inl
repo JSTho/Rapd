@@ -30,6 +30,7 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // 
 
+#pragma once
 
 
 //#include "net_utils_base.h"
@@ -51,6 +52,7 @@
 #include "string_tools.h"
 #include "misc_language.h"
 #include "net/local_ip.h"
+#include "net/abstract_tcp_server2.h"
 
 #include <sstream>
 #include <iomanip>

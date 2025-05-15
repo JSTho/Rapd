@@ -82,7 +82,6 @@ set(unit_tests_sources
   hardfork.cpp
   unbound.cpp
   uri.cpp
-  variant.cpp
   util.cpp
   varint.cpp
   ringct.cpp

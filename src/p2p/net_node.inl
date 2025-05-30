@@ -31,6 +31,7 @@
 // IP blocking adapted from Boolberry
 
 #include <algorithm>
+#include <numeric>
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/version.hpp>
 #include <boost/thread/thread.hpp>
@@ -1498,31 +1499,8 @@ namespace nodetool
   template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::make_new_connection_from_peerlist(network_zone& zone, bool use_white_list)
   {
-    size_t local_peers_count = use_white_list ? zone.m_peerlist.get_white_peers_count():zone.m_peerlist.get_gray_peers_count();
-    if(!local_peers_count)
-      return false;//no peers
 
-    // IPv4 address of an IPv4 peer, or of an IPv6 peer whose address maps an IPv4 one
-    const auto get_ipv4 = [](const epee::net_utils::network_address &address) -> boost::optional<uint32_t> {
-      if (address.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
-        return address.as<const epee::net_utils::ipv4_network_address>().ip();
-      const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(address);
-      if (mapped)
-        return mapped->ip();
-      return boost::none;
-    };
-
-    // build a set of all the /16 we're connected to, and prefer a peer that's not in that set
-    std::set<uint32_t> classB;
-    zone.m_net_server.get_config_object().foreach_connection([&](const p2p_connection_context& cntxt)
-    {
-      const boost::optional<uint32_t> ip = get_ipv4(cntxt.m_remote_address);
-      if (ip)
-        classB.insert(*ip & 0x0000ffff);
-      return true;
-    });
-
-    // host of a peer, with an IPv6 address that maps an IPv4 one taken as that IPv4 host
+    // Local helper method to get the host string, i.e. the pure IP address without port
     const auto get_host_string = [](const epee::net_utils::network_address &address) {
       const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(address);
       if (mapped)
@@ -1530,89 +1508,210 @@ namespace nodetool
       return address.host_str();
     };
 
-    // candidate indices: each host once, so a host running several nodes gets no extra chance,
-    // and first without the /16 we are already connected to, unless that leaves nothing
-    std::vector<size_t> filtered;
-    const size_t limit = use_white_list ? 21 : std::numeric_limits<size_t>::max();
-    for (int step = 0; step < 2; ++step)
+    // Get the current list of known peers of the desired kind, ordered by 'last_seen'.
+    // Deduplicate ports right away, i.e. if we know several peers on the same host address but
+    // with different ports, take only one of them, to avoid giving such peers undue weight
+    // and make it impossible to game peer selection by advertising on a large number of ports.
+    // Making this list also insulates us from any changes that may happen to the original list
+    // while we are working here, and allows an easy retry in the inner try loop.
+    std::vector<peerlist_entry> peers;
+    std::unordered_set<std::string> hosts;
+    size_t total_peers_size = 0;
+    zone.m_peerlist.foreach(use_white_list, [&peers, &hosts, &total_peers_size, &get_host_string](const peerlist_entry &peer)
     {
-      const bool skip_duplicate_class_B = step == 0;
-      size_t idx = 0, skipped = 0;
-      std::set<std::string> hosts_added;
-      filtered.clear();
-      zone.m_peerlist.foreach(use_white_list, [&](const peerlist_entry &pe){
-        if (filtered.size() >= limit)
-          return false;
-        const size_t this_idx = idx++;
-        if (!hosts_added.insert(get_host_string(pe.adr)).second)
-          return true;
-        if (skip_duplicate_class_B)
+      ++total_peers_size;
+      const std::string host_string = get_host_string(peer.adr);
+      if (hosts.insert(host_string).second)
+      {
+        peers.push_back(peer);
+      }
+      // else ignore this additional peer on the same IP number
+
+      return true;
+    });
+
+    const size_t peers_size = peers.size();
+    MDEBUG("Looking at " << peers_size << " port-deduplicated peers out of " << total_peers_size
+      << ", i.e. dropping " << (total_peers_size - peers_size));
+
+    std::set<uint64_t> tried_peers;  // all peers ever tried
+
+    // Outer try loop, with up to 3 attempts to actually connect to a suitable randomly choosen candidate
+    size_t outer_loop_count = 0;
+    while ((outer_loop_count < 3) && !zone.m_net_server.is_stop_signal_sent())
+    {
+      ++outer_loop_count;
+
+      // Build a list of all distinct /24 subnets we are connected to now right now; to catch
+      // any connection changes, re-build the list for every outer try loop pass
+      std::set<uint32_t> connected_subnets;
+      const uint32_t subnet_mask = ntohl(0xffffff00);
+      const bool is_public_zone = &zone == &m_network_zones.at(epee::net_utils::zone::public_);
+      if (is_public_zone)
+      {
+        zone.m_net_server.get_config_object().foreach_connection([&](const p2p_connection_context& cntxt)
         {
-          const boost::optional<uint32_t> ip = get_ipv4(pe.adr);
-          if (ip && classB.count(*ip & 0x0000ffff))
+          if (cntxt.m_remote_address.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
           {
-            ++skipped;
-            return true;
+            const epee::net_utils::network_address na = cntxt.m_remote_address;
+            const uint32_t actual_ip = na.as<const epee::net_utils::ipv4_network_address>().ip();
+            connected_subnets.insert(actual_ip & subnet_mask);
           }
+          else
+          {
+            const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(cntxt.m_remote_address);
+            if (mapped)
+              connected_subnets.insert(mapped->ip() & subnet_mask);
+          }
+          return true;
+        });
+      }
+
+      std::vector<peerlist_entry> subnet_peers;
+      std::vector<peerlist_entry> filtered;
+
+      // Inner try loop: Find candidates first with subnet deduplication, if none found again without.
+      // Finding none happens if all candidates are from subnets we are already connected to.
+      // Only actually loop and deduplicate if we are in the public zone because private zones
+      // don't have subnets.
+      for (int step = 0; step < 2; ++step)
+      {
+        if ((step == 1) && !is_public_zone)
+          break;
+
+        const bool try_subnet_dedup = step == 0 && is_public_zone;
+        const std::vector<peerlist_entry> &candidate_peers = try_subnet_dedup ? subnet_peers : peers;
+        if (try_subnet_dedup)
+        {
+          // Deduplicate subnets using 3 steps
+
+          // Step 1: Prepare to access the peers in a random order
+          std::vector<size_t> shuffled_indexes(peers.size());
+          std::iota(shuffled_indexes.begin(), shuffled_indexes.end(), 0);
+          std::shuffle(shuffled_indexes.begin(), shuffled_indexes.end(), crypto::random_device{});
+
+          // Step 2: Deduplicate by only taking 1 candidate from each /24 subnet that occurs, the FIRST
+          // candidate seen from each subnet within the now random order
+          std::set<uint32_t> subnets = connected_subnets;
+          for (size_t index : shuffled_indexes)
+          {
+            const peerlist_entry &peer = peers.at(index);
+            bool take = true;
+            if (peer.adr.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
+            {
+              const epee::net_utils::network_address na = peer.adr;
+              const uint32_t actual_ip = na.as<const epee::net_utils::ipv4_network_address>().ip();
+              const uint32_t subnet = actual_ip & subnet_mask;
+              take = subnets.find(subnet) == subnets.end();
+              if (take)
+                // This subnet is now "occupied", don't take any more candidates from this one
+                subnets.insert(subnet);
+            }
+            else
+            {
+              const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(peer.adr);
+              if (mapped)
+              {
+                const uint32_t subnet = mapped->ip() & subnet_mask;
+                take = subnets.find(subnet) == subnets.end();
+                if (take)
+                  subnets.insert(subnet);
+              }
+              // else 'take' stays true, we will take an IPv6 address that is not V4 mapped
+            }
+            if (take)
+              subnet_peers.push_back(peer);
+          }
+
+          // Step 3: Put back into order according to 'last_seen', i.e. most recently seen first
+          std::sort(subnet_peers.begin(), subnet_peers.end(), [](const peerlist_entry &a, const peerlist_entry &b)
+          {
+            return a.last_seen > b.last_seen;
+          });
+
+          const size_t subnet_peers_size = subnet_peers.size();
+          MDEBUG("Looking at " << subnet_peers_size << " subnet-deduplicated peers out of " << peers_size
+            << ", i.e. dropping " << (peers_size - subnet_peers_size));
+        } // deduplicate
+        // else, for step 1 / second pass of inner try loop, take all peers from all subnets
+
+        // Take as many candidates as we need
+        const size_t limit = use_white_list ? 20 : std::numeric_limits<size_t>::max();
+        for (const peerlist_entry &peer : candidate_peers) {
+          if (filtered.size() >= limit)
+            break;
+          if (tried_peers.count(peer.id))
+            // Already tried, not a possible candidate
+            continue;
+
+          filtered.push_back(peer);
         }
-        filtered.push_back(this_idx);
-        return true;
-      });
-      if (skipped == 0 || !filtered.empty())
-        break;
-      MDEBUG("Skipping " << skipped << " possible peers as they share a class B with existing peers");
-    }
-    if (filtered.empty())
-      return false;
 
-    const size_t max_random_index = filtered.size() - 1;
+        if (!filtered.empty())
+          break;
+      } // inner try loop
 
-    std::set<size_t> tried_peers;
+      if (filtered.empty())
+      {
+        MINFO("No available peer in " << (use_white_list ? "white" : "gray") << " list");
+        return false;
+      }
 
-    size_t try_count = 0;
-    size_t rand_count = 0;
-    while(rand_count < (max_random_index+1)*3 &&  try_count < 10 && !zone.m_net_server.is_stop_signal_sent())
-    {
-      ++rand_count;
-      // white list: favour the most recently seen; gray list: uniform
-      size_t random_index = use_white_list ? get_random_index_with_fixed_probability(max_random_index) : crypto::rand_idx(filtered.size());
+      size_t random_index;
+      if (use_white_list)
+      {
+        // If using the white list, we first pick in the set of peers we've already been using earlier;
+        // that "fixed probability" heavily favors the peers most recently seen in the candidate list
+        random_index = get_random_index_with_fixed_probability(filtered.size() - 1);
+      }
+      else
+        random_index = crypto::rand_idx(filtered.size());
       CHECK_AND_ASSERT_MES(random_index < filtered.size(), false, "random_index < filtered.size() failed!!");
 
-      if(tried_peers.count(random_index))
+      // We have our final candidate for this pass of the outer try loop
+      const peerlist_entry &candidate = filtered.at(random_index);
+
+      if (tried_peers.count(candidate.id))
+        // Already tried, don't try that one again
+        continue;
+      tried_peers.insert(candidate.id);
+
+      _note("Considering connecting (out) to " << (use_white_list ? "white" : "gray") << " list peer: " <<
+          peerid_to_string(candidate.id) << " " << candidate.adr.str() << ", in loop pass " << outer_loop_count);
+
+      if (zone.m_our_address == candidate.adr)
+        // It's ourselves, obviously don't take that
         continue;
 
-      tried_peers.insert(random_index);
-      peerlist_entry pe = AUTO_VAL_INIT(pe);
-      bool r = use_white_list ? zone.m_peerlist.get_white_peer_by_index(pe, filtered[random_index]):zone.m_peerlist.get_gray_peer_by_index(pe, filtered[random_index]);
-      if (!r)
-        continue; // the list shrank since it was filtered
-
-      ++try_count;
-
-      _note("Considering connecting (out) to peer: " << peerid_to_string(pe.id) << " " << pe.adr.str());
-
-      if(is_peer_used(pe)) {
+      if (is_peer_used(candidate)) {
         _note("Peer is used");
         continue;
       }
 
-      if(!is_remote_host_allowed(pe.adr))
+      if (!is_remote_host_allowed(candidate.adr)) {
+        _note("Not allowed");
         continue;
+      }
 
-      if(is_addr_recently_failed(pe.adr))
+      if (is_addr_recently_failed(candidate.adr)) {
+         _note("Recently failed");
         continue;
+      }
 
-      MDEBUG("Selected peer: " << peerid_to_string(pe.id) << " " << pe.adr.str()
-                    << "[peer_list=" << (use_white_list ? white : gray)
-                    << "] last_seen: " << (pe.last_seen ? epee::misc_utils::get_time_interval_string(time(NULL) - pe.last_seen) : "never"));
+      MDEBUG("Selected peer: " << peerid_to_string(candidate.id) << " " << candidate.adr.str()
+      << " [peer_list=" << (use_white_list ? white : gray)
+      << "] last_seen: " << (candidate.last_seen ? epee::misc_utils::get_time_interval_string(time(NULL) - candidate.last_seen) : "never"));
 
-      if(!try_to_connect_and_handshake_with_new_peer(pe.adr, false, pe.last_seen, use_white_list ? white : gray)) {
-        _note("Handshake failed");
+      const time_t begin_connect = time(NULL);
+      if (!try_to_connect_and_handshake_with_new_peer(candidate.adr, false, candidate.last_seen, use_white_list ? white : gray)) {
+        time_t fail_connect = time(NULL);
+        _note("Handshake failed after " << epee::misc_utils::get_time_interval_string(fail_connect - begin_connect));
         continue;
       }
 
       return true;
-    }
+    } // outer try loop
+
     return false;
   }
   //-----------------------------------------------------------------------------------

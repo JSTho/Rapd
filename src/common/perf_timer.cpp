@@ -104,7 +104,12 @@ namespace tools
 
 el::Level performance_timer_log_level = el::Level::Info;
 
-static thread_local std::vector<LoggingPerformanceTimer*> *performance_timers = NULL;
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+  #warning "Building with fuzzing mode UNSAFE FOR PRODUCTION!"
+  thread_local std::vector<LoggingPerformanceTimer*> *performance_timers = NULL;
+#else
+  static thread_local std::vector<LoggingPerformanceTimer*> *performance_timers = NULL;
+#endif
 
 PerformanceTimer::PerformanceTimer(bool paused): started(true), paused(paused)
 {

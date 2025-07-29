@@ -1799,7 +1799,7 @@ bool simple_wallet::save_known_rings(const std::vector<std::string> &args)
   try
   {
     LOCK_IDLE_SCOPE();
-    m_wallet->find_and_save_rings();
+    // rings are no longer fetched from the daemon, which would reveal this wallet's transactions
   }
   catch (const std::exception &e)
   {

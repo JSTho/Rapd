@@ -4741,7 +4741,7 @@ void wallet2::load(const std::string& wallet_, const epee::wipeable_string& pass
 
   try
   {
-    find_and_save_rings(false);
+    // find_and_save_rings disabled: it told the daemon which transactions belong to this wallet
   }
   catch (const std::exception &e)
   {

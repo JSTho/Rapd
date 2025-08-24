@@ -28,6 +28,7 @@
 
 
 #pragma once 
+#include <boost/lexical_cast.hpp>
 #include "http_base.h"
 #include "reg_exp_definer.h"
 
@@ -129,6 +130,12 @@ namespace net_utils
   }
 
 
+  inline bool parse_port(const std::string& port_str, uint64_t& out_port)
+  {
+    out_port = 0;
+    return boost::conversion::try_lexical_convert(port_str, out_port) && out_port <= 65535;
+  }
+
   inline 
     bool parse_url(const std::string url_str, http::url_content& content)
   {
@@ -155,7 +162,8 @@ namespace net_utils
     }
     if(result[6].matched)
     {
-      content.port = boost::lexical_cast<uint64_t>(result[6]);
+      if (!parse_port(result[6].str(), content.port))
+        return false;
     }
     if(result[7].matched)
     {

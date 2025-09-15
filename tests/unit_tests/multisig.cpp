@@ -34,6 +34,8 @@
 #include "ringct/rctOps.h"
 #include "serialization/binary_archive.h"
 #include "wallet/wallet2.h"
+#include "wallet/wallet2_basic/wallet2_boost_serialization.h"
+#include "wallet/wallet2_basic/wallet2_serialization.h"
 
 #include "gtest/gtest.h"
 

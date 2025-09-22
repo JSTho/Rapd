@@ -146,7 +146,7 @@ typedef cryptonote::simple_wallet sw;
     return true; \
   } while(0)
 
-#define MAX_MNEW_ADDRESSES 1000
+#define MAX_MNEW_ADDRESSES 65536
 
 enum TransferType {
   Transfer,

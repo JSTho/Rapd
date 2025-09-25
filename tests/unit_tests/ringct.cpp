@@ -1059,14 +1059,14 @@ TEST(ringct, key_ostream)
 TEST(ringct, zeroCommmit)
 {
   static const uint64_t amount = crypto::rand<uint64_t>();
-  const rct::key z = rct::zeroCommit(amount);
+  const rct::key z = rct::zeroCommitVartime(amount);
   const rct::key a = rct::scalarmultBase(rct::identity());
   const rct::key b = rct::scalarmultH(rct::d2h(amount));
   const rct::key manual = rct::addKeys(a, b);
   ASSERT_EQ(z, manual);
 }
 
-static rct::key uncachedZeroCommit(uint64_t amount)
+static rct::key uncachedZeroCommitVartime(uint64_t amount)
 {
   const rct::key am = rct::d2h(amount);
   const rct::key bH = rct::scalarmultH(am);
@@ -1075,20 +1075,20 @@ static rct::key uncachedZeroCommit(uint64_t amount)
 
 TEST(ringct, zeroCommitCache)
 {
-  ASSERT_EQ(rct::zeroCommit(0), uncachedZeroCommit(0));
-  ASSERT_EQ(rct::zeroCommit(1), uncachedZeroCommit(1));
-  ASSERT_EQ(rct::zeroCommit(2), uncachedZeroCommit(2));
-  ASSERT_EQ(rct::zeroCommit(10), uncachedZeroCommit(10));
-  ASSERT_EQ(rct::zeroCommit(200), uncachedZeroCommit(200));
-  ASSERT_EQ(rct::zeroCommit(1000000000), uncachedZeroCommit(1000000000));
-  ASSERT_EQ(rct::zeroCommit(3000000000000), uncachedZeroCommit(3000000000000));
-  ASSERT_EQ(rct::zeroCommit(900000000000000), uncachedZeroCommit(900000000000000));
+  ASSERT_EQ(rct::zeroCommitVartime(0), uncachedZeroCommitVartime(0));
+  ASSERT_EQ(rct::zeroCommitVartime(1), uncachedZeroCommitVartime(1));
+  ASSERT_EQ(rct::zeroCommitVartime(2), uncachedZeroCommitVartime(2));
+  ASSERT_EQ(rct::zeroCommitVartime(10), uncachedZeroCommitVartime(10));
+  ASSERT_EQ(rct::zeroCommitVartime(200), uncachedZeroCommitVartime(200));
+  ASSERT_EQ(rct::zeroCommitVartime(1000000000), uncachedZeroCommitVartime(1000000000));
+  ASSERT_EQ(rct::zeroCommitVartime(3000000000000), uncachedZeroCommitVartime(3000000000000));
+  ASSERT_EQ(rct::zeroCommitVartime(900000000000000), uncachedZeroCommitVartime(900000000000000));
 }
 
 TEST(ringct, zeroCommitCacheAllEntries)
 {
   // every decomposed amount d * 10^k that fits in 64 bits, i.e. every amount the cache can hold
-  ASSERT_EQ(rct::zeroCommit(0), uncachedZeroCommit(0));
+  ASSERT_EQ(rct::zeroCommitVartime(0), uncachedZeroCommitVartime(0));
   uint64_t p = 1;
   for (int k = 0; k < 20; ++k)
   {
@@ -1097,13 +1097,30 @@ TEST(ringct, zeroCommitCacheAllEntries)
       if (d > std::numeric_limits<uint64_t>::max() / p)
         break;
       const uint64_t amount = d * p;
-      ASSERT_EQ(rct::zeroCommit(amount), uncachedZeroCommit(amount)) << "amount " << amount;
+      ASSERT_EQ(rct::zeroCommitVartime(amount), uncachedZeroCommitVartime(amount)) << "amount " << amount;
       // neighbours are not in the cache and take the computed path
-      ASSERT_EQ(rct::zeroCommit(amount + 11), uncachedZeroCommit(amount + 11));
+      ASSERT_EQ(rct::zeroCommitVartime(amount + 11), uncachedZeroCommitVartime(amount + 11));
     }
     if (p > std::numeric_limits<uint64_t>::max() / 10)
       break;
     p *= 10;
+  }
+}
+
+TEST(ringct, zeroCommitVartimeTable)
+{
+  // every single bit, all bits, and random amounts, against G + amount*H computed with scalarmultH
+  for (int i = 0; i < 64; ++i)
+  {
+    const uint64_t amount = uint64_t(1) << i;
+    ASSERT_EQ(rct::zeroCommitVartime(amount), uncachedZeroCommitVartime(amount)) << "bit " << i;
+    ASSERT_EQ(rct::zeroCommitVartime(amount - 1), uncachedZeroCommitVartime(amount - 1)) << "bit " << i << " - 1";
+  }
+  ASSERT_EQ(rct::zeroCommitVartime(std::numeric_limits<uint64_t>::max()), uncachedZeroCommitVartime(std::numeric_limits<uint64_t>::max()));
+  for (int i = 0; i < 2000; ++i)
+  {
+    const uint64_t amount = crypto::rand<uint64_t>() >> (crypto::rand<uint8_t>() % 64);
+    ASSERT_EQ(rct::zeroCommitVartime(amount), uncachedZeroCommitVartime(amount)) << "amount " << amount;
   }
 }
 

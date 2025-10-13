@@ -2274,7 +2274,7 @@ bool Blockchain::find_blockchain_supplement(const uint64_t req_start_block, cons
   bool r = false;
   try
   {
-    r = m_db->get_blocks_from(start_height, 3, max_count, COMMAND_RPC_GET_BLOCKS_FAST_MAX_TX_COUNT, FIND_BLOCKCHAIN_SUPPLEMENT_MAX_SIZE, blocks, pruned, true, get_miner_tx_hash);
+    r = m_db->get_blocks_from(start_height, 3, max_count, COMMAND_RPC_GET_BLOCKS_FAST_MAX_TX_COUNT, FIND_BLOCKCHAIN_SUPPLEMENT_MAX_SIZE, blocks, pruned, get_miner_tx_hash);
   }
   catch (...)
   {

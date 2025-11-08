@@ -29,6 +29,8 @@
 #define _MISC_LOG_EX_H_
 
 #include <string>
+#include <sstream>
+#include <ostream>
 
 #include "easylogging++.h"
 
@@ -36,14 +38,30 @@
 #define MAX_LOG_FILE_SIZE 104850000 // 100 MB - 7600 bytes
 #define MAX_LOG_FILES 50
 
-#define MCFATAL(cat,x) CLOG(FATAL,cat) << x
-#define MCERROR(cat,x) CLOG(ERROR,cat) << x
-#define MCWARNING(cat,x) CLOG(WARNING,cat) << x
-#define MCINFO(cat,x) CLOG(INFO,cat) << x
-#define MCDEBUG(cat,x) CLOG(DEBUG,cat) << x
-#define MCTRACE(cat,x) CLOG(TRACE,cat) << x
-#define MCLOG(level,cat,x) ELPP_WRITE_LOG(el::base::Writer, level, el::base::DispatchAction::NormalLog, cat) << x
-#define MCLOG_FILE(level,cat,x) ELPP_WRITE_LOG(el::base::Writer, level, el::base::DispatchAction::FileOnlyLog, cat) << x
+// The message is built before the logger lock is taken: evaluating it can take
+// other locks, and code holding those locks may itself log (deadlock otherwise).
+// When the level is disabled the expression is still evaluated (into a null
+// stream), so log statements keep any side effects they had before.
+#define XCASH_LOG_WRITE(level,cat,action,x) \
+  do { \
+    if (ELPP->vRegistry()->allowed(level, cat)) { \
+      std::stringstream xcash_log_ss_; \
+      xcash_log_ss_ << x; \
+      el::base::Writer(level, __FILE__, __LINE__, ELPP_FUNC, action).construct(1, cat) << xcash_log_ss_.str(); \
+    } else { \
+      std::ostream xcash_log_null_(nullptr); \
+      xcash_log_null_ << x; \
+    } \
+  } while (0)
+
+#define MCFATAL(cat,x) XCASH_LOG_WRITE(el::Level::Fatal,cat,el::base::DispatchAction::NormalLog,x)
+#define MCERROR(cat,x) XCASH_LOG_WRITE(el::Level::Error,cat,el::base::DispatchAction::NormalLog,x)
+#define MCWARNING(cat,x) XCASH_LOG_WRITE(el::Level::Warning,cat,el::base::DispatchAction::NormalLog,x)
+#define MCINFO(cat,x) XCASH_LOG_WRITE(el::Level::Info,cat,el::base::DispatchAction::NormalLog,x)
+#define MCDEBUG(cat,x) XCASH_LOG_WRITE(el::Level::Debug,cat,el::base::DispatchAction::NormalLog,x)
+#define MCTRACE(cat,x) XCASH_LOG_WRITE(el::Level::Trace,cat,el::base::DispatchAction::NormalLog,x)
+#define MCLOG(level,cat,x) XCASH_LOG_WRITE(level,cat,el::base::DispatchAction::NormalLog,x)
+#define MCLOG_FILE(level,cat,x) XCASH_LOG_WRITE(level,cat,el::base::DispatchAction::FileOnlyLog,x)
 
 #define MCLOG_COLOR(level,cat,color,x) MCLOG(level,cat,"\033[1;" color "m" << x << "\033[0m")
 #define MCLOG_RED(level,cat,x) MCLOG_COLOR(level,cat,"31",x)

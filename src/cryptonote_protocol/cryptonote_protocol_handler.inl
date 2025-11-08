@@ -38,6 +38,7 @@
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_generators.hpp>
 #include <list>
+#include <sstream>
 #include <ctime>
 
 #include <cryptonote_core/cryptonote_core.h>
@@ -56,8 +57,12 @@
     const char *cat = "net.p2p.msg"; \
     if (ELPP->vRegistry()->allowed(level, cat)) { \
       init; \
-      if (test) \
-        el::base::Writer(level, el::Color::Default, __FILE__, __LINE__, ELPP_FUNC, el::base::DispatchAction::NormalLog).construct(cat) << x; \
+      if (test) { \
+        std::stringstream xcash_log_ss_; \
+        xcash_log_ss_ << x; \
+        const std::string xcash_log_str_ = xcash_log_ss_.str(); \
+        el::base::Writer(level, el::Color::Default, __FILE__, __LINE__, ELPP_FUNC, el::base::DispatchAction::NormalLog).construct(cat) << xcash_log_str_; \
+      } \
     } \
   } while(0)
 #define MLOG_P2P_MESSAGE_DETAILS(x) MCTRACE("net.p2p.msg.dump", x)

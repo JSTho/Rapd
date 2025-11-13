@@ -46,7 +46,6 @@ endif()
 if (POLICY CMP0077)
     cmake_policy(SET CMP0077 NEW)
 endif()
-include(FindPythonInterp)
 
 # Let CMake de-duplicate link libraries according to linker/platform capabilities.
 if (POLICY CMP0156)
@@ -1180,7 +1179,6 @@ endif()
 add_subdirectory(contrib)
 add_subdirectory(src)
 
-find_package(PythonInterp)
 option(ENABLE_FUZZ_TEST "Enable fuzz testing." OFF)
 if(BUILD_TESTS)
   message(STATUS "Building tests")

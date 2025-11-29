@@ -48,6 +48,10 @@
 #include "cryptonote_basic/events.h"
 #include "misc_log_ex.h"
 #include "serialization/json_object.h"
+#include "serialization/wire.h"
+#include "serialization/wire/adapted/vector.h"
+#include "serialization/wire/json.h"
+#include "serialization/wire/wrapper/range.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
 #define XCASH_DEFAULT_LOG_CATEGORY "net.zmq"
@@ -56,8 +60,57 @@ namespace
 {
   constexpr const char txpool_signal[] = "tx_signal";
 
-  using chain_writer =  void(epee::byte_stream&, std::uint64_t, epee::span<const cryptonote::block>);
-  using txpool_writer = void(epee::byte_stream&, epee::span<const cryptonote::txpool_event>);
+  using chain_writer =  std::error_code(epee::byte_stream&, std::uint64_t, epee::span<const cryptonote::block>);
+  using txpool_writer = std::error_code(epee::byte_stream&, epee::span<const cryptonote::txpool_event>);
+
+  namespace error
+  {
+    enum class code : int
+    {
+      none = 0,      //!< Must be zero for `expect<..>`
+      bad_block_hash //!< Unable to compute block hash
+    };
+
+    //! \return Error message string.
+    const char* get_string(code value) noexcept
+    {
+      switch (value)
+      {
+      case code::none:
+        return "no error";
+      case code::bad_block_hash:
+        return "Unable to hash block";
+      default:
+        break;
+      };
+      return "invalid zmq/pub error code";
+    }
+
+    //! \return Category for `code`.
+    const std::error_category& category() noexcept
+    {
+      struct category final : std::error_category
+      {
+        virtual const char* name() const noexcept override final
+          {
+            return "zmq_pub::error_category()";
+          }
+
+          virtual std::string message(int value) const override final
+          {
+            return get_string(code(value));
+          }
+      };
+      static const category instance{};
+      return instance;
+    }
+
+    //! \return Error code with `value` and `schema_category()`.
+    inline std::error_code make_error_code(const code value) noexcept
+    {
+      return std::error_code{int(value), category()};
+    }
+  }
 
   template<typename F>
   struct context
@@ -102,31 +155,23 @@ namespace
 
   //! \return `name:...` where `...` is JSON and `name` is directly copied (no quotes - not JSON).
   template<typename T>
-  void json_pub(epee::byte_stream& buf, const T value)
+  std::error_code json_pub(epee::byte_stream& buf, const T value)
   {
     rapidjson::Writer<epee::byte_stream> dest{buf};
     using cryptonote::json::toJsonValue;
     toJsonValue(dest, value);
+    return {};
   }
 
   //! Object for "minimal" block serialization
   struct minimal_chain
   {
+    WIRE_DEFINE_CONVERSIONS()
+
     const std::uint64_t height;
     const epee::span<const cryptonote::block> blocks;
   };
-
-  //! Object for "minimal" tx serialization
-  struct minimal_txpool
-  {
-    const cryptonote::transaction& tx;
-    crypto::hash hash;
-    uint64_t blob_size;
-    uint64_t weight;
-    uint64_t fee;
-  };
-
-  void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const minimal_chain& self)
+  void write_bytes(wire::writer& dest, const minimal_chain& self)
   {
     namespace adapt = boost::adaptors;
 
@@ -134,72 +179,86 @@ namespace
     {
       crypto::hash id;
       if (!get_block_hash(bl, id))
-        MERROR("ZMQ/Pub failure: get_block_hash");
+        WIRE_DLOG_THROW(error::code::bad_block_hash, "ZMQ/Pub failure");
       return id;
     };
 
     assert(!self.blocks.empty()); // checked in zmq_pub::send_chain_main
 
-    dest.StartObject();
-    INSERT_INTO_JSON_OBJECT(dest, first_height, self.height);
-    INSERT_INTO_JSON_OBJECT(dest, first_prev_id, self.blocks[0].prev_id);
-    INSERT_INTO_JSON_OBJECT(dest, ids, (self.blocks | adapt::transformed(to_block_id)));
-    dest.EndObject();
+    wire::object(dest,
+      wire::field("first_height", self.height),
+      wire::field("first_prev_id", std::cref(self.blocks[0].prev_id)),
+      wire::field("ids", wire::range(self.blocks | adapt::transformed(to_block_id)))
+    );
   }
 
-  void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const minimal_txpool& self)
+  //! Object for "minimal" tx serialization
+  struct minimal_txpool
   {
-    dest.StartObject();
-    INSERT_INTO_JSON_OBJECT(dest, id, self.hash);
-    INSERT_INTO_JSON_OBJECT(dest, blob_size, self.blob_size);
-    INSERT_INTO_JSON_OBJECT(dest, weight, self.weight);
-    INSERT_INTO_JSON_OBJECT(dest, fee, self.fee);
-    dest.EndObject();
+    WIRE_DEFINE_CONVERSIONS()
+
+    const cryptonote::transaction& tx;
+    crypto::hash hash;
+    uint64_t blob_size;
+    uint64_t weight;
+    uint64_t fee;
+  };
+  void write_bytes(wire::writer& dest, const minimal_txpool& self)
+  {
+    wire::object(dest,
+      wire::field("id", std::cref(self.hash)),
+      WIRE_FIELD_COPY(blob_size),
+      WIRE_FIELD_COPY(weight),
+      WIRE_FIELD_COPY(fee)
+    );
   }
 
-  void json_full_chain(epee::byte_stream& buf, const std::uint64_t height, const epee::span<const cryptonote::block> blocks)
+  std::error_code json_full_chain(epee::byte_stream& buf, const std::uint64_t height, const epee::span<const cryptonote::block> blocks)
   {
-    json_pub(buf, blocks);
+    return json_pub(buf, blocks);
   }
 
-  void json_minimal_chain(epee::byte_stream& buf, const std::uint64_t height, const epee::span<const cryptonote::block> blocks)
+  template<typename F>
+  std::error_code minimal_chain_format(epee::byte_stream& buf, const std::uint64_t height, const epee::span<const cryptonote::block> blocks)
   {
-    json_pub(buf, minimal_chain{height, blocks});
+    return F::to_bytes(buf, minimal_chain{height, blocks});
   }
 
   // boost::adaptors are in place "views" - no copy/move takes place
   // moving transactions (via sort, etc.), is expensive!
 
-  void json_full_txpool(epee::byte_stream& buf, epee::span<const cryptonote::txpool_event> txes)
+  std::error_code json_full_txpool(epee::byte_stream& buf, epee::span<const cryptonote::txpool_event> txes)
   {
     namespace adapt = boost::adaptors;
     const auto to_full_tx = [](const cryptonote::txpool_event& event)
     {
       return event.tx;
     };
-    json_pub(buf, (txes | adapt::filtered(is_valid{}) | adapt::transformed(to_full_tx)));
+    return json_pub(buf, (txes | adapt::filtered(is_valid{}) | adapt::transformed(to_full_tx)));
   }
 
-  void json_minimal_txpool(epee::byte_stream& buf, epee::span<const cryptonote::txpool_event> txes)
+  template<typename F>
+  std::error_code minimal_txpool_format(epee::byte_stream& buf, epee::span<const cryptonote::txpool_event> txes)
   {
     namespace adapt = boost::adaptors;
     const auto to_minimal_tx = [](const cryptonote::txpool_event& event)
     {
       return minimal_txpool{event.tx, event.hash, event.blob_size, event.weight, cryptonote::get_tx_fee(event.tx)};
     };
-    json_pub(buf, (txes | adapt::filtered(is_valid{}) | adapt::transformed(to_minimal_tx)));
+
+    return F::to_bytes(buf, wire::range(txes | adapt::filtered(is_valid{}) | adapt::transformed(to_minimal_tx)));
   }
 
   constexpr const std::array<context<chain_writer>, 2> chain_contexts =
   {{
     {u8"json-full-chain_main", json_full_chain},
-    {u8"json-minimal-chain_main", json_minimal_chain}
+    {u8"json-minimal-chain_main", minimal_chain_format<wire::json>}
   }};
 
   constexpr const std::array<context<txpool_writer>, 2> txpool_contexts =
   {{
     {u8"json-full-txpool_add", json_full_txpool},
-    {u8"json-minimal-txpool_add", json_minimal_txpool}
+    {u8"json-minimal-txpool_add", minimal_txpool_format<wire::json>}
   }};
 
   template<typename T, std::size_t N>
@@ -247,20 +306,25 @@ namespace
     epee::byte_stream buf{};
 
     std::size_t last_offset = 0;
+    std::array<epee::byte_slice, N> out;
     std::array<std::size_t, N> offsets{{}};
     for (std::size_t i = 0; i < N; ++i)
     {
       if (subs[i])
       {
         write_header(buf, contexts[i].name);
-        contexts[i].generate_pub(buf, std::forward<U>(args)...);
+        const std::error_code error = contexts[i].generate_pub(buf, std::forward<U>(args)...);
+        if (error)
+        {
+          MERROR("Failed to serialize " << contexts[i].name << ": " << error.message());
+          return out;
+        }
         offsets[i] = buf.size() - last_offset;
         last_offset = buf.size();
       }
     }
 
     epee::byte_slice bytes{std::move(buf)};
-    std::array<epee::byte_slice, N> out;
     for (std::size_t i = 0; i < N; ++i)
       out[i] = bytes.take_slice(offsets[i]);
 

@@ -85,3 +85,5 @@ target_include_directories(epee
   PUBLIC
     "${EPEE_INCLUDE_DIR_BASE}"
     "${OPENSSL_INCLUDE_DIR}")
+
+add_subdirectory(wire)

@@ -1474,6 +1474,7 @@ skip:
           {
             if (m_stopping)
             {
+                const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
                 m_core.cleanup_handle_incoming_blocks();
                 return 1;
             }
@@ -1486,6 +1487,7 @@ skip:
             if (tvc.size() != block_entry.txs.size())
             {
               LOG_ERROR_CCONTEXT("Internal error: tvc.size() != block_entry.txs.size()");
+              const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
               m_core.cleanup_handle_incoming_blocks();
               return 1;
             }
@@ -1504,6 +1506,7 @@ skip:
                 }))
                   LOG_ERROR_CCONTEXT("span connection id not found");
 
+                const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
                 if (!m_core.cleanup_handle_incoming_blocks())
                 {
                   LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
@@ -1533,6 +1536,7 @@ skip:
               }))
                 LOG_ERROR_CCONTEXT("span connection id not found");
 
+              const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
               if (!m_core.cleanup_handle_incoming_blocks())
               {
                 LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
@@ -1552,6 +1556,7 @@ skip:
               }))
                 LOG_ERROR_CCONTEXT("span connection id not found");
 
+              const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
               if (!m_core.cleanup_handle_incoming_blocks())
               {
                 LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
@@ -1570,6 +1575,12 @@ skip:
 
           MCINFO("sync-info", "Block process time (" << blocks.size() << " blocks, " << num_txs << " txs): " << block_process_time_full + transactions_process_time_full << " (" << transactions_process_time_full << "/" << block_process_time_full << ") ms");
 
+          // Grab the span queue check lock so that we make sure we finish writing the block to the db before checking
+          // the span queue again. Otherwise it's possible for the span queue check to read the db height at n-1 in
+          // thread1, then wait for block n to be added and its span removed from the queue in this thread2, then check
+          // the span queue in thread1 and incorrectly think the span starting at block n is missing.
+          // TODO: a better sync protocol.
+          boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
           if (!m_core.cleanup_handle_incoming_blocks())
           {
             LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
@@ -1577,6 +1588,7 @@ skip:
           }
 
           m_block_queue.remove_spans(span_connection_id, start_height);
+          check_span_lock.unlock();
 
           if (m_core.get_current_blockchain_height() > previous_height)
           {
@@ -1868,6 +1880,15 @@ skip:
     {
       do
       {
+        // Enforce synchronization when checking the span queue. This is a simple solution to prevent unexpected races
+        // when checking the span queue. It's not ideal and doesn't fully solve all possible races.
+        // This section largely needs to be reworked.
+        // Warning: make sure to unlock this to avoid deadlocks if necessary
+        // If any of the functions below acquire the txpool lock (m_transactions_lock) or m_incoming_tx_lock, we can
+        // deadlock, since m_core.prepare_handle_incoming_blocks acquires both and does not release until
+        // m_core.cleanup_handle_incoming_blocks. The blockchain lock is left out too (have_block takes it).
+        boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
+
         size_t nblocks = m_block_queue.get_num_filled_spans();
         size_t size = m_block_queue.get_data_size();
         if (nblocks < BLOCK_QUEUE_NBLOCKS_THRESHOLD || size < BLOCK_QUEUE_SIZE_THRESHOLD)
@@ -1907,6 +1928,7 @@ skip:
         {
           MDEBUG(context << " we have the next span, and it is scheduled, resuming");
           ++context.m_callback_request_count;
+          check_span_lock.unlock();
           m_p2p->request_callback(context);
           return true;
         }
@@ -1992,11 +2014,13 @@ skip:
         if (skip > 0 && context.m_needed_objects.empty() && context.m_num_requested == 0)
         {
           // the peer gave us only hashes we already have, and we did not get anything from it since its last chain entry
+          boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
           if (context.m_remote_blockchain_height > m_block_queue.get_next_needed_height(m_core.get_current_blockchain_height()))
           {
             MERROR(context << " nothing we can request from this peer, and we did not request anything previously");
             return false;
           }
+          check_span_lock.unlock();
           MDEBUG(context << " nothing to get from this peer, and it is not ahead of us, all done");
           context.set_state_normal();
           if (m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())

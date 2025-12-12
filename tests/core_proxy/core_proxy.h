@@ -71,7 +71,7 @@ namespace tests
     void set_target_blockchain_height(uint64_t) {}
     bool init(const boost::program_options::variables_map& vm);
     bool deinit(){return true;}
-    bool get_short_chain_history(std::list<crypto::hash>& ids);
+    bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height);
     bool get_stat_info(cryptonote::core_stat_info& st_inf){return true;}
     bool have_block(const crypto::hash& id);
     void get_blockchain_top(uint64_t& height, crypto::hash& top_id);

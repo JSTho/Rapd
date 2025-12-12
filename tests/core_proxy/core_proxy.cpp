@@ -222,7 +222,8 @@ bool tests::proxy_core::handle_incoming_block(const cryptonote::blobdata& block_
     return true;
 }
 
-bool tests::proxy_core::get_short_chain_history(std::list<crypto::hash>& ids) {
+bool tests::proxy_core::get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height) {
+    current_height = get_current_blockchain_height();
     build_short_history(ids, m_lastblk);
     return true;
 }

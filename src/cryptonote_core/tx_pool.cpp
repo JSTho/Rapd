@@ -943,7 +943,7 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::check_for_key_images(const std::vector<crypto::key_image>& key_images, std::vector<bool>& spent) const
+  bool tx_memory_pool::check_for_key_images(const std::vector<crypto::key_image>& key_images, std::vector<bool>& spent, bool include_sensitive_data) const
   {
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
@@ -952,7 +952,37 @@ namespace cryptonote
 
     for (const auto& image : key_images)
     {
-      spent.push_back(m_spent_key_images.find(image) == m_spent_key_images.end() ? false : true);
+      const auto found = m_spent_key_images.find(image);
+      bool is_spent = found != m_spent_key_images.end();
+      if (is_spent && !include_sensitive_data)
+      {
+        // as in get_transactions_and_spent_keys_info: without sensitive data, a key image
+        // counts only if at least one relayed transaction spends it
+        is_spent = false;
+        for (const crypto::hash& tx_id_hash : found->second)
+        {
+          try
+          {
+            txpool_tx_meta_t meta;
+            if (!m_blockchain.get_txpool_tx_meta(tx_id_hash, meta))
+            {
+              MERROR("Failed to get tx meta from txpool");
+              return false;
+            }
+            if (meta.relayed)
+            {
+              is_spent = true;
+              break;
+            }
+          }
+          catch (const std::exception &e)
+          {
+            MERROR("Failed to get tx meta from txpool: " << e.what());
+            return false;
+          }
+        }
+      }
+      spent.push_back(is_spent);
     }
 
     return true;

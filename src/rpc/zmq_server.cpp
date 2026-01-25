@@ -44,6 +44,7 @@ namespace
   constexpr const int num_zmq_threads = 1;
   constexpr const std::int64_t max_frame_size = net::zmq::max_message_size;
   constexpr const std::chrono::seconds linger_timeout{2}; // wait period for pending out messages
+  constexpr const int ipv6_option = 1;
 
   bool is_local_endpoint(void* socket)
   {
@@ -172,6 +173,12 @@ bool ZmqServer::addTCPSocket(boost::string_ref address, boost::string_ref port)
   if (zmq_setsockopt(rep_socket.get(), ZMQ_LINGER, std::addressof(linger_value), sizeof(linger_value)) != 0)
   {
     XCASH_LOG_ZMQ_ERROR("Failed to set linger timeout");
+    return false;
+  }
+
+  if (zmq_setsockopt(rep_socket.get(), ZMQ_IPV6, std::addressof(ipv6_option), sizeof(ipv6_option)) != 0)
+  {
+    XCASH_LOG_ZMQ_ERROR("Failed to enable IPv6");
     return false;
   }
 

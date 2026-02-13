@@ -29,6 +29,7 @@
 #ifndef _LEVIN_BASE_H_
 #define _LEVIN_BASE_H_
 
+#include <chrono>
 #include "net_utils_base.h"
 
 #define LEVIN_SIGNATURE  0x0101010101012101LL  //Bender's nightmare
@@ -67,7 +68,7 @@ namespace levin
 #pragma pack(pop)
 
 
-#define LEVIN_DEFAULT_TIMEOUT_PRECONFIGURED 0
+constexpr const std::chrono::milliseconds LEVIN_DEFAULT_TIMEOUT_PRECONFIGURED{0};
 #define LEVIN_DEFAULT_MAX_PACKET_SIZE 100000000      //100MB by default
 #define LEVIN_INITIAL_MAX_PACKET_SIZE (256*1024)     //256KiB before handshake
 #define LEVIN_HANDSHAKE_COMMAND_ID 1001              //P2P_COMMANDS_POOL_BASE + 1

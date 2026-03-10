@@ -493,18 +493,26 @@ public:
               return false;
             }
 
-            temp = std::move(m_fragment_buffer);
-            m_fragment_buffer.clear();
+            temp.swap(m_fragment_buffer);
             std::memcpy(std::addressof(m_current_head), std::addressof(temp[0]), sizeof(bucket_head2));
+            const std::uint64_t inner_size = SWAP64LE(m_current_head.m_cb);
+            buff_to_invoke = {reinterpret_cast<const uint8_t*>(temp.data()) + sizeof(bucket_head2), temp.size() - sizeof(bucket_head2)};
+            if (buff_to_invoke.size() < inner_size)
+            {
+              MERROR(m_connection_context << "Invalid fragmented buffer size: " << buff_to_invoke.size() << " vs " << inner_size);
+              return false;
+            }
+
+            buff_to_invoke = {buff_to_invoke.data(), std::size_t(inner_size)};
+
             if(!validate_response_command())
               return false;
             const uint64_t command_max = t_connection_context::get_max_bytes(m_current_head.m_command);
-            if(m_current_head.m_cb > std::min<uint64_t>(command_max, m_config.m_max_packet_size) || (!m_handshake_seen && m_current_head.m_cb > LEVIN_INITIAL_MAX_PACKET_SIZE))
+            if(buff_to_invoke.size() > std::min<uint64_t>(command_max, m_config.m_max_packet_size) || (!m_handshake_seen && buff_to_invoke.size() > LEVIN_INITIAL_MAX_PACKET_SIZE))
             {
-              LOG_ERROR_CC(m_connection_context, "Packet too large for command " << m_current_head.m_command << ": " << m_current_head.m_cb << " bytes, connection will be closed.");
+              LOG_ERROR_CC(m_connection_context, "Packet too large for command " << m_current_head.m_command << ": " << buff_to_invoke.size() << " bytes, connection will be closed.");
               return false;
             }
-            buff_to_invoke = {reinterpret_cast<const uint8_t*>(temp.data()) + sizeof(bucket_head2), temp.size() - sizeof(bucket_head2)};
           }
 
           bool is_response = (m_oponent_protocol_ver == LEVIN_PROTOCOL_VER_1 && m_current_head.m_flags&LEVIN_PACKET_RESPONSE);

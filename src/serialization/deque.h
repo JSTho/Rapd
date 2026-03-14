@@ -42,9 +42,9 @@ namespace serialization
   namespace detail
   {
     template <typename T>
-    void do_reserve(std::deque<T> &c, size_t N)
+    void do_reserve(std::deque<T> &c, size_t N, size_t B)
     {
-      c.reserve(N);
+      // std::deque has no reserve()
     }
 
     template <typename T>

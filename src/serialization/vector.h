@@ -30,6 +30,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <type_traits>
 #include <vector>
 #include "serialization.h"
 
@@ -43,9 +47,24 @@ namespace serialization
   namespace detail
   {
     template <typename T>
-    void do_reserve(std::vector<T> &c, size_t N)
+    void do_reserve(std::vector<T> &c, size_t N, size_t B)
     {
-      c.reserve(N);
+      // N comes from the data being read: reserve no more than B bytes can hold
+      static constexpr size_t max_compression_ratio =
+        ::is_blob_type<T>::type::value ? 1 :
+        (std::is_same<T, uint32_t>::value || std::is_same<T, uint64_t>::value) ? sizeof(T) : // varints
+        (std::is_same<T, char>::value || std::is_same<T, unsigned char>::value) ? 1 :
+        4; // default
+
+      // max compression ratio for upfront memory usage
+      B /= sizeof(T);
+      B = std::max(size_t(1), B);
+      if (std::numeric_limits<size_t>::max() / max_compression_ratio <= B)
+        B = std::numeric_limits<size_t>::max();
+      else
+        B *= max_compression_ratio;
+
+      c.reserve(std::min(N, B));
     }
 
     template <typename T>

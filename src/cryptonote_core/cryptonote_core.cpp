@@ -1362,8 +1362,12 @@ namespace cryptonote
   bool core::prepare_handle_incoming_blocks(const std::vector<block_complete_entry> &blocks)
   {
     m_incoming_tx_lock.lock();
-    m_blockchain_storage.prepare_handle_incoming_blocks(blocks);
-    return true;
+    bool success = false;
+    try { success = m_blockchain_storage.prepare_handle_incoming_blocks(blocks); }
+    catch (const std::exception &e) { MERROR("Failed prepare handle incoming blocks: " << e.what()); }
+    catch (...) { MERROR("Failed prepare handling incoming blocks"); }
+    // every XCash caller runs cleanup_handle_incoming_blocks afterwards, which releases the lock
+    return success;
   }
 
   //-----------------------------------------------------------------------------------------------

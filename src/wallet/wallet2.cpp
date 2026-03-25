@@ -7959,7 +7959,9 @@ static bool check_multisig_rct_data(const rct::rctSig &theirs, const rct::rctSig
     rct::ecdhDecode(their_ecdh, amount_keys[i]);
     rct::ecdhDecode(our_ecdh, amount_keys[i]);
     if (!(their_ecdh.amount == our_ecdh.amount)) { error = "output amount differs"; return false; }
-    if (!(rct::commit(rct::h2d(their_ecdh.amount), their_ecdh.mask) == theirs.outPk[i].mask)) { error = "output commitment does not match its amount"; return false; }
+    rct::xmr_amount their_amount;
+    if (!rct::h2d(their_amount, their_ecdh.amount)) { error = "output amount contains superfluous data"; return false; }
+    if (!(rct::commit(their_amount, their_ecdh.mask) == theirs.outPk[i].mask)) { error = "output commitment does not match its amount"; return false; }
   }
   if (rct::is_rct_simple(theirs.type) && !rct::verRctSemanticsSimple(theirs)) { error = "range proofs or balance do not verify"; return false; }
   return true;
@@ -11551,7 +11553,9 @@ void wallet2::check_tx_key_helper(const cryptonote::transaction &tx, const crypt
         THROW_WALLET_EXCEPTION_IF(sc_check(ecdh_info.amount.bytes) != 0, error::wallet_internal_error, "Bad ECDH input amount");
         rct::addKeys2(Ctmp, ecdh_info.mask, ecdh_info.amount, rct::H);
         if (rct::equalKeys(C, Ctmp))
-          amount = rct::h2d(ecdh_info.amount);
+        {
+          THROW_WALLET_EXCEPTION_IF(!rct::h2d(amount, ecdh_info.amount), error::wallet_internal_error, "long decoded amount contains superfluous data");
+        }
         else
           amount = 0;
       }

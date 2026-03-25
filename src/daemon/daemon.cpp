@@ -196,10 +196,6 @@ public:
       {
         MWARNING("WARN: --zmq-rpc-bind-ip has no effect because --no-zmq was specified");
       }
-      if (!command_line::get_arg(vm, daemon_args::arg_zmq_pub).empty())
-      {
-        MWARNING("WARN: --zmq-pub has no effect because --no-zmq was specified");
-      }
       if (command_line::get_arg(vm, daemon_args::arg_confirm_zmq_rpc_external_bind))
       {
         MWARNING("WARN: --confirm-zmq-rpc-external-bind has no effect because --no-zmq was specified");
@@ -207,6 +203,10 @@ public:
       if (command_line::get_arg(vm, daemon_args::arg_restricted_zmq_rpc))
       {
         MWARNING("WARN: --restricted-zmq-rpc has no effect because --no-zmq was specified");
+      }
+      if (!command_line::get_arg(vm, daemon_args::arg_zmq_pub).empty())
+      {
+        MWARNING("WARN: --zmq-pub has no effect because --no-zmq was specified");
       }
     }
   }

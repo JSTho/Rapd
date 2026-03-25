@@ -113,6 +113,18 @@ namespace daemon_args
     }
   };
 
+  const command_line::arg_descriptor<bool> arg_restricted_zmq_rpc = {
+    "restricted-zmq-rpc"
+  , "Restrict ZMQ RPC to view-only / non-sensitive methods"
+  , false
+  };
+
+  const command_line::arg_descriptor<bool> arg_confirm_zmq_rpc_external_bind = {
+    "confirm-zmq-rpc-external-bind"
+  , "Confirm zmq-rpc-bind-ip value is NOT a loopback (local) IP"
+  , false
+  };
+
   // Temporary consensus flags (Phase 2)
   // Uses existing DPoS parameters: arg_xcash_dpops_delegates_public_address and arg_xcash_dpops_delegates_secret_key
   const command_line::arg_descriptor<bool> arg_temp_consensus_enabled = {

@@ -46,6 +46,7 @@ private:
   std::string zmq_rpc_bind_address;
   std::string zmq_rpc_bind_port;
   bool zmq_rpc_disabled;
+  bool zmq_rpc_restricted;
 public:
   t_daemon(
       boost::program_options::variables_map const & vm

@@ -109,6 +109,7 @@ target_link_libraries(unit_tests
     lmdb_lib
     rpc
     daemon_messages
+    daemon_rpc_server
     serialization
     wallet
     p2p

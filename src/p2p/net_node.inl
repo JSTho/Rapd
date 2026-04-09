@@ -334,7 +334,8 @@ namespace nodetool
   {
     bool testnet = command_line::get_arg(vm, cryptonote::arg_testnet_on);
     bool stagenet = command_line::get_arg(vm, cryptonote::arg_stagenet_on);
-    m_nettype = testnet ? cryptonote::TESTNET : stagenet ? cryptonote::STAGENET : cryptonote::MAINNET;
+    bool regtest = command_line::get_arg(vm, cryptonote::arg_regtest_on);
+    m_nettype = testnet ? cryptonote::TESTNET : stagenet ? cryptonote::STAGENET : regtest ? cryptonote::FAKECHAIN : cryptonote::MAINNET;
 
     m_bind_ip = command_line::get_arg(vm, arg_p2p_bind_ip);
     m_port = command_line::get_arg(vm, arg_p2p_bind_port);
@@ -561,6 +562,10 @@ namespace nodetool
     if (m_nettype == cryptonote::STAGENET)
     {
       return get_seed_nodes(cryptonote::STAGENET);
+    }
+    if (m_nettype == cryptonote::FAKECHAIN)
+    {
+      return {};
     }
 
     std::set<std::string> full_addrs;

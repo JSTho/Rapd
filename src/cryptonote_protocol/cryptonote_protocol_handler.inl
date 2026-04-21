@@ -1314,6 +1314,7 @@ skip:
             if (tvc.size() != block_entry.txs.size())
             {
               LOG_ERROR_CCONTEXT("Internal error: tvc.size() != block_entry.txs.size()");
+              m_core.cleanup_handle_incoming_blocks();
               return 1;
             }
             std::vector<blobdata>::const_iterator it = block_entry.txs.begin();

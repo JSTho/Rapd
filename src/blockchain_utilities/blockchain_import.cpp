@@ -640,11 +640,15 @@ int main(int argc, char* argv[])
     }
   }
 
-  opt_testnet = command_line::get_arg(vm, cryptonote::arg_testnet_on);
-  opt_stagenet = command_line::get_arg(vm, cryptonote::arg_stagenet_on);
-  if (opt_testnet && opt_stagenet)
+  try
   {
-    std::cerr << "Error: Can't specify more than one of --testnet and --stagenet" << ENDL;
+    const cryptonote::network_type net_type = cryptonote::core::get_network_type_from_args(vm);
+    opt_testnet = net_type == cryptonote::TESTNET;
+    opt_stagenet = net_type == cryptonote::STAGENET;
+  }
+  catch (const std::runtime_error&)
+  {
+    std::cerr << "Error: Can't specify more than one of --testnet, --stagenet and --regtest" << ENDL;
     return 1;
   }
   m_config_folder = command_line::get_arg(vm, cryptonote::arg_data_dir);

@@ -8310,15 +8310,12 @@ bool wallet2::unset_ring(const crypto::hash &txid)
   bool ok = invoke_http_json("/gettransactions", req, res, rpc_timeout);
   m_daemon_rpc_mutex.unlock();
   THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to get transaction from daemon");
-  if (res.txs.empty() && res.txs_as_hex.empty())
+  if (res.txs.empty())
     return false;
-  THROW_WALLET_EXCEPTION_IF(res.txs.size() != 1 && res.txs_as_hex.size() != 1, error::wallet_internal_error, "Failed to get transaction from daemon");
+  THROW_WALLET_EXCEPTION_IF(res.txs.size() != 1, error::wallet_internal_error, "Failed to get transaction from daemon");
 
   cryptonote::blobdata tx_data;
-  if (res.txs.size() == 1)
-    ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
-  else
-    ok = string_tools::parse_hexstr_to_binbuff(res.txs_as_hex.front(), tx_data);
+  ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
   THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
   cryptonote::transaction tx;
   crypto::hash tx_hash;
@@ -11433,14 +11430,11 @@ void wallet2::check_tx_key_helper(const crypto::hash &txid, const crypto::key_de
   m_daemon_rpc_mutex.lock();
   bool ok = invoke_http_json("/gettransactions", req, res, rpc_timeout);
   m_daemon_rpc_mutex.unlock();
-  THROW_WALLET_EXCEPTION_IF(!ok || (res.txs.size() != 1 && res.txs_as_hex.size() != 1),
+  THROW_WALLET_EXCEPTION_IF(!ok || res.txs.size() != 1,
     error::wallet_internal_error, "Failed to get transaction from daemon");
 
   cryptonote::blobdata tx_data;
-  if (res.txs.size() == 1)
-    ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
-  else
-    ok = string_tools::parse_hexstr_to_binbuff(res.txs_as_hex.front(), tx_data);
+  ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
   THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
 
   crypto::hash tx_hash, tx_prefix_hash;
@@ -11476,14 +11470,11 @@ std::string wallet2::get_tx_proof(const crypto::hash &txid, const cryptonote::ac
     m_daemon_rpc_mutex.lock();
     bool ok = invoke_http_json("/gettransactions", req, res, rpc_timeout);
     m_daemon_rpc_mutex.unlock();
-    THROW_WALLET_EXCEPTION_IF(!ok || (res.txs.size() != 1 && res.txs_as_hex.size() != 1),
+    THROW_WALLET_EXCEPTION_IF(!ok || res.txs.size() != 1,
       error::wallet_internal_error, "Failed to get transaction from daemon");
 
     cryptonote::blobdata tx_data;
-    if (res.txs.size() == 1)
-      ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
-    else
-      ok = string_tools::parse_hexstr_to_binbuff(res.txs_as_hex.front(), tx_data);
+    ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
     THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
 
     crypto::hash tx_hash, tx_prefix_hash;
@@ -11666,14 +11657,11 @@ bool wallet2::check_tx_proof(const crypto::hash &txid, const cryptonote::account
   m_daemon_rpc_mutex.lock();
   bool ok = invoke_http_json("/gettransactions", req, res, rpc_timeout);
   m_daemon_rpc_mutex.unlock();
-  THROW_WALLET_EXCEPTION_IF(!ok || (res.txs.size() != 1 && res.txs_as_hex.size() != 1),
+  THROW_WALLET_EXCEPTION_IF(!ok || res.txs.size() != 1,
     error::wallet_internal_error, "Failed to get transaction from daemon");
 
   cryptonote::blobdata tx_data;
-  if (res.txs.size() == 1)
-    ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
-  else
-    ok = string_tools::parse_hexstr_to_binbuff(res.txs_as_hex.front(), tx_data);
+  ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
   THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
 
   crypto::hash tx_hash, tx_prefix_hash;
@@ -11691,7 +11679,7 @@ bool wallet2::check_tx_proof(const crypto::hash &txid, const cryptonote::account
   {
     std::string err;
     uint64_t bc_height = get_daemon_blockchain_height(err);
-    if (err.empty())
+    if (err.empty() && bc_height > res.txs.front().block_height)
       confirmations = bc_height - res.txs.front().block_height;
   }
 

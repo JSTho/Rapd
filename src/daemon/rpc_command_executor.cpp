@@ -876,18 +876,15 @@ bool t_rpc_command_executor::print_transaction(crypto::hash transaction_hash,
     }
   }
 
-  if (1 == res.txs.size() || 1 == res.txs_as_hex.size())
+  if (1 == res.txs.size())
   {
-    if (1 == res.txs.size())
-    {
-      // only available for new style answers
-      if (res.txs.front().in_pool)
-        tools::success_msg_writer() << "Found in pool";
-      else
-        tools::success_msg_writer() << "Found in blockchain at height " << res.txs.front().block_height;
-    }
+    // only available for new style answers
+    if (res.txs.front().in_pool)
+      tools::success_msg_writer() << "Found in pool";
+    else
+      tools::success_msg_writer() << "Found in blockchain at height " << res.txs.front().block_height;
 
-    const std::string &as_hex = (1 == res.txs.size()) ? res.txs.front().as_hex : res.txs_as_hex.front();
+    const std::string &as_hex = res.txs.front().as_hex;
     // Print metadata if requested
     if (include_metadata)
     {

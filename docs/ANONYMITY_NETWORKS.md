@@ -49,7 +49,7 @@ You may sync the blockchain using a SOCKS4 proxy. Monerod will connect to IPv4
 nodes using this proxy to sync the blockchain.
 
 ```bash
-monerod --proxy 127.0.0.1:9050 --p2p-bind-ip 127.0.0.1 --no-igd
+monerod --proxy 127.0.0.1:9050 --p2p-bind-ip 127.0.0.1
 ```
 
 You can also combine `--proxy` with `--tx-proxy` (see below).
@@ -190,7 +190,7 @@ Please check the [`monerod` reference](https://docs.getmonero.org/interacting/mo
 
 ### Clearnet Only
 
-Allows incoming connections and attempts to port forward with UPnP.
+Allows incoming connections. Rapd has no UPnP: forward the P2P port by hand.
 
 ```bash
 monerod
@@ -216,7 +216,7 @@ connections. Your ISP will see that you are running Tor, but not Monerod.
 ```bash
 sudo apt install tor # Or install Tor some other way
 systemctl start tor # Or start Tor manually
-monerod --proxy 127.0.0.1:9050 --p2p-bind-ip 127.0.0.1 --no-igd
+monerod --proxy 127.0.0.1:9050 --p2p-bind-ip 127.0.0.1
 ```
 
 ### Connect to IPv4 Nodes Over Tor and Connect to Hidden Services
@@ -228,7 +228,6 @@ connections (including from Tor and I2P).
 ```bash
 monerod --proxy 127.0.0.1:9050 \
     --p2p-bind-ip 127.0.0.1 \
-    --no-igd \
     --tx-proxy tor,127.0.0.1:9050,10 \
     --tx-proxy i2p,127.0.0.1:4447,10
 ```
@@ -240,7 +239,6 @@ You will need to configure [hidden services manually for Tor and I2P](https://do
 ```bash
 monerod --proxy 127.0.0.1:9050 \
     --p2p-bind-ip 127.0.0.1 \
-    --no-igd \
     --tx-proxy tor,127.0.0.1:9050,10 \
     --tx-proxy i2p,127.0.0.1:4447,10 \
     --anonymous-inbound=yourlongv3onionaddress.onion:18084,127.0.0.1:18084 \

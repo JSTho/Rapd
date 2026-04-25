@@ -22,8 +22,6 @@ cscope.out
 cscope.in.out
 cscope.po.out
 
-external/miniupnpc/Makefile
-miniupnpcstrings.h
 version/
 ClangBuildAnalyzerSession.txt
 

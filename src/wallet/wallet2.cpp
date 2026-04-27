@@ -10174,11 +10174,11 @@ bool wallet2::check_reserve_proof(const cryptonote::account_public_address &addr
     if (amount == 0)
     {
       // decode rct
-      crypto::secret_key shared_secret;
-      crypto::derivation_to_scalar(derivation, proof.index_in_tx, shared_secret);
-      rct::ecdhTuple ecdh_info = tx.rct_signatures.ecdhInfo[proof.index_in_tx];
-      rct::ecdhDecode(ecdh_info, rct::sk2rct(shared_secret));
-      amount = rct::h2d(ecdh_info.amount);
+      THROW_WALLET_EXCEPTION_IF(proof.index_in_tx >= tx.rct_signatures.ecdhInfo.size() || proof.index_in_tx >= tx.rct_signatures.outPk.size(),
+        error::wallet_internal_error, "index_in_tx is out of bound");
+      // decodeRct verifies the amount against the output commitment
+      rct::key mask_;
+      amount = decodeRct(tx.rct_signatures, derivation, proof.index_in_tx, mask_, hw::get_device("default"));
     }
     total += amount;
     if (kispent_res.spent_status[i])

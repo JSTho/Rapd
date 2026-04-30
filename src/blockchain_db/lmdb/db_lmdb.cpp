@@ -2483,7 +2483,7 @@ bool BlockchainLMDB::get_pruned_tx_blob(const crypto::hash& h, cryptonote::blobd
   return true;
 }
 
-std::vector<crypto::hash> BlockchainLMDB::get_txids_loose(const crypto::hash& txid_template, std::uint32_t bits, uint64_t max_num_txs)
+std::vector<crypto::hash> BlockchainLMDB::get_txids_loose(const crypto::hash& txid_template, std::uint32_t bits, bool include_unrelayed_txes, uint64_t max_num_txs)
 {
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
   check_open();
@@ -2509,6 +2509,7 @@ std::vector<crypto::hash> BlockchainLMDB::get_txids_loose(const crypto::hash& tx
 
     // In tx_indicies, the hash is stored at the data, in txpool_meta at the key
     const crypto::hash* const p_dbtxid = (const crypto::hash*)(doing_chain ? v.mv_data : k.mv_data);
+    const txpool_tx_meta_t* const p_meta = (const txpool_tx_meta_t*)(doing_chain ? nullptr : v.mv_data);
 
     // Check if we reached the end of a DB or the hashes no longer match the template
     if (get_result == MDB_NOTFOUND || compare_hash32_reversed_nbits(txid_template, *p_dbtxid, bits))
@@ -2524,6 +2525,9 @@ std::vector<crypto::hash> BlockchainLMDB::get_txids_loose(const crypto::hash& tx
       }
       break; // if we get to this point, then we finished pool processing and we are done
     }
+    // (neither the answer nor the error may tell others that the pool has it)
+    else if (p_meta && !include_unrelayed_txes && p_meta->is_sensitive())
+      continue;
     else if (matching_hashes.size() >= max_num_txs && max_num_txs != 0)
       throw0(TX_EXISTS("number of tx hashes in template range exceeds maximum"));
 

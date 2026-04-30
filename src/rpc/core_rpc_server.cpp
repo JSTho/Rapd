@@ -2897,7 +2897,8 @@ namespace cryptonote
     PERF_TIMER(on_get_txids_loose);
 
 #if BYTE_ORDER == LITTLE_ENDIAN
-    const uint64_t max_num_txids = RESTRICTED_SPENT_KEY_IMAGES_COUNT * (m_restricted ? 1 : 10);
+    const bool restricted = m_restricted && ctx;
+    const uint64_t max_num_txids = RESTRICTED_SPENT_KEY_IMAGES_COUNT * (restricted ? 1 : 10);
 
     // Sanity check parameters
     if (req.num_matching_bits > 256)
@@ -2937,7 +2938,7 @@ namespace cryptonote
     try
     {
       // Do the DB fetch
-      const auto txids = m_core.get_blockchain_storage().get_db().get_txids_loose(search_hash, req.num_matching_bits, max_num_txids);
+      const auto txids = m_core.get_blockchain_storage().get_db().get_txids_loose(search_hash, req.num_matching_bits, !restricted, max_num_txids);
       // Fill out response form
       for (const auto& txid : txids)
         res.txids.emplace_back(epee::string_tools::pod_to_hex(txid));

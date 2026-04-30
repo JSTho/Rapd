@@ -234,7 +234,7 @@ public:
   bool get_blocks_from(uint64_t start_height, size_t min_block_count, size_t max_block_count, size_t max_tx_count, size_t max_size, std::vector<std::pair<std::pair<cryptonote::blobdata, crypto::hash>, std::vector<std::pair<crypto::hash, cryptonote::blobdata>>>>& blocks, bool pruned, bool get_miner_tx_hash) const override;
   bool get_prunable_tx_hash(const crypto::hash& tx_hash, crypto::hash &prunable_hash) const override;
 
-  std::vector<crypto::hash> get_txids_loose(const crypto::hash& h, std::uint32_t bits, uint64_t max_num_txs = 0) override;
+  std::vector<crypto::hash> get_txids_loose(const crypto::hash& h, std::uint32_t bits, bool include_unrelayed_txes, uint64_t max_num_txs = 0) override;
 
   uint64_t get_tx_count() const override;
 

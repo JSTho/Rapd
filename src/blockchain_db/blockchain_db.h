@@ -1152,12 +1152,13 @@ public:
    *
    * @param txid_template the transaction id template
    * @param nbits number of bits to compare against in the template
+   * @param include_unrelayed_txes whether to include those of the pool that others are not to be told of (see is_sensitive())
    * @param max_num_txs The maximum number of txids to match, if we hit this limit, throw early
    * @return std::vector<crypto::hash> the list of all matching txids
    *
    * @throw TX_EXISTS if the number of txids that match exceed `max_num_txs`
    */
-  virtual std::vector<crypto::hash> get_txids_loose(const crypto::hash& txid_template, std::uint32_t nbits, uint64_t max_num_txs = 0) = 0;
+  virtual std::vector<crypto::hash> get_txids_loose(const crypto::hash& txid_template, std::uint32_t nbits, bool include_unrelayed_txes, uint64_t max_num_txs = 0) = 0;
 
   /**
    * @brief fetches a variable number of blocks and transactions from the given height, in canonical blockchain order

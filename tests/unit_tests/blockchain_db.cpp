@@ -572,6 +572,18 @@ TYPED_TEST(BlockchainDBTest, NotAllOfThePoolIsForOthers)
     std::unordered_set<crypto::hash> res;
     EXPECT_TRUE(this->m_db->for_all_txpool_txes([&res](const crypto::hash &id, const txpool_tx_meta_t&, const blobdata_ref*) { return res.insert(id).second; }, false, !others));
     EXPECT_EQ(res.size(), this->m_db->get_txpool_tx_count(!others));
+
+    // whoever asks by a part of the hash gets the same ones, and no error that depends on the others
+    std::vector<crypto::hash> all, one;
+    EXPECT_NO_THROW(all = this->m_db->get_txids_loose(crypto::null_hash, 0, !others, res.size()));
+    EXPECT_EQ(all.size(), res.size());
+    EXPECT_EQ(std::unordered_set<crypto::hash>(all.begin(), all.end()), res);
+    EXPECT_THROW(this->m_db->get_txids_loose(crypto::null_hash, 0, true, 7), TX_EXISTS);
+    for (const crypto::hash &id: all)
+    {
+      EXPECT_NO_THROW(one = this->m_db->get_txids_loose(id, 256, !others, 1));
+      EXPECT_EQ(one, std::vector<crypto::hash>{id});
+    }
     return res;
   };
   EXPECT_EQ(std::unordered_set<crypto::hash>(ids.begin(), ids.end()), seen(false));

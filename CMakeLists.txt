@@ -568,7 +568,7 @@ if (APPLE AND NOT IOS)
   endif()
 endif()
 
-find_package(OpenSSL REQUIRED)
+find_package(OpenSSL 1.1.1 REQUIRED)
 if(APPLE AND _xcash_homebrew_prefix)
   set(_xcash_openssl_prefix "${_xcash_homebrew_prefix}/opt/openssl@3")
   if(OPENSSL_CRYPTO_LIBRARY MATCHES "/usr/local" AND EXISTS "${_xcash_openssl_prefix}/lib/libcrypto.dylib")

@@ -506,7 +506,7 @@ namespace nodetool
     std::vector<epee::net_utils::network_address> m_seed_nodes;
     bool m_seed_nodes_initialized = false;
     boost::shared_mutex m_seed_nodes_lock;
-    std::atomic_flag m_fallback_seed_nodes_added;
+    std::atomic_flag m_fallback_seed_nodes_added = ATOMIC_FLAG_INIT;
     std::vector<nodetool::peerlist_entry> m_command_line_peers;
     //keep connections to initiate some interactions
 

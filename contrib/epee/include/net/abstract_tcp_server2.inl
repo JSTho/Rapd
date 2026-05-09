@@ -230,12 +230,15 @@ namespace net_utils
 #if !defined(_WIN32) || !defined(__i686)
 	// not supported before Windows7, too lazy for runtime check
 	// Just exclude for 32bit windows builds
-	//set ToS flag
+	//set ToS flag (an IPv4 socket option)
+    if (context.m_remote_address.get_type_id() == ipv4_network_address::get_type_id())
+    {
 	int tos = get_tos_flag();
 	boost::asio::detail::socket_option::integer< IPPROTO_IP, IP_TOS >
 	optionTos( tos );
     socket().set_option( optionTos );
 	//_dbg1("Set ToS flag to " << tos);
+    }
 #endif
 	
 	boost::asio::ip::tcp::no_delay noDelayOption(false);

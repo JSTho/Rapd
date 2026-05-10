@@ -118,6 +118,17 @@ FullMessage::FullMessage(Message* message)
   }
 }
 
+static void validate_id_field(const rapidjson::Value& src)
+{
+  const auto member = src.FindMember(id_field);
+  if (member == src.MemberEnd())
+    return;
+
+  // If present, JSON-RPC 2.0 request ids must be String, Number, or Null.
+  if (!member->value.IsString() && !member->value.IsNumber() && !member->value.IsNull())
+    throw cryptonote::json::WRONG_TYPE("Expected string, number or null");
+}
+
 FullMessage::FullMessage(const std::string& json_string, bool request)
 {
   doc.Parse<rapidjson::kParseIterativeFlag>(json_string.c_str());
@@ -132,6 +143,7 @@ FullMessage::FullMessage(const std::string& json_string, bool request)
   {
     get_method_field(doc); // throws on errors
     OBJECT_HAS_MEMBER_OR_THROW(doc, params_field)
+    validate_id_field(doc);
   }
   else
   {

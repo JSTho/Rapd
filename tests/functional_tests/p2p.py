@@ -121,7 +121,7 @@ class P2PTest():
         daemon3.out_peers(8)
         self.wait_for_reorg(daemon2, height + 3, daemon3_top_block_hash)
 
-        # disconect, mine on daemon2 again more than daemon3
+        # disconnect, mine on daemon2 again more than daemon3
         daemon2.out_peers(0)
         daemon3.out_peers(0)
 

@@ -442,23 +442,19 @@ namespace cryptonote
       }
 
       res.added_pool_txs.clear();
-      for (const auto &added_pool_tx: added_pool_txs)
+      res.added_pool_txs.reserve(added_pool_txs.size());
+      for (auto &added_pool_tx: added_pool_txs)
       {
-        COMMAND_RPC_GET_BLOCKS_FAST::pool_tx_info info;
+        COMMAND_RPC_GET_BLOCKS_FAST::pool_tx_info &info = res.added_pool_txs.emplace_back();
         info.tx_hash = added_pool_tx.first;
-        std::stringstream oss;
-        binary_archive<true> ar(oss);
-        bool r = req.prune
-          ? const_cast<cryptonote::transaction&>(added_pool_tx.second.tx).serialize_base(ar)
-          : ::serialization::serialize(ar, const_cast<cryptonote::transaction&>(added_pool_tx.second.tx));
-        if (!r)
+        tx_memory_pool::tx_details &tx_details = added_pool_tx.second;
+        info.tx_blob = std::move(tx_details.tx_blob);
+        if (req.prune && !prune_transaction_blob(info.tx_blob))
         {
-          res.status = "Failed to serialize transaction";
+          res.status = "Failed to prune pool transaction";
           return true;
         }
-        info.tx_blob = oss.str();
-        info.double_spend_seen = added_pool_tx.second.double_spend_seen;
-        res.added_pool_txs.push_back(std::move(info));
+        info.double_spend_seen = tx_details.double_spend_seen;
       }
 
       res.pool_info_extent = incremental
@@ -703,7 +699,14 @@ namespace cryptonote
           else if ((i = pool_tx_map.find(h)) != pool_tx_map.end())
           {
             const tx_memory_pool::tx_details &td = *i->second;
-            sorted_txs.push_back(td.tx);
+            cryptonote::transaction pool_tx;
+            if (!parse_and_validate_tx_from_blob(td.tx_blob, pool_tx))
+            {
+              res.status = "Failed to parse pool transaction";
+              return true;
+            }
+            pool_tx.set_hash(h);
+            sorted_txs.push_back(std::move(pool_tx));
             pool_tx_hashes.insert(h);
             per_tx_pool_tx_details.insert(std::make_pair(h, td));
             ++found_in_pool;

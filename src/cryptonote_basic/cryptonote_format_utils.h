@@ -54,6 +54,17 @@ namespace cryptonote
   bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx, crypto::hash& tx_hash);
   bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx);
   bool parse_and_validate_tx_base_from_blob(const blobdata& tx_blob, transaction& tx);
+  struct unprunable_summary_t
+  {
+    std::size_t version;
+    std::size_t n_inputs;
+    std::size_t n_outputs;
+    std::size_t extra_len;
+    bool is_coinbase;
+    std::size_t prefix_size;
+    std::size_t unprunable_size;
+  };
+  bool get_transaction_unprunable_summary(const blobdata& tx_blob, unprunable_summary_t &summary_out);
 
   template<typename T>
   bool find_tx_extra_field_by_type(const std::vector<tx_extra_field>& tx_extra_fields, T& field, size_t index = 0)
@@ -127,6 +138,12 @@ namespace cryptonote
   bool parse_amount(uint64_t& amount, const std::string& str_amount);
   uint64_t get_transaction_weight(const transaction &tx);
   uint64_t get_transaction_weight(const transaction &tx, size_t blob_size);
+  /**
+   * @brief prune a transaction blob in-place to just its unprunable part
+   * @param[inout] tx_blob transaction blob
+   * @return true on success, false otherwise
+   */
+  bool prune_transaction_blob(cryptonote::blobdata &tx_blob);
 
   bool check_money_overflow(const transaction& tx);
   bool check_outs_overflow(const transaction& tx);

@@ -89,7 +89,7 @@
 #include "wallet/message_store.h"
 #include "QrCode.hpp"
 
-#ifdef WIN32
+#ifdef _WIN32
 #include <boost/locale.hpp>
 #include <boost/filesystem.hpp>
 #include <fcntl.h>
@@ -716,7 +716,7 @@ namespace
     fflush(stdout);
     while (size > 0)
     {
-#ifdef WIN32
+#ifdef _WIN32
       const int n = _write(_fileno(stdout), data, size > INT_MAX ? INT_MAX : (unsigned int)size);
 #else
       const ssize_t n = ::write(STDOUT_FILENO, data, size);
@@ -10954,7 +10954,7 @@ int main(int argc, char* argv[])
 {
   TRY_ENTRY();
 
-#ifdef WIN32
+#ifdef _WIN32
   // Activate UTF-8 support for Boost filesystem classes on Windows
   std::locale::global(boost::locale::generator().generate(""));
   boost::filesystem::path::imbue(std::locale());
@@ -11036,7 +11036,7 @@ int main(int argc, char* argv[])
         // must be prompting for password so return and let the signal stop prompt
         return;
       }
-#ifdef WIN32
+#ifdef _WIN32
       if (type == CTRL_C_EVENT)
 #else
       if (type == SIGINT)

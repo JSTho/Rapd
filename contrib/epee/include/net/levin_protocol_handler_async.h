@@ -524,7 +524,10 @@ public:
         {
           if(m_cache_in_buffer.size() < sizeof(bucket_head2))
           {
-            if(m_cache_in_buffer.size() >= sizeof(uint64_t) && *((uint64_t*)m_cache_in_buffer.data()) != LEVIN_SIGNATURE)
+            uint64_t levin_sig = 0;
+            if(m_cache_in_buffer.size() >= sizeof(uint64_t))
+              memcpy(&levin_sig, m_cache_in_buffer.data(), sizeof(levin_sig));
+            if(m_cache_in_buffer.size() >= sizeof(uint64_t) && levin_sig != LEVIN_SIGNATURE)
             {
               MWARNING(m_connection_context << "Signature mismatch, connection will be closed");
               return false;
@@ -533,13 +536,12 @@ public:
             break;
           }
 
-          bucket_head2* phead = (bucket_head2*)m_cache_in_buffer.data();
-          if(LEVIN_SIGNATURE != phead->m_signature)
+          memcpy(&m_current_head, m_cache_in_buffer.data(), sizeof(bucket_head2));
+          if(LEVIN_SIGNATURE != m_current_head.m_signature)
           {
             LOG_ERROR_CC(m_connection_context, "Signature mismatch, connection will be closed");
             return false;
           }
-          m_current_head = *phead;
 
           m_cache_in_buffer.erase(0, sizeof(bucket_head2));
           m_state = stream_state_body;

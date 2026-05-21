@@ -146,7 +146,7 @@ struct binary_archive<false> : public binary_archive_base<std::istream, false>
   void serialize_uvarint(T &v)
   {
     typedef std::istreambuf_iterator<char> it;
-    if (tools::read_varint(it(stream_), it(), v) < 0)
+    if (tools::read_varint(it(stream_), it(), v) <= 0)
       stream_.setstate(std::ios_base::failbit);
   }
 

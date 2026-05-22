@@ -2273,7 +2273,7 @@ namespace cryptonote
   {
     PERF_TIMER(on_pop_blocks);
 
-    m_core.get_blockchain_storage().pop_blocks(req.nblocks);
+    m_core.get_blockchain_storage().pop_blocks(req.nblocks, req.keep_txs);
 
     res.height = m_core.get_current_blockchain_height();
     res.status = CORE_RPC_STATUS_OK;

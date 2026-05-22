@@ -3461,7 +3461,7 @@ uint64_t BlockchainLMDB::add_block(const block& blk, size_t block_weight, const 
   return ++m_height;
 }
 
-void BlockchainLMDB::pop_block(block& blk, std::vector<transaction>& txs)
+void BlockchainLMDB::pop_block(block& blk, std::vector<transaction>* txs)
 {
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
   check_open();

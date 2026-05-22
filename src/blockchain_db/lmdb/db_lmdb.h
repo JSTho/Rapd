@@ -302,7 +302,7 @@ public:
   virtual bool block_rtxn_start(MDB_txn **mtxn, mdb_txn_cursors **mcur) const;
   virtual void block_rtxn_stop() const;
 
-  virtual void pop_block(block& blk, std::vector<transaction>& txs);
+  virtual void pop_block(block& blk, std::vector<transaction>* txs);
 
   virtual bool can_thread_bulk_indices() const { return true; }
 

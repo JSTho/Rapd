@@ -38,6 +38,7 @@
 #include "misc_log_ex.h"
 #include "warnings.h"
 #include "crypto/hash.h"
+#include "crypto/hash-ops.h"
 #include "crypto/variant2_int_sqrt.h"
 #include "../io.h"
 

@@ -48,7 +48,7 @@ using namespace epee;
 #include "cryptonote_core/tx_sanity_check.h"
 #include "net/parse.h"
 #include "storages/http_abstract_invoke.h"
-#include "crypto/hash.h"
+#include "crypto/hash-ops.h"
 #include "rpc/rpc_args.h"
 #include "rpc/rpc_handler.h"
 #include "core_rpc_server_error_codes.h"

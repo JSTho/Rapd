@@ -38,6 +38,7 @@ extern "C"
 {
 #include "crypto/crypto-ops.h"
 }
+#include "crypto/hash-ops.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "ringct/rctOps.h"
 #include "string_tools.h"

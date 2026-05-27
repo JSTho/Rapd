@@ -81,6 +81,7 @@
 using namespace epee;
 
 #include "miner.h"
+#include "crypto/hash-ops.h"
 
 
 extern "C" void slow_hash_allocate_state();

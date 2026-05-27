@@ -31,6 +31,7 @@
 #include <boost/range/adaptor/transformed.hpp>
 #include <boost/filesystem.hpp>
 #include "common/util.h"
+#include "crypto/hash-ops.h"
 #include "misc_log_ex.h"
 #include "scope_guard.h"
 #include "wallet_errors.h"

@@ -31,6 +31,7 @@
 #include "crypto/crypto.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 

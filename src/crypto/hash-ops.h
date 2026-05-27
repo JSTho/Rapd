@@ -30,7 +30,15 @@
 
 #pragma once
 
-#if !defined(__cplusplus)
+#if defined(__cplusplus)
+
+#include <cstddef>
+#include <cstdint>
+
+namespace crypto {
+extern "C" {
+
+#else
 
 #include <assert.h>
 #include <stdbool.h>
@@ -73,10 +81,7 @@ void hash_process(union hash_state *state, const uint8_t *buf, size_t count);
 
 #endif
 
-enum {
-  HASH_SIZE = 32,
-  HASH_DATA_AREA = 136
-};
+#include "hash-def.h"
 
 void cn_fast_hash(const void *data, size_t length, char *hash);
 void cn_slow_hash(const void *data, size_t length, char *hash, int variant, int prehashed);
@@ -87,3 +92,8 @@ void hash_extra_jh(const void *data, size_t length, char *hash);
 void hash_extra_skein(const void *data, size_t length, char *hash);
 
 void tree_hash(const char (*hashes)[HASH_SIZE], size_t count, char *root_hash);
+
+#if defined(__cplusplus)
+} //extern "C"
+} //namespace crypto
+#endif

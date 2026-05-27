@@ -59,6 +59,7 @@
 #include "warnings.h"
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
+#include "crypto/hash-ops.h"
 #include "cryptonote_core.h"
 #include "serialization/binary_utils.h"
 #include "serialization/containers.h"
@@ -3106,7 +3107,7 @@ void Blockchain::check_ring_signature(const crypto::hash &tx_prefix_hash, const 
     p_output_keys.push_back(&(const crypto::public_key&)key.dest);
   }
 
-  result = crypto::check_ring_signature(tx_prefix_hash, key_image, p_output_keys, sig.data()) ? 1 : 0;
+  result = crypto::check_ring_signature(tx_prefix_hash, key_image, p_output_keys.data(), p_output_keys.size(), sig.data()) ? 1 : 0;
 }
 
 //------------------------------------------------------------------

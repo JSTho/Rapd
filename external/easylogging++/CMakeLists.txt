@@ -33,7 +33,10 @@ project(easylogging CXX)
 SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
 
 find_package(Threads)
-find_package(Backtrace)
+
+if(STACK_TRACE)
+  find_package(Backtrace)
+endif()
 
 add_library(easylogging
   easylogging++.cc)

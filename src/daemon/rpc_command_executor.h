@@ -149,11 +149,6 @@ public:
 
   bool version();
 
-  bool set_bootstrap_daemon(
-    const std::string &address,
-    const std::string &username,
-    const std::string &password);
-
   bool pop_blocks(uint64_t num_blocks, bool keep_txs);
 
   bool flush_cache(bool bad_txs, bool invalid_blocks);

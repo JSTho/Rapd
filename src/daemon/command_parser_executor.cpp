@@ -821,21 +821,6 @@ bool t_command_parser_executor::version(const std::vector<std::string>& args)
   return m_executor.version();
 }
 
-bool t_command_parser_executor::set_bootstrap_daemon(const std::vector<std::string>& args)
-{
-  const size_t args_count = args.size();
-  if (args_count < 1 || args_count > 3)
-  {
-    std::cout << "Invalid syntax: Wrong number of parameters. For more details, use the help command." << std::endl;
-    return true;
-  }
-
-  return m_executor.set_bootstrap_daemon(
-    args[0] != "none" ? args[0] : std::string(),
-    args_count > 1 ? args[1] : std::string(),
-    args_count > 2 ? args[2] : std::string());
-}
-
 bool t_command_parser_executor::flush_cache(const std::vector<std::string>& args)
 {
   bool bad_txs = false, bad_blocks = false;

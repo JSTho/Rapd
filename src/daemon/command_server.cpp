@@ -285,12 +285,6 @@ t_command_server::t_command_server(
     , "Print version information."
     );
     m_command_lookup.set_handler(
-      "set_bootstrap_daemon"
-    , std::bind(&t_command_parser_executor::set_bootstrap_daemon, &m_parser, p::_1)
-    , "set_bootstrap_daemon (none | host[:port] [username] [password])"
-    , "URL of a 'bootstrap' remote daemon that the connected wallets can use while this daemon is still not fully synced."
-    );
-    m_command_lookup.set_handler(
       "flush_cache"
     , std::bind(&t_command_parser_executor::flush_cache, &m_parser, p::_1)
     , "flush_cache [bad-txs] [bad-blocks]"

@@ -35,6 +35,9 @@
 
 //#include "net_utils_base.h"
 #include <boost/asio/post.hpp>
+#include <boost/asio/read.hpp>
+#include <boost/asio/placeholders.hpp>
+#include <boost/asio/ip/v6_only.hpp>
 #include <boost/lambda/bind.hpp>
 #include <boost/foreach.hpp>
 #include <boost/lambda/lambda.hpp>

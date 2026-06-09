@@ -104,6 +104,9 @@ bool ZmqServer::addTCPSocket(std::string address, std::string port)
 
     rep_socket->setsockopt(ZMQ_RCVTIMEO, &DEFAULT_RPC_RECV_TIMEOUT_MS, sizeof(DEFAULT_RPC_RECV_TIMEOUT_MS));
 
+    const int64_t max_message_size = 10 * 1024 * 1024; // 10 MiB
+    rep_socket->setsockopt(ZMQ_MAXMSGSIZE, &max_message_size, sizeof(max_message_size));
+
     if (address.empty())
       address = "*";
     if (port.empty())

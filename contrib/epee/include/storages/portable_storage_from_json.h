@@ -139,7 +139,7 @@ namespace epee
                 stg.set_value(name, nval, current_section);              
               }
               state = match_state_wonder_after_value;
-            }else if(isalpha(*it) )
+            }else if(epee::misc_utils::parse::isalpha(*it) )
             {// could be null, true or false
               std::string word;
               match_word2(it, buf_end, word);
@@ -225,7 +225,7 @@ namespace epee
             {
               array_md = array_mode_undifined;
               state = match_state_wonder_after_value;
-            }else if(isalpha(*it) )
+            }else if(epee::misc_utils::parse::isalpha(*it) )
             {// array of booleans
               std::string word;
               match_word2(it, buf_end, word);
@@ -302,7 +302,7 @@ namespace epee
               }else CHECK_ISSPACE();
               break;
             case array_mode_booleans:
-              if(isalpha(*it) )
+              if(epee::misc_utils::parse::isalpha(*it) )
               {// array of booleans
                 std::string word;
                 match_word2(it, buf_end, word);

@@ -37,6 +37,11 @@ namespace misc_utils
   namespace parse
   {
     // JSON white space, independent of the C locale
+    inline bool isalpha(char c)
+    {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
     inline bool isspace(char c)
     {
       return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';

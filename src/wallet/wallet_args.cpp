@@ -80,7 +80,8 @@ namespace wallet_args
   }
 
   std::pair<boost::optional<boost::program_options::variables_map>, bool> main(
-    int argc, char** argv,
+    int argc,
+    const char* const argv[],
     const char* const usage,
     const char* const notice,
     boost::program_options::options_description desc_params,

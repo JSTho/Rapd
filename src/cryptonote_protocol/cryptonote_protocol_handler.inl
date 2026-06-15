@@ -60,6 +60,7 @@
         el::base::Writer(level, el::Color::Default, __FILE__, __LINE__, ELPP_FUNC, el::base::DispatchAction::NormalLog).construct(cat) << x; \
     } \
   } while(0)
+#define MLOG_P2P_MESSAGE_DETAILS(x) MCTRACE("net.p2p.msg.dump", x)
 
 
 #define BLOCK_QUEUE_NBLOCKS_THRESHOLD 10 // chunks of N blocks
@@ -727,10 +728,11 @@ namespace cryptonote
         {
           LOG_ERROR_CCONTEXT
           (
-            "sent wrong tx: failed to parse and validate transaction: "
-            << epee::string_tools::buff_to_hex_nodelimer(tx_blob) 
+            "sent wrong tx: failed to parse and validate transaction: blob_size=" << tx_blob.size()
             << ", dropping connection"
           );
+          MLOG_P2P_MESSAGE_DETAILS(context << "Malformed transaction blob: "
+            << epee::string_tools::buff_to_hex_nodelimer(tx_blob));
             
           drop_connection(context, false, false);
           m_core.resume_mine();
@@ -861,10 +863,13 @@ namespace cryptonote
     {
       LOG_ERROR_CCONTEXT
       (
-        "sent wrong block: failed to parse and validate block: "
-        << epee::string_tools::buff_to_hex_nodelimer(arg.b.block) 
+        "sent wrong block: failed to parse and validate block: blob_size=" << arg.b.block.size()
+        << ", current_blockchain_height=" << arg.current_blockchain_height
+        << ", supplied_txs=" << arg.b.txs.size()
         << ", dropping connection"
       );
+      MLOG_P2P_MESSAGE_DETAILS(context << "Malformed fluffy block blob: "
+        << epee::string_tools::buff_to_hex_nodelimer(arg.b.block));
         
       m_core.resume_mine();
       drop_connection(context, false, false);
@@ -1155,19 +1160,19 @@ namespace cryptonote
 
     if(arg.blocks.empty())
     {
-      LOG_ERROR_CCONTEXT("sent wrong NOTIFY_HAVE_OBJECTS: no blocks");
+      LOG_ERROR_CCONTEXT("sent wrong NOTIFY_RESPONSE_GET_OBJECTS: no blocks");
       drop_connection(context, true, false);
       return 1;
     }
     if (arg.current_blockchain_height >= CRYPTONOTE_MAX_BLOCK_NUMBER)
     {
-      LOG_ERROR_CCONTEXT("sent wrong NOTIFY_HAVE_OBJECTS: invalid current_blockchain_height=" << arg.current_blockchain_height);
+      LOG_ERROR_CCONTEXT("sent wrong NOTIFY_RESPONSE_GET_OBJECTS: invalid current_blockchain_height=" << arg.current_blockchain_height);
       drop_connection(context, false, false);
       return 1;
     }
     if(context.m_last_response_height > arg.current_blockchain_height)
     {
-      LOG_ERROR_CCONTEXT("sent wrong NOTIFY_HAVE_OBJECTS: arg.m_current_blockchain_height=" << arg.current_blockchain_height
+      LOG_ERROR_CCONTEXT("sent wrong NOTIFY_RESPONSE_GET_OBJECTS: arg.m_current_blockchain_height=" << arg.current_blockchain_height
         << " < m_last_response_height=" << context.m_last_response_height << ", dropping connection");
       drop_connection(context, false, false);
       return 1;
@@ -1196,15 +1201,22 @@ namespace cryptonote
 
       if(!parse_and_validate_block_from_blob(block_entry.block, b))
       {
-        LOG_ERROR_CCONTEXT("sent wrong block: failed to parse and validate block: "
-          << epee::string_tools::buff_to_hex_nodelimer(block_entry.block) << ", dropping connection");
+        LOG_ERROR_CCONTEXT("sent wrong block: failed to parse and validate block: blob_size="
+          << block_entry.block.size() << ", expected_height=" << context.m_expect_height
+          << ", peer_tip=" << arg.current_blockchain_height << ", dropping connection");
+        MLOG_P2P_MESSAGE_DETAILS(context << "Malformed sync response block blob: "
+          << epee::string_tools::buff_to_hex_nodelimer(block_entry.block));
         drop_connection(context, false, false);
         return 1;
       }
       if (b.miner_tx.vin.size() != 1 || b.miner_tx.vin.front().type() != typeid(txin_gen))
       {
-        LOG_ERROR_CCONTEXT("sent wrong block: block: miner tx does not have exactly one txin_gen input"
-          << epee::string_tools::buff_to_hex_nodelimer(block_entry.block) << ", dropping connection");
+        LOG_ERROR_CCONTEXT("sent wrong block: miner tx does not have exactly one txin_gen input: block_hash="
+          << get_block_hash(b) << ", blob_size=" << block_entry.block.size()
+          << ", tx_hashes=" << b.tx_hashes.size() << ", tx_blobs=" << block_entry.txs.size()
+          << ", dropping connection");
+        MLOG_P2P_MESSAGE_DETAILS(context << "Sync response block blob with invalid miner tx: "
+          << epee::string_tools::buff_to_hex_nodelimer(block_entry.block));
         drop_connection(context, false, false);
         return 1;
       }

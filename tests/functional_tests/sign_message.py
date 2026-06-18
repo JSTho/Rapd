@@ -65,7 +65,7 @@ class MessageSigningTest():
             assert res.seed == seeds[i]
 
     def check_signing(self, subaddress):
-        print('Signing/verifing messages with ' + ('subaddress' if subaddress else 'standard address'))
+        print('Signing/verifying messages with ' + ('subaddress' if subaddress else 'standard address'))
         messages = ['foo', '']
         if subaddress:
             address = []

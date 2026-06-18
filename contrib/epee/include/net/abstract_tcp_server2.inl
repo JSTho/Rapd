@@ -1491,7 +1491,7 @@ namespace net_utils
       }
       catch(...)
       {
-        MCERROR("global", "Exception at server worker thread, unknown execption");
+        MCERROR("global", "Exception at server worker thread, unknown exception");
       }
     }
     //_info("Worker thread finished");

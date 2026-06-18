@@ -72,9 +72,9 @@ namespace misc_utils
           res+="\\t"; break;
         case '"':  //Double quote
           res+="\\\""; break;
-        case '\\':  //Backslash caracter
+        case '\\':  //Backslash character
           res+="\\\\"; break;
-        case '/':  //Backslash caracter
+        case '/':  //Backslash character
           res+="\\/"; break;
         default:
           if (c < 0x20)

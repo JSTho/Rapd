@@ -36,6 +36,7 @@
 #include "net_utils_base.h"
 #include "http_auth.h"
 #include "http_base.h"
+#include "syncobj.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
 #define XCASH_DEFAULT_LOG_CATEGORY "net.http"
@@ -65,6 +66,9 @@ namespace net_utils
 			std::size_t m_max_private_ip_connections{25};
 			std::size_t m_max_connections{100};
 		};
+
+		// RPC limits groupable IPv6 clients by /64 to avoid per-address limit bypasses.
+		std::string get_rpc_connection_limit_key(const net_utils::network_address& address);
 
 		/************************************************************************/
 		/*                                                                      */
@@ -112,7 +116,7 @@ namespace net_utils
 			{
 				// refuse the connection when the total, or this host's share, is used up
 				const bool is_private = m_conn_context.m_remote_address.is_loopback() || m_conn_context.m_remote_address.is_local();
-				const std::string host = m_conn_context.m_remote_address.host_str();
+				const std::string host = get_rpc_connection_limit_key(m_conn_context.m_remote_address);
 				CRITICAL_REGION_LOCAL(m_config.m_lock);
 				if (m_config.m_max_connections <= m_config.m_connection_count)
 					return false;

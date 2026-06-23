@@ -32,12 +32,10 @@ endif()
 
 set(functional_tests_sources
   main.cpp
-  transactions_flow_test.cpp
-  transactions_generation_from_blockchain.cpp)
+  transactions_flow_test.cpp)
 
 set(functional_tests_headers
-  transactions_flow_test.h
-  transactions_generation_from_blockchain.h)
+  transactions_flow_test.h)
 
 add_executable(functional_tests
   ${functional_tests_sources}

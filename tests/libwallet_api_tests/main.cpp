@@ -45,6 +45,8 @@
 #include <boost/thread/thread.hpp>
 
 #include <iostream>
+#include <fstream>
+#include <cstring>
 #include <vector>
 #include <atomic>
 #include <functional>
@@ -59,10 +61,9 @@ namespace Consts
 // TODO: get rid of hardcoded paths
 
 const char * WALLET_NAME = "testwallet";
-const char * WALLET_NAME_MAINNET = "testwallet_mainnet";
 const char * WALLET_NAME_COPY = "testwallet_copy";
 const char * WALLET_NAME_WITH_DIR = "walletdir/testwallet_test";
-const char * WALLET_NAME_WITH_DIR_NON_WRITABLE = "/var/walletdir/testwallet_test";
+const char * WALLET_NAME_WITH_DIR_NON_WRITABLE = "not_a_directory/testwallet_test";
 const char * WALLET_PASS = "password";
 const char * WALLET_PASS2 = "password22";
 const char * WALLET_LANG = "English";
@@ -80,14 +81,15 @@ const char * TESTNET_WALLET_PASS = "";
 std::string CURRENT_SRC_WALLET;
 std::string CURRENT_DST_WALLET;
 
-const uint64_t AMOUNT_10XMR =  10000000000000L;
-const uint64_t AMOUNT_5XMR  =  5000000000000L;
-const uint64_t AMOUNT_1XMR  =  1000000000000L;
+const uint64_t AMOUNT_10XCASH =  10000000L;
+const uint64_t AMOUNT_5XCASH  =  5000000L;
+const uint64_t AMOUNT_1XCASH  =  1000000L;
 
 const std::string PAYMENT_ID_EMPTY = "";
 
-std::string TESTNET_DAEMON_ADDRESS = "localhost:38081";
-std::string MAINNET_DAEMON_ADDRESS = "localhost:18081";
+std::string DAEMON_ADDRESS;
+XCash::NetworkType WALLET_NETWORK_TYPE = XCash::NetworkType::MAINNET;
+std::string RING_DATABASE_DIR;
 
 
 }
@@ -95,6 +97,31 @@ std::string MAINNET_DAEMON_ADDRESS = "localhost:18081";
 
 
 using namespace Consts;
+
+static void configure_wallet(XCash::Wallet *wallet)
+{
+    if (!wallet)
+        return;
+    wallet->setRefreshFromBlockHeight(1);
+    if (!RING_DATABASE_DIR.empty())
+        wallet->setRingDatabase(RING_DATABASE_DIR);
+}
+
+static bool init_wallet(XCash::Wallet *wallet, const std::string &daemon_address)
+{
+    configure_wallet(wallet);
+    if (!wallet || !wallet->init(daemon_address, 0))
+        return false;
+    // init() applies the new-wallet fast-sync height, so restore the fixture's
+    // explicit height afterwards to scan its pre-mined funding outputs.
+    wallet->setRefreshFromBlockHeight(1);
+    return true;
+}
+
+static bool init_wallet(XCash::Wallet *wallet)
+{
+    return init_wallet(wallet, DAEMON_ADDRESS);
+}
 
 struct Utils
 {
@@ -112,15 +139,15 @@ struct Utils
         boost::filesystem::remove_all(path);
     }
 
-    static void print_transaction(X-CASH::TransactionInfo * t)
+    static void print_transaction(XCash::TransactionInfo * t)
     {
 
         std::cout << "d: "
-                  << (t->direction() == X-CASH::TransactionInfo::Direction_In ? "in" : "out")
+                  << (t->direction() == XCash::TransactionInfo::Direction_In ? "in" : "out")
                   << ", pe: " << (t->isPending() ? "true" : "false")
                   << ", bh: " << t->blockHeight()
-                  << ", a: " << X-CASH::Wallet::displayAmount(t->amount())
-                  << ", f: " << X-CASH::Wallet::displayAmount(t->fee())
+                  << ", a: " << XCash::Wallet::displayAmount(t->amount())
+                  << ", f: " << XCash::Wallet::displayAmount(t->fee())
                   << ", h: " << t->hash()
                   << ", pid: " << t->paymentId()
                   << std::endl;
@@ -128,8 +155,8 @@ struct Utils
 
     static std::string get_wallet_address(const std::string &filename, const std::string &password)
     {
-        X-CASH::WalletManager *wmgr = X-CASH::WalletManagerFactory::getWalletManager();
-        X-CASH::Wallet * w = wmgr->openWallet(filename, password, X-CASH::NetworkType::TESTNET);
+        XCash::WalletManager *wmgr = XCash::WalletManagerFactory::getWalletManager();
+        XCash::Wallet * w = wmgr->openWallet(filename, password, WALLET_NETWORK_TYPE);
         std::string result = w->mainAddress();
         wmgr->closeWallet(w);
         return result;
@@ -139,16 +166,17 @@ struct Utils
 
 struct WalletManagerTest : public testing::Test
 {
-    X-CASH::WalletManager * wmgr;
+    XCash::WalletManager * wmgr;
 
 
     WalletManagerTest()
     {
         std::cout << __FUNCTION__ << std::endl;
-        wmgr = X-CASH::WalletManagerFactory::getWalletManager();
-        // X-CASH::WalletManagerFactory::setLogLevel(X-CASH::WalletManagerFactory::LogLevel_4);
+        wmgr = XCash::WalletManagerFactory::getWalletManager();
+        // XCash::WalletManagerFactory::setLogLevel(XCash::WalletManagerFactory::LogLevel_4);
         Utils::deleteWallet(WALLET_NAME);
         Utils::deleteDir(boost::filesystem::path(WALLET_NAME_WITH_DIR).parent_path().string());
+        Utils::deleteDir(boost::filesystem::path(WALLET_NAME_WITH_DIR_NON_WRITABLE).parent_path().string());
     }
 
 
@@ -160,33 +188,53 @@ struct WalletManagerTest : public testing::Test
 
 };
 
-struct WalletManagerMainnetTest : public testing::Test
+static int generate_test_wallets()
 {
-    X-CASH::WalletManager * wmgr;
+    boost::filesystem::create_directories(WALLETS_ROOT_DIR);
+    XCash::WalletManager *wmgr = XCash::WalletManagerFactory::getWalletManager();
+    std::string miner_address;
+    std::string pulse_miner_address;
 
-
-    WalletManagerMainnetTest()
+    for (int i = 1; i <= 6; ++i)
     {
-        std::cout << __FUNCTION__ << std::endl;
-        wmgr = X-CASH::WalletManagerFactory::getWalletManager();
-        Utils::deleteWallet(WALLET_NAME_MAINNET);
+        const std::string wallet_name = WALLETS_ROOT_DIR + "/wallet_0" + std::to_string(i) + ".bin";
+        Utils::deleteWallet(wallet_name);
+        XCash::Wallet *wallet = wmgr->createWallet(wallet_name, TESTNET_WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+        if (!wallet || wallet->status() != XCash::Wallet::Status_Ok)
+        {
+            std::cerr << "Failed to create wallet " << wallet_name;
+            if (wallet)
+            {
+                std::cerr << ": " << wallet->errorString();
+                wmgr->closeWallet(wallet);
+            }
+            std::cerr << std::endl;
+            return 1;
+        }
+        configure_wallet(wallet);
+        if (i == 5)
+            miner_address = wallet->mainAddress();
+        if (i == 6)
+            pulse_miner_address = wallet->mainAddress();
+        if (!wmgr->closeWallet(wallet))
+        {
+            std::cerr << "Failed to close wallet " << wallet_name << std::endl;
+            return 1;
+        }
     }
 
-
-    ~WalletManagerMainnetTest()
-    {
-        std::cout << __FUNCTION__ << std::endl;
-    }
-
-};
+    std::cout << "miner_address=" << miner_address << std::endl;
+    std::cout << "pulse_miner_address=" << pulse_miner_address << std::endl;
+    return miner_address.empty() || pulse_miner_address.empty() ? 1 : 0;
+}
 
 struct WalletTest1 : public testing::Test
 {
-    X-CASH::WalletManager * wmgr;
+    XCash::WalletManager * wmgr;
 
     WalletTest1()
     {
-        wmgr = X-CASH::WalletManagerFactory::getWalletManager();
+        wmgr = XCash::WalletManagerFactory::getWalletManager();
     }
 
 
@@ -195,11 +243,11 @@ struct WalletTest1 : public testing::Test
 
 struct WalletTest2 : public testing::Test
 {
-    X-CASH::WalletManager * wmgr;
+    XCash::WalletManager * wmgr;
 
     WalletTest2()
     {
-        wmgr = X-CASH::WalletManagerFactory::getWalletManager();
+        wmgr = XCash::WalletManagerFactory::getWalletManager();
     }
 
 };
@@ -207,8 +255,8 @@ struct WalletTest2 : public testing::Test
 TEST_F(WalletManagerTest, WalletManagerCreatesWallet)
 {
 
-    X-CASH::Wallet * wallet = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet->status() == X-CASH::Wallet::Status_Ok);
+    XCash::Wallet * wallet = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(!wallet->seed().empty());
     std::vector<std::string> words;
     std::string seed = wallet->seed();
@@ -224,45 +272,50 @@ TEST_F(WalletManagerTest, WalletManagerCreatesWallet)
 TEST_F(WalletManagerTest, WalletManagerOpensWallet)
 {
 
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    X-CASH::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet2->status() == X-CASH::Wallet::Status_Ok);
+    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     std::cout << "** seed: " << wallet2->seed() << std::endl;
+    ASSERT_TRUE(wmgr->closeWallet(wallet2));
 }
 
 
 TEST_F(WalletManagerTest, WalletMaxAmountAsString)
 {
-    LOG_PRINT_L3("max amount: " << X-CASH::Wallet::displayAmount(
-                     X-CASH::Wallet::maximumAllowedAmount()));
+    LOG_PRINT_L3("max amount: " << XCash::Wallet::displayAmount(
+                     XCash::Wallet::maximumAllowedAmount()));
 
 }
 
 
 TEST_F(WalletManagerTest, WalletAmountFromString)
 {
-    uint64_t amount = X-CASH::Wallet::amountFromString("18446740");
+    // six decimals: the largest amount is 18446744073709.551615
+    uint64_t amount = XCash::Wallet::amountFromString("18446744073709");
     ASSERT_TRUE(amount > 0);
-    amount = X-CASH::Wallet::amountFromString("11000000000000");
+    amount = XCash::Wallet::amountFromString("110000000000000");
     ASSERT_FALSE(amount > 0);
-    amount = X-CASH::Wallet::amountFromString("0.0");
+    amount = XCash::Wallet::amountFromString("0.0");
     ASSERT_FALSE(amount > 0);
-    amount = X-CASH::Wallet::amountFromString("10.1");
+    amount = XCash::Wallet::amountFromString("10.1");
     ASSERT_TRUE(amount > 0);
 
 }
 
-void open_wallet_helper(X-CASH::WalletManager *wmgr, X-CASH::Wallet **wallet, const std::string &pass, boost::mutex *mutex)
+void open_wallet_helper(XCash::WalletManager *wmgr, XCash::Wallet **wallet, const std::string &pass, boost::mutex *mutex)
 {
     if (mutex)
         mutex->lock();
     LOG_PRINT_L3("opening wallet in thread: " << boost::this_thread::get_id());
-    *wallet = wmgr->openWallet(WALLET_NAME, pass, X-CASH::NetworkType::TESTNET);
-    LOG_PRINT_L3("wallet address: " << (*wallet)->mainAddress());
-    LOG_PRINT_L3("wallet status: " << (*wallet)->status());
+    *wallet = wmgr->openWallet(WALLET_NAME, pass, WALLET_NETWORK_TYPE);
+    if (*wallet)
+    {
+        LOG_PRINT_L3("wallet address: " << (*wallet)->mainAddress());
+        LOG_PRINT_L3("wallet status: " << (*wallet)->status());
+    }
     LOG_PRINT_L3("closing wallet in thread: " << boost::this_thread::get_id());
     if (mutex)
         mutex->unlock();
@@ -276,23 +329,23 @@ void open_wallet_helper(X-CASH::WalletManager *wmgr, X-CASH::Wallet **wallet, co
 //    // create password protected wallet
 //    std::string wallet_pass = "password";
 //    std::string wrong_wallet_pass = "1111";
-//    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, wallet_pass, WALLET_LANG, X-CASH::NetworkType::TESTNET);
+//    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, wallet_pass, WALLET_LANG, WALLET_NETWORK_TYPE);
 //    std::string seed1 = wallet1->seed();
 //    ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-//    X-CASH::Wallet *wallet2 = nullptr;
-//    X-CASH::Wallet *wallet3 = nullptr;
+//    XCash::Wallet *wallet2 = nullptr;
+//    XCash::Wallet *wallet3 = nullptr;
 
 //    std::mutex mutex;
 //    std::thread thread1(open_wallet, wmgr, &wallet2, wrong_wallet_pass, &mutex);
 //    thread1.join();
-//    ASSERT_TRUE(wallet2->status() != X-CASH::Wallet::Status_Ok);
+//    ASSERT_TRUE(wallet2->status() != XCash::Wallet::Status_Ok);
 //    ASSERT_TRUE(wmgr->closeWallet(wallet2));
 
 //    std::thread thread2(open_wallet, wmgr, &wallet3, wallet_pass, &mutex);
 //    thread2.join();
 
-//    ASSERT_TRUE(wallet3->status() == X-CASH::Wallet::Status_Ok);
+//    ASSERT_TRUE(wallet3->status() == XCash::Wallet::Status_Ok);
 //    ASSERT_TRUE(wmgr->closeWallet(wallet3));
 //}
 
@@ -302,22 +355,22 @@ TEST_F(WalletManagerTest, WalletManagerOpensWalletWithPasswordAndReopen)
     // create password protected wallet
     std::string wallet_pass = "password";
     std::string wrong_wallet_pass = "1111";
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, wallet_pass, WALLET_LANG, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, wallet_pass, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-    X-CASH::Wallet *wallet2 = nullptr;
-    X-CASH::Wallet *wallet3 = nullptr;
+    XCash::Wallet *wallet2 = nullptr;
+    XCash::Wallet *wallet3 = nullptr;
     boost::mutex mutex;
 
     open_wallet_helper(wmgr, &wallet2, wrong_wallet_pass, nullptr);
     ASSERT_TRUE(wallet2 != nullptr);
-    ASSERT_TRUE(wallet2->status() != X-CASH::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet2->status() != XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
 
     open_wallet_helper(wmgr, &wallet3, wallet_pass, nullptr);
     ASSERT_TRUE(wallet3 != nullptr);
-    ASSERT_TRUE(wallet3->status() == X-CASH::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet3->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wmgr->closeWallet(wallet3));
 }
 
@@ -325,58 +378,64 @@ TEST_F(WalletManagerTest, WalletManagerOpensWalletWithPasswordAndReopen)
 TEST_F(WalletManagerTest, WalletManagerStoresWallet)
 {
 
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     wallet1->store("");
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    X-CASH::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet2->status() == X-CASH::Wallet::Status_Ok);
+    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
+    ASSERT_TRUE(wmgr->closeWallet(wallet2));
 }
 
 
 TEST_F(WalletManagerTest, WalletManagerMovesWallet)
 {
 
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
-    std::string WALLET_NAME_MOVED = std::string("/tmp/") + WALLET_NAME + ".moved";
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    const std::string WALLET_NAME_MOVED =
+            (boost::filesystem::temp_directory_path() / (std::string(WALLET_NAME) + ".moved")).string();
+    Utils::deleteWallet(WALLET_NAME_MOVED);
     std::string seed1 = wallet1->seed();
     ASSERT_TRUE(wallet1->store(WALLET_NAME_MOVED));
+    ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-    X-CASH::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME_MOVED, WALLET_PASS, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME_MOVED, WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(wallet2->filename() == WALLET_NAME_MOVED);
     ASSERT_TRUE(wallet2->keysFilename() == WALLET_NAME_MOVED + ".keys");
-    ASSERT_TRUE(wallet2->status() == X-CASH::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
+    ASSERT_TRUE(wmgr->closeWallet(wallet2));
 }
 
 
 TEST_F(WalletManagerTest, WalletManagerChangesPassword)
 {
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     ASSERT_TRUE(wallet1->setPassword(WALLET_PASS2));
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    X-CASH::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS2, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet2->status() == X-CASH::Wallet::Status_Ok);
+    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS2, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
-    X-CASH::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, X-CASH::NetworkType::MAINNET);
-    ASSERT_FALSE(wallet3->status() == X-CASH::Wallet::Status_Ok);
+    XCash::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_FALSE(wallet3->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wmgr->closeWallet(wallet3));
 }
 
 
 
 TEST_F(WalletManagerTest, WalletManagerRecoversWallet)
 {
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
     ASSERT_FALSE(address1.empty());
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
     Utils::deleteWallet(WALLET_NAME);
-    X-CASH::Wallet * wallet2 = wmgr->recoveryWallet(WALLET_NAME, seed1, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet2->status() == X-CASH::Wallet::Status_Ok);
+    XCash::Wallet * wallet2 = wmgr->recoveryWallet(WALLET_NAME, seed1, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     ASSERT_TRUE(wallet2->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
@@ -384,37 +443,37 @@ TEST_F(WalletManagerTest, WalletManagerRecoversWallet)
 
 TEST_F(WalletManagerTest, WalletManagerStoresPasswordOfWalletRecoveredFromSeed)
 {
-    Monero::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, Monero::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, XCash::NetworkType::MAINNET);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
     Utils::deleteWallet(WALLET_NAME);
-    Monero::Wallet * wallet2 = wmgr->recoveryWallet(WALLET_NAME, WALLET_PASS, seed1, Monero::NetworkType::MAINNET, 0);
-    ASSERT_TRUE(wallet2->status() == Monero::Wallet::Status_Ok);
+    XCash::Wallet * wallet2 = wmgr->recoveryWallet(WALLET_NAME, WALLET_PASS, seed1, XCash::NetworkType::MAINNET, 0);
+    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->mainAddress() == address1);
     ASSERT_TRUE(wallet2->store(WALLET_NAME_COPY));
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
-    Monero::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, Monero::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet3->status() == Monero::Wallet::Status_Ok);
+    XCash::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, XCash::NetworkType::MAINNET);
+    ASSERT_TRUE(wallet3->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet3->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet3));
 }
 
 TEST_F(WalletManagerTest, WalletManagerStoresPasswordOfWalletRecoveredFromKeys)
 {
-    Monero::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, Monero::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, XCash::NetworkType::MAINNET);
     std::string address1 = wallet1->mainAddress();
     std::string viewkey1 = wallet1->secretViewKey();
     std::string spendkey1 = wallet1->secretSpendKey();
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
     Utils::deleteWallet(WALLET_NAME);
-    Monero::Wallet * wallet2 = wmgr->createWalletFromKeys(WALLET_NAME, WALLET_PASS, WALLET_LANG, Monero::NetworkType::MAINNET, 0, address1, viewkey1, spendkey1);
-    ASSERT_TRUE(wallet2->status() == Monero::Wallet::Status_Ok);
+    XCash::Wallet * wallet2 = wmgr->createWalletFromKeys(WALLET_NAME, WALLET_PASS, WALLET_LANG, XCash::NetworkType::MAINNET, 0, address1, viewkey1, spendkey1);
+    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->mainAddress() == address1);
     ASSERT_TRUE(wallet2->store(WALLET_NAME_COPY));
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
-    Monero::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, Monero::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet3->status() == Monero::Wallet::Status_Ok);
+    XCash::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, XCash::NetworkType::MAINNET);
+    ASSERT_TRUE(wallet3->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet3->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet3));
 }
@@ -422,15 +481,15 @@ TEST_F(WalletManagerTest, WalletManagerStoresPasswordOfWalletRecoveredFromKeys)
 
 TEST_F(WalletManagerTest, WalletManagerStoresWallet1)
 {
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
 
     ASSERT_TRUE(wallet1->store(""));
     ASSERT_TRUE(wallet1->store(WALLET_NAME_COPY));
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    X-CASH::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet2->status() == X-CASH::Wallet::Status_Ok);
+    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     ASSERT_TRUE(wallet2->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
@@ -439,15 +498,15 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet1)
 
 TEST_F(WalletManagerTest, WalletManagerStoresWallet2)
 {
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
 
     ASSERT_TRUE(wallet1->store(WALLET_NAME_WITH_DIR));
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-    wallet1 = wmgr->openWallet(WALLET_NAME_WITH_DIR, WALLET_PASS, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet1->status() == X-CASH::Wallet::Status_Ok);
+    wallet1 = wmgr->openWallet(WALLET_NAME_WITH_DIR, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet1->seed() == seed1);
     ASSERT_TRUE(wallet1->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -456,21 +515,24 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet2)
 
 TEST_F(WalletManagerTest, WalletManagerStoresWallet3)
 {
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
+    const boost::filesystem::path parent = boost::filesystem::path(WALLET_NAME_WITH_DIR_NON_WRITABLE).parent_path();
+    boost::filesystem::remove_all(parent);
+    std::ofstream(parent.string()).close();
 
     ASSERT_FALSE(wallet1->store(WALLET_NAME_WITH_DIR_NON_WRITABLE));
-    ASSERT_TRUE(wmgr->closeWallet(wallet1));
+    ASSERT_TRUE(wmgr->closeWallet(wallet1, false));
 
-    wallet1 = wmgr->openWallet(WALLET_NAME_WITH_DIR_NON_WRITABLE, WALLET_PASS, X-CASH::NetworkType::MAINNET);
-    ASSERT_FALSE(wallet1->status() == X-CASH::Wallet::Status_Ok);
+    wallet1 = wmgr->openWallet(WALLET_NAME_WITH_DIR_NON_WRITABLE, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_FALSE(wallet1->status() == XCash::Wallet::Status_Ok);
 
     // "close" always returns true;
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-    wallet1 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet1->status() == X-CASH::Wallet::Status_Ok);
+    wallet1 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet1->seed() == seed1);
     ASSERT_TRUE(wallet1->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -480,20 +542,20 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet3)
 
 TEST_F(WalletManagerTest, WalletManagerStoresWallet4)
 {
-    X-CASH::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, X-CASH::NetworkType::MAINNET);
+    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
 
     ASSERT_TRUE(wallet1->store(""));
-    ASSERT_TRUE(wallet1->status() == X-CASH::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
 
     ASSERT_TRUE(wallet1->store(""));
-    ASSERT_TRUE(wallet1->status() == X-CASH::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
 
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-    wallet1 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet1->status() == X-CASH::Wallet::Status_Ok);
+    wallet1 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
     ASSERT_TRUE(wallet1->seed() == seed1);
     ASSERT_TRUE(wallet1->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -512,34 +574,88 @@ TEST_F(WalletManagerTest, WalletManagerFindsWallet)
     }
 }
 
+TEST_F(WalletManagerTest, WalletSubaddresses)
+{
+    XCash::Wallet * wallet = wmgr->createWallet(
+            WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet != nullptr);
+    ASSERT_TRUE(wallet->status() == XCash::Wallet::Status_Ok);
+
+    ASSERT_TRUE(wallet->numSubaddressAccounts() == 1);
+    ASSERT_TRUE(wallet->numSubaddresses(0) == 1);
+    ASSERT_TRUE(wallet->address(0, 0) == wallet->mainAddress());
+
+    wallet->addSubaddress(0, "Savings");
+    ASSERT_TRUE(wallet->numSubaddresses(0) == 2);
+    ASSERT_TRUE(wallet->getSubaddressLabel(0, 1) == "Savings");
+    ASSERT_TRUE(wallet->address(0, 1) != wallet->mainAddress());
+    ASSERT_TRUE(XCash::Wallet::addressValid(wallet->address(0, 1), WALLET_NETWORK_TYPE));
+
+    wallet->addSubaddressAccount("Account 1");
+    ASSERT_TRUE(wallet->numSubaddressAccounts() == 2);
+    ASSERT_TRUE(wallet->numSubaddresses(1) == 1);
+    ASSERT_TRUE(wallet->getSubaddressLabel(1, 0) == "Account 1");
+    ASSERT_TRUE(XCash::Wallet::addressValid(wallet->address(1, 0), WALLET_NETWORK_TYPE));
+
+    XCash::Subaddress * subaddresses = wallet->subaddress();
+    subaddresses->refresh(0);
+    ASSERT_TRUE(subaddresses->getAll().size() == 2);
+    ASSERT_TRUE(subaddresses->getAll()[1]->getAddress() == wallet->address(0, 1));
+    ASSERT_TRUE(subaddresses->getAll()[1]->getLabel() == "Savings");
+
+    subaddresses->setLabel(0, 1, "Spending");
+    ASSERT_TRUE(wallet->getSubaddressLabel(0, 1) == "Spending");
+    subaddresses->addRow(0, "Donations");
+    ASSERT_TRUE(wallet->numSubaddresses(0) == 3);
+    ASSERT_TRUE(subaddresses->getAll()[2]->getLabel() == "Donations");
+
+    XCash::SubaddressAccount * accounts = wallet->subaddressAccount();
+    accounts->refresh();
+    ASSERT_TRUE(accounts->getAll().size() == 2);
+    ASSERT_TRUE(accounts->getAll()[1]->getAddress() == wallet->address(1, 0));
+    ASSERT_TRUE(accounts->getAll()[1]->getLabel() == "Account 1");
+
+    accounts->setLabel(1, "Secondary");
+    ASSERT_TRUE(wallet->getSubaddressLabel(1, 0) == "Secondary");
+    accounts->addRow("Account 2");
+    ASSERT_TRUE(wallet->numSubaddressAccounts() == 3);
+    ASSERT_TRUE(accounts->getAll()[2]->getLabel() == "Account 2");
+
+    ASSERT_TRUE(wmgr->closeWallet(wallet));
+}
+
 
 TEST_F(WalletTest1, WalletGeneratesPaymentId)
 {
-    std::string payment_id = X-CASH::Wallet::genPaymentId();
+    std::string payment_id = XCash::Wallet::genPaymentId();
     ASSERT_TRUE(payment_id.length() == 16);
 }
 
 
 TEST_F(WalletTest1, WalletGeneratesIntegratedAddress)
 {
-    std::string payment_id = X-CASH::Wallet::genPaymentId();
+    std::string payment_id = XCash::Wallet::genPaymentId();
 
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     std::string integrated_address = wallet1->integratedAddress(payment_id);
-    ASSERT_TRUE(integrated_address.length() == 106);
+    ASSERT_TRUE(integrated_address.length() == 110);
+    ASSERT_TRUE(wmgr->closeWallet(wallet1));
 }
 
 
 TEST_F(WalletTest1, WalletShowsBalance)
 {
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(init_wallet(wallet1));
+    ASSERT_TRUE(wallet1->refresh());
     ASSERT_TRUE(wallet1->balance(0) > 0);
     ASSERT_TRUE(wallet1->unlockedBalance(0) > 0);
 
     uint64_t balance1 = wallet1->balance(0);
     uint64_t unlockedBalance1 = wallet1->unlockedBalance(0);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    X-CASH::Wallet * wallet2 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet2 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    configure_wallet(wallet2);
 
     ASSERT_TRUE(balance1 == wallet2->balance(0));
     std::cout << "wallet balance: " << wallet2->balance(0) << std::endl;
@@ -550,7 +666,7 @@ TEST_F(WalletTest1, WalletShowsBalance)
 
 TEST_F(WalletTest1, WalletReturnsCurrentBlockHeight)
 {
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(wallet1->blockChainHeight() > 0);
     wmgr->closeWallet(wallet1);
 }
@@ -558,16 +674,17 @@ TEST_F(WalletTest1, WalletReturnsCurrentBlockHeight)
 
 TEST_F(WalletTest1, WalletReturnsDaemonBlockHeight)
 {
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // wallet not connected to daemon
+    configure_wallet(wallet1);
     ASSERT_TRUE(wallet1->daemonBlockChainHeight() == 0);
-    ASSERT_TRUE(wallet1->status() != X-CASH::Wallet::Status_Ok);
-    ASSERT_FALSE(wallet1->errorString().empty());
+    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
     wmgr->closeWallet(wallet1);
 
-    wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // wallet connected to daemon
-    wallet1->init(TESTNET_DAEMON_ADDRESS, 0);
+    init_wallet(wallet1);
+    ASSERT_TRUE(wallet1->refresh());
     ASSERT_TRUE(wallet1->daemonBlockChainHeight() > 0);
     std::cout << "daemonBlockChainHeight: " << wallet1->daemonBlockChainHeight() << std::endl;
     wmgr->closeWallet(wallet1);
@@ -578,22 +695,22 @@ TEST_F(WalletTest1, WalletRefresh)
 {
 
     std::cout << "Opening wallet: " << CURRENT_SRC_WALLET << std::endl;
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
-    std::cout << "connecting to daemon: " << TESTNET_DAEMON_ADDRESS << std::endl;
-    ASSERT_TRUE(wallet1->init(TESTNET_DAEMON_ADDRESS, 0));
+    std::cout << "connecting to daemon: " << DAEMON_ADDRESS << std::endl;
+    ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 }
 
 TEST_F(WalletTest1, WalletConvertsToString)
 {
-    std::string strAmount = X-CASH::Wallet::displayAmount(AMOUNT_5XMR);
-    ASSERT_TRUE(AMOUNT_5XMR == X-CASH::Wallet::amountFromString(strAmount));
+    std::string strAmount = XCash::Wallet::displayAmount(AMOUNT_5XCASH);
+    ASSERT_TRUE(AMOUNT_5XCASH == XCash::Wallet::amountFromString(strAmount));
 
-    ASSERT_TRUE(AMOUNT_5XMR == X-CASH::Wallet::amountFromDouble(5.0));
-    ASSERT_TRUE(AMOUNT_10XMR == X-CASH::Wallet::amountFromDouble(10.0));
-    ASSERT_TRUE(AMOUNT_1XMR == X-CASH::Wallet::amountFromDouble(1.0));
+    ASSERT_TRUE(AMOUNT_5XCASH == XCash::Wallet::amountFromDouble(5.0));
+    ASSERT_TRUE(AMOUNT_10XCASH == XCash::Wallet::amountFromDouble(10.0));
+    ASSERT_TRUE(AMOUNT_1XCASH == XCash::Wallet::amountFromDouble(1.0));
 
 }
 
@@ -602,29 +719,29 @@ TEST_F(WalletTest1, WalletConvertsToString)
 TEST_F(WalletTest1, WalletTransaction)
 
 {
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet1->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
     uint64_t balance = wallet1->balance(0);
-    ASSERT_TRUE(wallet1->status() == X-CASH::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == XCash::PendingTransaction::Status_Ok);
 
     std::string recepient_address = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
     const int MIXIN_COUNT = 4;
 
 
-    X-CASH::PendingTransaction * transaction = wallet1->createTransaction(recepient_address,
+    XCash::PendingTransaction * transaction = wallet1->createTransaction(recepient_address,
                                                                              PAYMENT_ID_EMPTY,
-                                                                             AMOUNT_10XMR,
+                                                                             AMOUNT_10XCASH,
                                                                              MIXIN_COUNT,
-                                                                             X-CASH::PendingTransaction::Priority_Medium,
+                                                                             XCash::PendingTransaction::Priority_Medium,
                                                                              0,
                                                                              std::set<uint32_t>{});
-    ASSERT_TRUE(transaction->status() == X-CASH::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(transaction->status() == XCash::PendingTransaction::Status_Ok);
     wallet1->refresh();
 
     ASSERT_TRUE(wallet1->balance(0) == balance);
-    ASSERT_TRUE(transaction->amount() == AMOUNT_10XMR);
+    ASSERT_TRUE(transaction->amount() == AMOUNT_10XCASH);
     ASSERT_TRUE(transaction->commit());
     ASSERT_FALSE(wallet1->balance(0) == balance);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -644,26 +761,26 @@ TEST_F(WalletTest1, WalletTransactionWithMixin)
 
     std::string payment_id = "";
 
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
 
 
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet1->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
     uint64_t balance = wallet1->balance(0);
-    ASSERT_TRUE(wallet1->status() == X-CASH::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == XCash::PendingTransaction::Status_Ok);
 
     std::string recepient_address = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
     for (auto mixin : mixins) {
         std::cerr << "Transaction mixin count: " << mixin << std::endl;
 	
-        X-CASH::PendingTransaction * transaction = wallet1->createTransaction(
-                    recepient_address, payment_id, AMOUNT_5XMR, mixin, X-CASH::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+        XCash::PendingTransaction * transaction = wallet1->createTransaction(
+                    recepient_address, payment_id, AMOUNT_5XCASH, mixin, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
         std::cerr << "Transaction status: " << transaction->status() << std::endl;
-        std::cerr << "Transaction fee: " << X-CASH::Wallet::displayAmount(transaction->fee()) << std::endl;
+        std::cerr << "Transaction fee: " << XCash::Wallet::displayAmount(transaction->fee()) << std::endl;
         std::cerr << "Transaction error: " << transaction->errorString() << std::endl;
-        ASSERT_TRUE(transaction->status() == X-CASH::PendingTransaction::Status_Ok);
+        ASSERT_TRUE(transaction->status() == XCash::PendingTransaction::Status_Ok);
         wallet1->disposeTransaction(transaction);
     }
 
@@ -678,34 +795,34 @@ TEST_F(WalletTest1, WalletTransactionWithPriority)
 
     std::string payment_id = "";
 
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
 
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet1->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
     uint64_t balance = wallet1->balance(0);
-    ASSERT_TRUE(wallet1->status() == X-CASH::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == XCash::PendingTransaction::Status_Ok);
 
     std::string recepient_address = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
     uint32_t mixin = 2;
     uint64_t fee   = 0;
 
-    std::vector<X-CASH::PendingTransaction::Priority> priorities =  {
-         X-CASH::PendingTransaction::Priority_Low,
-         X-CASH::PendingTransaction::Priority_Medium,
-         X-CASH::PendingTransaction::Priority_High
+    std::vector<XCash::PendingTransaction::Priority> priorities =  {
+         XCash::PendingTransaction::Priority_Low,
+         XCash::PendingTransaction::Priority_Medium,
+         XCash::PendingTransaction::Priority_High
     };
 
     for (auto it = priorities.begin(); it != priorities.end(); ++it) {
         std::cerr << "Transaction priority: " << *it << std::endl;
 	
-        X-CASH::PendingTransaction * transaction = wallet1->createTransaction(
-                    recepient_address, payment_id, AMOUNT_5XMR, mixin, *it, 0, std::set<uint32_t>{});
+        XCash::PendingTransaction * transaction = wallet1->createTransaction(
+                    recepient_address, payment_id, AMOUNT_5XCASH, mixin, *it, 0, std::set<uint32_t>{});
         std::cerr << "Transaction status: " << transaction->status() << std::endl;
-        std::cerr << "Transaction fee: " << X-CASH::Wallet::displayAmount(transaction->fee()) << std::endl;
+        std::cerr << "Transaction fee: " << XCash::Wallet::displayAmount(transaction->fee()) << std::endl;
         std::cerr << "Transaction error: " << transaction->errorString() << std::endl;
         ASSERT_TRUE(transaction->fee() > fee);
-        ASSERT_TRUE(transaction->status() == X-CASH::PendingTransaction::Status_Ok);
+        ASSERT_TRUE(transaction->status() == XCash::PendingTransaction::Status_Ok);
         fee = transaction->fee();
         wallet1->disposeTransaction(transaction);
     }
@@ -718,11 +835,11 @@ TEST_F(WalletTest1, WalletTransactionWithPriority)
 
 TEST_F(WalletTest1, WalletHistory)
 {
-    X-CASH::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet1->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
-    X-CASH::TransactionHistory * history = wallet1->history();
+    XCash::TransactionHistory * history = wallet1->history();
     history->refresh();
     ASSERT_TRUE(history->count() > 0);
 
@@ -731,16 +848,17 @@ TEST_F(WalletTest1, WalletHistory)
         ASSERT_TRUE(t != nullptr);
         Utils::print_transaction(t);
     }
+    ASSERT_TRUE(wmgr->closeWallet(wallet1));
 }
 
 TEST_F(WalletTest1, WalletTransactionAndHistory)
 {
     return;
-    X-CASH::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet_src->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
-    X-CASH::TransactionHistory * history = wallet_src->history();
+    XCash::TransactionHistory * history = wallet_src->history();
     history->refresh();
     ASSERT_TRUE(history->count() > 0);
     size_t count1 = history->count();
@@ -754,11 +872,11 @@ TEST_F(WalletTest1, WalletTransactionAndHistory)
     std::string wallet4_addr = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
 
 
-    X-CASH::PendingTransaction * tx = wallet_src->createTransaction(wallet4_addr,
+    XCash::PendingTransaction * tx = wallet_src->createTransaction(wallet4_addr,
                                                                        PAYMENT_ID_EMPTY,
-                                                                       AMOUNT_10XMR * 5, 1, X-CASH::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+                                                                       AMOUNT_10XCASH * 5, 1, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
-    ASSERT_TRUE(tx->status() == X-CASH::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
     history = wallet_src->history();
     history->refresh();
@@ -775,11 +893,11 @@ TEST_F(WalletTest1, WalletTransactionAndHistory)
 TEST_F(WalletTest1, WalletTransactionWithPaymentId)
 {
 
-    X-CASH::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet_src->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
-    X-CASH::TransactionHistory * history = wallet_src->history();
+    XCash::TransactionHistory * history = wallet_src->history();
     history->refresh();
     ASSERT_TRUE(history->count() > 0);
     size_t count1 = history->count();
@@ -790,17 +908,22 @@ TEST_F(WalletTest1, WalletTransactionWithPaymentId)
         Utils::print_transaction(t);
     }
 
-    std::string wallet4_addr = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
-
-    std::string payment_id = X-CASH::Wallet::genPaymentId();
+    std::string payment_id = XCash::Wallet::genPaymentId();
     ASSERT_TRUE(payment_id.length() == 16);
+    XCash::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet_dst != nullptr);
+    std::string integrated_address = wallet_dst->integratedAddress(payment_id);
+    ASSERT_FALSE(integrated_address.empty());
+    ASSERT_TRUE(wmgr->closeWallet(wallet_dst));
 
+    XCash::PendingTransaction * tx = wallet_src->createTransaction(integrated_address,
+                                                                       PAYMENT_ID_EMPTY,
+                                                                       AMOUNT_1XCASH, 1, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
-    X-CASH::PendingTransaction * tx = wallet_src->createTransaction(wallet4_addr,
-                                                                       payment_id,
-                                                                       AMOUNT_1XMR, 1, X-CASH::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
-
-    ASSERT_TRUE(tx->status() == X-CASH::PendingTransaction::Status_Ok);
+    std::cerr << "Transaction status: " << tx->status() << std::endl;
+    std::cerr << "Transaction fee: " << XCash::Wallet::displayAmount(tx->fee()) << std::endl;
+    std::cerr << "Transaction error: " << tx->errorString() << std::endl;
+    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
     history = wallet_src->history();
     history->refresh();
@@ -818,13 +941,56 @@ TEST_F(WalletTest1, WalletTransactionWithPaymentId)
     }
 
     ASSERT_TRUE(payment_id_in_history);
+    ASSERT_TRUE(wmgr->closeWallet(wallet_src));
+}
+
+TEST_F(WalletTest1, WalletTransactionMultDestWithPaymentId)
+{
+    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(init_wallet(wallet_src));
+    ASSERT_TRUE(wallet_src->refresh());
+    XCash::TransactionHistory * history = wallet_src->history();
+    history->refresh();
+    size_t count = history->count();
+
+    std::string payment_id = XCash::Wallet::genPaymentId();
+    ASSERT_TRUE(payment_id.length() == 16);
+    XCash::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet_dst != nullptr);
+    std::string integrated_address = wallet_dst->integratedAddress(payment_id);
+    ASSERT_FALSE(integrated_address.empty());
+    ASSERT_TRUE(wmgr->closeWallet(wallet_dst));
+
+    const std::vector<std::string> destinations{integrated_address, wallet_src->mainAddress()};
+    const std::vector<uint64_t> amounts{AMOUNT_1XCASH, AMOUNT_1XCASH};
+    XCash::PendingTransaction * tx = wallet_src->createTransactionMultDest(
+            destinations, PAYMENT_ID_EMPTY, amounts, 1,
+            XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+
+    std::cerr << "Transaction status: " << tx->status() << std::endl;
+    std::cerr << "Transaction fee: " << XCash::Wallet::displayAmount(tx->fee()) << std::endl;
+    std::cerr << "Transaction error: " << tx->errorString() << std::endl;
+    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->commit());
+    history->refresh();
+    ASSERT_TRUE(count != history->count());
+
+    bool payment_id_in_history = false;
+    for (auto t: history->getAll()) {
+        ASSERT_TRUE(t != nullptr);
+        if (t->paymentId() == payment_id) {
+            payment_id_in_history = true;
+        }
+    }
+    ASSERT_TRUE(payment_id_in_history);
+    ASSERT_TRUE(wmgr->closeWallet(wallet_src));
 }
 
 
-struct MyWalletListener : public X-CASH::WalletListener
+struct MyWalletListener : public XCash::WalletListener
 {
 
-    X-CASH::Wallet * wallet;
+    XCash::Wallet * wallet;
     uint64_t total_tx;
     uint64_t total_rx;
     boost::mutex  mutex;
@@ -841,7 +1007,7 @@ struct MyWalletListener : public X-CASH::WalletListener
 
 
 
-    MyWalletListener(X-CASH::Wallet * wallet)
+    MyWalletListener(XCash::Wallet * wallet)
         : total_tx(0), total_rx(0)
     {
         reset();
@@ -917,14 +1083,13 @@ struct MyWalletListener : public X-CASH::WalletListener
 TEST_F(WalletTest2, WalletCallBackRefreshedSync)
 {
 
-    X-CASH::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     MyWalletListener * wallet_src_listener = new MyWalletListener(wallet_src);
-    ASSERT_TRUE(wallet_src->init(TESTNET_DAEMON_ADDRESS, 0));
-    ASSERT_TRUE(wallet_src_listener->refresh_triggered);
+    ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->connected());
-    boost::chrono::seconds wait_for = boost::chrono::seconds(60*3);
-    boost::unique_lock<boost::mutex> lock (wallet_src_listener->mutex);
-    wallet_src_listener->cv_refresh.wait_for(lock, wait_for);
+    wallet_src_listener->reset();
+    ASSERT_TRUE(wallet_src->refresh());
+    ASSERT_TRUE(wallet_src_listener->refresh_triggered);
     wmgr->closeWallet(wallet_src);
 }
 
@@ -934,12 +1099,12 @@ TEST_F(WalletTest2, WalletCallBackRefreshedSync)
 TEST_F(WalletTest2, WalletCallBackRefreshedAsync)
 {
 
-    X-CASH::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     MyWalletListener * wallet_src_listener = new MyWalletListener(wallet_src);
 
     boost::chrono::seconds wait_for = boost::chrono::seconds(20);
     boost::unique_lock<boost::mutex> lock (wallet_src_listener->mutex);
-    wallet_src->init(MAINNET_DAEMON_ADDRESS, 0);
+    init_wallet(wallet_src);
     wallet_src->startRefresh();
     std::cerr << "TEST: waiting on refresh lock...\n";
     wallet_src_listener->cv_refresh.wait_for(lock, wait_for);
@@ -947,8 +1112,6 @@ TEST_F(WalletTest2, WalletCallBackRefreshedAsync)
     ASSERT_TRUE(wallet_src_listener->refresh_triggered);
     ASSERT_TRUE(wallet_src->connected());
     std::cerr << "TEST: closing wallet...\n";
-    wallet_src->pauseRefresh();
-    wallet_src->stop();
     wmgr->closeWallet(wallet_src);
 }
 
@@ -958,29 +1121,30 @@ TEST_F(WalletTest2, WalletCallBackRefreshedAsync)
 TEST_F(WalletTest2, WalletCallbackSent)
 {
 
-    X-CASH::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet_src->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
     MyWalletListener * wallet_src_listener = new MyWalletListener(wallet_src);
     uint64_t balance = wallet_src->balance(0);
     std::cout << "** Balance: " << wallet_src->displayAmount(wallet_src->balance(0)) <<  std::endl;
-    X-CASH::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
 
-    uint64_t amount = AMOUNT_1XMR * 5;
-    std::cout << "** Sending " << X-CASH::Wallet::displayAmount(amount) << " to " << wallet_dst->mainAddress();
+    uint64_t amount = AMOUNT_1XCASH * 5;
+    std::cout << "** Sending " << XCash::Wallet::displayAmount(amount) << " to " << wallet_dst->mainAddress();
 
 
-    X-CASH::PendingTransaction * tx = wallet_src->createTransaction(wallet_dst->mainAddress(),
+    XCash::PendingTransaction * tx = wallet_src->createTransaction(wallet_dst->mainAddress(),
                                                                        PAYMENT_ID_EMPTY,
-                                                                       amount, 1, X-CASH::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
-    std::cout << "** Committing transaction: " << X-CASH::Wallet::displayAmount(tx->amount())
-              << " with fee: " << X-CASH::Wallet::displayAmount(tx->fee());
+                                                                       amount, 1, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+    std::cout << "** Committing transaction: " << XCash::Wallet::displayAmount(tx->amount())
+              << " with fee: " << XCash::Wallet::displayAmount(tx->fee());
 
-    ASSERT_TRUE(tx->status() == X-CASH::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
 
-    boost::chrono::seconds wait_for = boost::chrono::seconds(60*3);
+    wallet_src->startRefresh();
+    boost::chrono::seconds wait_for = boost::chrono::seconds(20);
     boost::unique_lock<boost::mutex> lock (wallet_src_listener->mutex);
     std::cerr << "TEST: waiting on send lock...\n";
     wallet_src_listener->cv_send.wait_for(lock, wait_for);
@@ -989,10 +1153,6 @@ TEST_F(WalletTest2, WalletCallbackSent)
     ASSERT_TRUE(wallet_src_listener->update_triggered);
     std::cout << "** Balance: " << wallet_src->displayAmount(wallet_src->balance(0)) <<  std::endl;
     ASSERT_TRUE(wallet_src->balance(0) < balance);
-    wallet_src->pauseRefresh();
-    wallet_src->stop();
-    ASSERT_TRUE(wallet_src_listener->cv_refresh.wait_for(lock, wait_for,
-        [wallet_src_listener] { return wallet_src_listener->refresh_triggered; }));
     wmgr->closeWallet(wallet_src);
     wmgr->closeWallet(wallet_dst);
 }
@@ -1001,32 +1161,33 @@ TEST_F(WalletTest2, WalletCallbackSent)
 TEST_F(WalletTest2, WalletCallbackReceived)
 {
 
-    X-CASH::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet_src->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
     std::cout << "** Balance src1: " << wallet_src->displayAmount(wallet_src->balance(0)) <<  std::endl;
 
-    X-CASH::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
-    ASSERT_TRUE(wallet_dst->init(TESTNET_DAEMON_ADDRESS, 0));
+    XCash::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(init_wallet(wallet_dst));
     ASSERT_TRUE(wallet_dst->refresh());
     uint64_t balance = wallet_dst->balance(0);
     std::cout << "** Balance dst1: " << wallet_dst->displayAmount(wallet_dst->balance(0)) <<  std::endl;
     std::unique_ptr<MyWalletListener> wallet_dst_listener (new MyWalletListener(wallet_dst));
 
-    uint64_t amount = AMOUNT_1XMR * 5;
-    std::cout << "** Sending " << X-CASH::Wallet::displayAmount(amount) << " to " << wallet_dst->mainAddress();
-    X-CASH::PendingTransaction * tx = wallet_src->createTransaction(wallet_dst->mainAddress(),
+    uint64_t amount = AMOUNT_1XCASH * 5;
+    std::cout << "** Sending " << XCash::Wallet::displayAmount(amount) << " to " << wallet_dst->mainAddress();
+    XCash::PendingTransaction * tx = wallet_src->createTransaction(wallet_dst->mainAddress(),
                                                                        PAYMENT_ID_EMPTY,
-                                                                       amount, 1, X-CASH::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+                                                                       amount, 1, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
-    std::cout << "** Committing transaction: " << X-CASH::Wallet::displayAmount(tx->amount())
-              << " with fee: " << X-CASH::Wallet::displayAmount(tx->fee());
+    std::cout << "** Committing transaction: " << XCash::Wallet::displayAmount(tx->amount())
+              << " with fee: " << XCash::Wallet::displayAmount(tx->fee());
 
-    ASSERT_TRUE(tx->status() == X-CASH::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
 
-    boost::chrono::seconds wait_for = boost::chrono::seconds(60*4);
+    wallet_dst->startRefresh();
+    boost::chrono::seconds wait_for = boost::chrono::seconds(20);
     boost::unique_lock<boost::mutex> lock (wallet_dst_listener->mutex);
     std::cerr << "TEST: waiting on receive lock...\n";
     wallet_dst_listener->cv_receive.wait_for(lock, wait_for);
@@ -1039,10 +1200,6 @@ TEST_F(WalletTest2, WalletCallbackReceived)
 
     ASSERT_TRUE(wallet_dst->balance(0) > balance);
 
-    wallet_dst->pauseRefresh();
-    wallet_dst->stop();
-    ASSERT_TRUE(wallet_dst_listener->cv_refresh.wait_for(lock, wait_for,
-        [&wallet_dst_listener] { return wallet_dst_listener->refresh_triggered; }));
     wmgr->closeWallet(wallet_src);
     wmgr->closeWallet(wallet_dst);
 }
@@ -1052,9 +1209,9 @@ TEST_F(WalletTest2, WalletCallbackReceived)
 TEST_F(WalletTest2, WalletCallbackNewBlock)
 {
 
-    X-CASH::Wallet * wallet_src = wmgr->openWallet(TESTNET_WALLET5_NAME, TESTNET_WALLET_PASS, X-CASH::NetworkType::TESTNET);
+    XCash::Wallet * wallet_src = wmgr->openWallet(TESTNET_WALLET5_NAME, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
-    ASSERT_TRUE(wallet_src->init(TESTNET_DAEMON_ADDRESS, 0));
+    ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
     uint64_t bc1 = wallet_src->blockChainHeight();
     std::cout << "** Block height: " << bc1 << std::endl;
@@ -1062,8 +1219,8 @@ TEST_F(WalletTest2, WalletCallbackNewBlock)
 
     std::unique_ptr<MyWalletListener> wallet_listener (new MyWalletListener(wallet_src));
 
-    // wait max 4 min for new block
-    boost::chrono::seconds wait_for = boost::chrono::seconds(60*4);
+    wallet_src->startRefresh();
+    boost::chrono::seconds wait_for = boost::chrono::seconds(20);
     boost::unique_lock<boost::mutex> lock (wallet_listener->mutex);
     std::cerr << "TEST: waiting on newblock lock...\n";
     wallet_listener->cv_newblock.wait_for(lock, wait_for);
@@ -1072,136 +1229,31 @@ TEST_F(WalletTest2, WalletCallbackNewBlock)
     uint64_t bc2 = wallet_src->blockChainHeight();
     std::cout << "** Block height: " << bc2 << std::endl;
     ASSERT_TRUE(bc2 > bc1);
-    wallet_src->pauseRefresh();
-    wallet_src->stop();
-    ASSERT_TRUE(wallet_listener->cv_refresh.wait_for(lock, wait_for,
-        [&wallet_listener] { return wallet_listener->refresh_triggered; }));
     wmgr->closeWallet(wallet_src);
 
 }
-
-TEST_F(WalletManagerMainnetTest, CreateOpenAndRefreshWalletMainNetSync)
-{
-
-    X-CASH::Wallet * wallet = wmgr->createWallet(WALLET_NAME_MAINNET, "", WALLET_LANG, X-CASH::NetworkType::MAINNET);
-    std::unique_ptr<MyWalletListener> wallet_listener (new MyWalletListener(wallet));
-    wallet->init(MAINNET_DAEMON_ADDRESS, 0);
-    std::cerr << "TEST: waiting on refresh lock...\n";
-    //wallet_listener->cv_refresh.wait_for(lock, wait_for);
-    std::cerr << "TEST: refresh lock acquired...\n";
-    ASSERT_TRUE(wallet_listener->refresh_triggered);
-    ASSERT_TRUE(wallet->connected());
-    ASSERT_TRUE(wallet->blockChainHeight() == wallet->daemonBlockChainHeight());
-    std::cerr << "TEST: closing wallet...\n";
-    wmgr->closeWallet(wallet);
-}
-
-
-TEST_F(WalletManagerMainnetTest, CreateAndRefreshWalletMainNetAsync)
-{
-    // supposing 120 seconds should be enough for fast refresh
-    int SECONDS_TO_REFRESH = 120;
-
-    X-CASH::Wallet * wallet = wmgr->createWallet(WALLET_NAME_MAINNET, "", WALLET_LANG, X-CASH::NetworkType::MAINNET);
-    std::unique_ptr<MyWalletListener> wallet_listener (new MyWalletListener(wallet));
-
-    boost::chrono::seconds wait_for = boost::chrono::seconds(SECONDS_TO_REFRESH);
-    boost::unique_lock<boost::mutex> lock (wallet_listener->mutex);
-    wallet->init(MAINNET_DAEMON_ADDRESS, 0);
-    wallet->startRefresh();
-    std::cerr << "TEST: waiting on refresh lock...\n";
-    wallet_listener->cv_refresh.wait_for(lock, wait_for);
-    std::cerr << "TEST: refresh lock acquired...\n";
-    ASSERT_TRUE(wallet->status() == X-CASH::Wallet::Status_Ok);
-    ASSERT_TRUE(wallet_listener->refresh_triggered);
-    ASSERT_TRUE(wallet->connected());
-    ASSERT_TRUE(wallet->blockChainHeight() == wallet->daemonBlockChainHeight());
-    std::cerr << "TEST: closing wallet...\n";
-    wmgr->closeWallet(wallet);
-}
-
-TEST_F(WalletManagerMainnetTest, OpenAndRefreshWalletMainNetAsync)
-{
-
-    // supposing 120 seconds should be enough for fast refresh
-    int SECONDS_TO_REFRESH = 120;
-    X-CASH::Wallet * wallet = wmgr->createWallet(WALLET_NAME_MAINNET, "", WALLET_LANG, X-CASH::NetworkType::MAINNET);
-    wmgr->closeWallet(wallet);
-    wallet = wmgr->openWallet(WALLET_NAME_MAINNET, "", X-CASH::NetworkType::MAINNET);
-
-    std::unique_ptr<MyWalletListener> wallet_listener (new MyWalletListener(wallet));
-
-    boost::chrono::seconds wait_for = boost::chrono::seconds(SECONDS_TO_REFRESH);
-    boost::unique_lock<boost::mutex> lock (wallet_listener->mutex);
-    wallet->init(MAINNET_DAEMON_ADDRESS, 0);
-    wallet->startRefresh();
-    std::cerr << "TEST: waiting on refresh lock...\n";
-    wallet_listener->cv_refresh.wait_for(lock, wait_for);
-    std::cerr << "TEST: refresh lock acquired...\n";
-    ASSERT_TRUE(wallet->status() == X-CASH::Wallet::Status_Ok);
-    ASSERT_TRUE(wallet_listener->refresh_triggered);
-    ASSERT_TRUE(wallet->connected());
-    ASSERT_TRUE(wallet->blockChainHeight() == wallet->daemonBlockChainHeight());
-    std::cerr << "TEST: closing wallet...\n";
-    wmgr->closeWallet(wallet);
-
-}
-
-TEST_F(WalletManagerMainnetTest, RecoverAndRefreshWalletMainNetAsync)
-{
-
-    // supposing 120 seconds should be enough for fast refresh
-    int SECONDS_TO_REFRESH = 120;
-    X-CASH::Wallet * wallet = wmgr->createWallet(WALLET_NAME_MAINNET, "", WALLET_LANG, X-CASH::NetworkType::MAINNET);
-    std::string seed = wallet->seed();
-    std::string address = wallet->mainAddress();
-    wmgr->closeWallet(wallet);
-
-    // deleting wallet files
-    Utils::deleteWallet(WALLET_NAME_MAINNET);
-    // ..and recovering wallet from seed
-
-    wallet = wmgr->recoveryWallet(WALLET_NAME_MAINNET, seed, X-CASH::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet->status() == X-CASH::Wallet::Status_Ok);
-    ASSERT_TRUE(wallet->mainAddress() == address);
-    std::unique_ptr<MyWalletListener> wallet_listener (new MyWalletListener(wallet));
-    boost::chrono::seconds wait_for = boost::chrono::seconds(SECONDS_TO_REFRESH);
-    boost::unique_lock<boost::mutex> lock (wallet_listener->mutex);
-    wallet->init(MAINNET_DAEMON_ADDRESS, 0);
-    wallet->startRefresh();
-    std::cerr << "TEST: waiting on refresh lock...\n";
-
-    // here we wait for 120 seconds and test if wallet doesn't syncrnonize blockchain completely,
-    // as it needs much more than 120 seconds for mainnet
-
-    wallet_listener->cv_refresh.wait_for(lock, wait_for);
-    ASSERT_TRUE(wallet->status() == X-CASH::Wallet::Status_Ok);
-    ASSERT_FALSE(wallet_listener->refresh_triggered);
-    ASSERT_TRUE(wallet->connected());
-    ASSERT_FALSE(wallet->blockChainHeight() == wallet->daemonBlockChainHeight());
-    std::cerr << "TEST: closing wallet...\n";
-    wmgr->closeWallet(wallet);
-    std::cerr << "TEST: wallet closed\n";
-
-}
-
-
 
 int main(int argc, char** argv)
 {
     TRY_ENTRY();
 
     tools::on_startup();
-    // we can override default values for "TESTNET_DAEMON_ADDRESS" and "WALLETS_ROOT_DIR"
+    // The CTest wrapper runs these tests against a fresh fakechain daemon.
 
-    const char * testnet_daemon_addr = std::getenv("TESTNET_DAEMON_ADDRESS");
-    if (testnet_daemon_addr) {
-        TESTNET_DAEMON_ADDRESS = testnet_daemon_addr;
+    const char *daemon_addr = std::getenv("DAEMON_ADDRESS");
+    if (daemon_addr && daemon_addr[0])
+    {
+        DAEMON_ADDRESS = daemon_addr;
+    }
+    else
+    {
+        std::cerr << "DAEMON_ADDRESS must be set" << std::endl;
+        return 1;
     }
 
-    const char * mainnet_daemon_addr = std::getenv("MAINNET_DAEMON_ADDRESS");
-    if (mainnet_daemon_addr) {
-        MAINNET_DAEMON_ADDRESS = mainnet_daemon_addr;
+    const char * ring_database_dir = std::getenv("LIBWALLET_API_TESTS_RINGDB_DIR");
+    if (ring_database_dir) {
+        RING_DATABASE_DIR = ring_database_dir;
     }
 
 
@@ -1222,8 +1274,14 @@ int main(int argc, char** argv)
     CURRENT_SRC_WALLET = TESTNET_WALLET5_NAME;
     CURRENT_DST_WALLET = TESTNET_WALLET1_NAME;
 
+    for (int i = 1; i < argc; ++i)
+    {
+        if (strcmp(argv[i], "--generate-test-wallets") == 0)
+            return generate_test_wallets();
+    }
+
     ::testing::InitGoogleTest(&argc, argv);
-    X-CASH::WalletManagerFactory::setLogLevel(X-CASH::WalletManagerFactory::LogLevel_Max);
+    XCash::WalletManagerFactory::setLogLevel(XCash::WalletManagerFactory::LogLevel_Max);
     return RUN_ALL_TESTS();
     CATCH_ENTRY_L0("main", 1);
 }

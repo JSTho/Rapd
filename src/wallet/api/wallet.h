@@ -103,6 +103,7 @@ public:
     std::string filename() const override;
     std::string keysFilename() const override;
     bool init(const std::string &daemon_address, uint64_t upper_transaction_size_limit = 0, const std::string &daemon_username = "", const std::string &daemon_password = "", bool use_ssl = false, bool lightWallet = false, const std::string &proxy_address = "") override;
+    void setRingDatabase(const std::string &path) override;
     bool connectToDaemon() override;
     ConnectionStatus connected() const override;
     bool daemonNettype(NetworkType &nettype) const override;

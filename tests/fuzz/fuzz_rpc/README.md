@@ -35,7 +35,7 @@ Random data is used to generate selectors that choose an RPC endpoint function /
 
 ## `initialise_rpc_core` / `initialise_rpc_server`
 
-At the start of each fuzzing iteration, a `core_rpc_server` object is created and initialised with dummy protocols and P2P.
+At the start of each fuzzing iteration, a `core_rpc_server` object is created and initialised with dummy protocols and P2P. The fuzz input selects whether the server runs in restricted or unrestricted RPC mode.
 This step is skipped for `fuzz_zmq`.
 
 ## `generate_random_blocks`

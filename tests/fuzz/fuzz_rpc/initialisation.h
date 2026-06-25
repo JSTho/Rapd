@@ -29,7 +29,7 @@ struct CoreEnv {
 };
 
 std::unique_ptr<CoreEnv> initialise_rpc_core();
-std::unique_ptr<RpcServerBundle> initialise_rpc_server(cryptonote::core&);
+std::unique_ptr<RpcServerBundle> initialise_rpc_server(cryptonote::core&, bool);
 bool generate_random_blocks(cryptonote::core&, FuzzedDataProvider&);
 
 extern std::vector<crypto::hash> cached_tx_hashes;

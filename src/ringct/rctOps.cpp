@@ -690,7 +690,7 @@ namespace rct {
       ge_p1p1_to_p3(&hash8_p3, &hash8_p1p1);
     }
 
-    //Elliptic Curve Diffie Helman: encodes and decodes the amount b and mask a
+    //Elliptic Curve Diffie-Hellman: encodes and decodes the amount b and mask a
     // where C= aG + bH
     void ecdhEncode(ecdhTuple & unmasked, const key & sharedSec) {
         key sharedSec1 = hash_to_scalar(sharedSec);

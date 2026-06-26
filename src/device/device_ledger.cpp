@@ -564,7 +564,7 @@ namespace hw {
         memset(vkey.data, 0x00, 32);
         memset(skey.data, 0xFF, 32);
 
-        //spcialkey, normal conf handled in decrypt
+        //special key, normal conf handled in decrypt
         send_simple(INS_GET_KEY, 0x02);
 
         //View key is retrievied, if allowed, to speed up blockchain parsing
@@ -1708,7 +1708,7 @@ namespace hw {
           //xx
           memmove(this->buffer_send+offset, xx[j].bytes, 32);
           offset += 32;
-          //alpa
+          //alpha
           memmove(this->buffer_send+offset, alpha[j].bytes, 32);
           offset += 32;
 

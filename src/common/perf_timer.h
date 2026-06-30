@@ -75,8 +75,6 @@ private:
   el::Level level;
 };
 
-void set_performance_timer_log_level(el::Level level);
-
 #define PERF_TIMER_UNIT(name, unit) tools::LoggingPerformanceTimer pt_##name(#name, "perf." XCASH_DEFAULT_LOG_CATEGORY, unit, tools::performance_timer_log_level)
 #define PERF_TIMER_UNIT_L(name, unit, l) tools::LoggingPerformanceTimer pt_##name(#name, "perf." XCASH_DEFAULT_LOG_CATEGORY, unit, l)
 #define PERF_TIMER(name) PERF_TIMER_UNIT(name, 1000000)

@@ -1075,6 +1075,16 @@ uint64_t gamma_picker::pick()
 
 boost::mutex wallet_keys_unlocker::lockers_lock;
 std::map<wallet2*, std::size_t> wallet_keys_unlocker::lockers_per_wallet = {};
+
+static bool keys_are_deterministic(const cryptonote::account_keys &keys)
+{
+  crypto::secret_key second;
+  keccak(reinterpret_cast<const uint8_t *>(&keys.m_spend_secret_key), sizeof(crypto::secret_key),
+    reinterpret_cast<uint8_t *>(&second), sizeof(crypto::secret_key));
+  sc_reduce32(reinterpret_cast<uint8_t *>(&second));
+  return memcmp(second.data, keys.m_view_secret_key.data, sizeof(crypto::secret_key)) == 0;
+}
+
 wallet_keys_unlocker::wallet_keys_unlocker(wallet2 &w, const epee::wipeable_string *password):
   w(w),
   should_relock(true)
@@ -1199,6 +1209,7 @@ wallet2::wallet2(network_type nettype, uint64_t kdf_rounds, bool unattended):
   m_inactivity_lock_timeout(DEFAULT_INACTIVITY_LOCK_TIMEOUT),
   m_is_initialized(false),
   m_kdf_rounds(kdf_rounds),
+  m_deterministic(false),
   is_old_file_format(false),
   m_watch_only(false),
   m_multisig(false),
@@ -1349,15 +1360,12 @@ bool wallet2::init(std::string daemon_address, boost::optional<epee::net_utils::
 //----------------------------------------------------------------------------------------------------
 bool wallet2::is_deterministic() const
 {
-  crypto::secret_key second;
-  keccak((uint8_t *)&get_account().get_keys().m_spend_secret_key, sizeof(crypto::secret_key), (uint8_t *)&second, sizeof(crypto::secret_key));
-  sc_reduce32((uint8_t *)&second);
-  return memcmp(second.data,get_account().get_keys().m_view_secret_key.data, sizeof(crypto::secret_key)) == 0;
+  return m_deterministic;
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::get_seed(epee::wipeable_string& electrum_words, const epee::wipeable_string &passphrase) const
 {
-  bool keys_deterministic = is_deterministic();
+  bool keys_deterministic = keys_are_deterministic(get_account().get_keys());
   if (!keys_deterministic)
   {
     std::cout << "This is not a deterministic wallet" << std::endl;
@@ -4112,6 +4120,7 @@ bool wallet2::clear()
   m_subaddresses.clear();
   m_subaddress_labels.clear();
   m_multisig_rounds_passed = 0;
+  m_deterministic = false;
   m_device_last_key_image_sync = 0;
   m_skip_to_height = 0;
   return true;
@@ -4381,6 +4390,8 @@ bool wallet2::store_keys(const std::string& keys_file_name, const crypto::chacha
 //----------------------------------------------------------------------------------------------------
 void wallet2::setup_keys(const epee::wipeable_string &password)
 {
+  update_deterministic_state();
+
   crypto::chacha_key key;
   crypto::generate_chacha_key(password.data(), password.size(), key, m_kdf_rounds);
 
@@ -4394,6 +4405,13 @@ void wallet2::setup_keys(const epee::wipeable_string &password)
   m_cache_key = derive_cache_key(key);
 
   get_ringdb_key();
+}
+//----------------------------------------------------------------------------------------------------
+void wallet2::update_deterministic_state()
+{
+  m_deterministic = !m_watch_only && !m_multisig &&
+    m_key_device_type == hw::device::device_type::SOFTWARE &&
+    keys_are_deterministic(get_account().get_keys());
 }
 //----------------------------------------------------------------------------------------------------
 void wallet2::change_password(const std::string &filename, const epee::wipeable_string &original_password, const epee::wipeable_string &new_password)
@@ -5376,6 +5394,7 @@ std::string wallet2::make_multisig(const epee::wipeable_string &password,
   m_multisig_threshold = threshold;
   m_multisig_signers = multisig_signers;
   ++m_multisig_rounds_passed;
+  m_deterministic = false;
 
   // re-encrypt keys
   unlocker.reset();
@@ -5455,6 +5474,7 @@ std::string wallet2::exchange_multisig_keys(const epee::wipeable_string &passwor
     std::sort(m_multisig_signers.begin(), m_multisig_signers.end(), [](const crypto::public_key &e0, const crypto::public_key &e1){ return memcmp(&e0, &e1, sizeof(e0)) < 0; });
 
     ++m_multisig_rounds_passed;
+    m_deterministic = false;
     m_multisig_derivations.clear();
 
     // keys are encrypted again
@@ -5515,6 +5535,7 @@ std::string wallet2::exchange_multisig_keys(const epee::wipeable_string &passwor
   }
 
   ++m_multisig_rounds_passed;
+  m_deterministic = false;
 
   create_keys_file(m_wallet_file, false, password, boost::filesystem::exists(m_wallet_file + ".address.txt"));
   return extra_multisig_info;

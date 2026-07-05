@@ -155,6 +155,45 @@ public:
         incoming.m_pd.m_subaddr_index = {2, 0};
         wallet.m_unconfirmed_payments.emplace(crypto::null_hash, incoming);
     }
+
+    static void forget_cached_key_image(tools::wallet2 &wallet, const size_t index)
+    {
+        crypto::key_image stale_key_image = AUTO_VAL_INIT(stale_key_image);
+        tools::wallet2::transfer_details &td = wallet.m_transfers.at(index);
+        td.m_key_image = stale_key_image;
+        td.m_key_image_known = false;
+        td.m_key_image_request = true;
+        td.m_key_image_partial = false;
+    }
+
+    static crypto::public_key get_public_key(const tools::wallet2 &wallet, const size_t index)
+    {
+        return wallet.m_transfers.at(index).get_public_key();
+    }
+
+    // Rapd: scan a transaction that pays one output to the wallet's main address
+    static void receive_one_output(tools::wallet2 &wallet)
+    {
+        cryptonote::transaction tx;
+        tx.version = 1;
+        cryptonote::txin_to_key input = AUTO_VAL_INIT(input);
+        input.amount = 9;
+        input.k_image = crypto::rand<crypto::key_image>();
+        input.key_offsets = {0};
+        tx.vin.push_back(input);
+        const auto &address = wallet.get_account().get_keys().m_account_address;
+        crypto::public_key public_key;
+        crypto::secret_key secret_key;
+        crypto::generate_keys(public_key, secret_key);
+        ASSERT_TRUE(cryptonote::add_tx_pub_key_to_extra(tx, public_key));
+        crypto::key_derivation derivation;
+        ASSERT_TRUE(crypto::generate_key_derivation(address.m_view_public_key, secret_key, derivation));
+        cryptonote::txout_to_key output;
+        ASSERT_TRUE(crypto::derive_public_key(derivation, 0, address.m_spend_public_key, output.key));
+        tx.vout.push_back({8, output});
+        wallet.process_new_transaction(cryptonote::get_transaction_hash(tx), tx,
+            std::vector<uint64_t>(tx.vout.size()), 1, 1, 1, false, false, false, {});
+    }
 };
 
 // Adapted from upstream: a generated wallet instead of Monero's test wallet file, and the expected numbers follow this
@@ -575,6 +614,40 @@ TEST(wallet_storage, store_to_mem2file)
         EXPECT_TRUE(is_file_exist(target_wallet_file.string()));
         EXPECT_TRUE(is_file_exist(target_wallet_file.string() + ".keys"));
     }
+}
+
+TEST(wallet_storage, export_key_images_uses_generated_key_image)
+{
+    // Rapd: upstream loads its testnet wallet 9svHk1 here, which does not load in Rapd (Monero's decimal
+    // point and testnet genesis); a wallet made on the spot that received one output serves the same purpose.
+    // It is unattended, so that scanning the output does not ask a callback for the password.
+    epee::wipeable_string password("test");
+
+    tools::wallet2 w(cryptonote::TESTNET, 1, true);
+    w.set_offline(true);
+    w.generate("", password);
+    tools::wallet_keys_unlocker unlocker(w, &password);
+    wallet_accessor_test::receive_one_output(w);
+
+    const auto original = w.export_key_images(true);
+    ASSERT_EQ(0, original.first);
+    ASSERT_FALSE(original.second.empty());
+    const crypto::key_image expected_key_image = original.second.front().first;
+
+    wallet_accessor_test::forget_cached_key_image(w, 0);
+
+    const auto exported = w.export_key_images(false);
+    ASSERT_EQ(0, exported.first);
+    ASSERT_EQ(original.second.size(), exported.second.size());
+
+    const crypto::key_image &exported_key_image = exported.second.front().first;
+    EXPECT_TRUE(expected_key_image == exported_key_image);
+
+    const crypto::public_key pkey = wallet_accessor_test::get_public_key(w, 0);
+    std::vector<const crypto::public_key*> key_ptrs;
+    key_ptrs.push_back(&pkey);
+    EXPECT_TRUE(crypto::check_ring_signature((const crypto::hash&)exported_key_image,
+        exported_key_image, key_ptrs.data(), key_ptrs.size(), &exported.second.front().second));
 }
 
 TEST(wallet_storage, change_password_same_file)

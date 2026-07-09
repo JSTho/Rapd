@@ -6815,6 +6815,11 @@ bool simple_wallet::donate(const std::vector<std::string> &args_)
     payment_id_str = local_args.back();
     local_args.pop_back();
   }
+  if (local_args.empty())
+  {
+     fail_msg_writer() << tr("usage: donate [index=<N1>[,<N2>,...]] [<priority>] [<ring_size>] <amount> [<payment_id>]");
+     return true;
+  }
   // get amount and pop
   amount_str = local_args.back();
   local_args.pop_back();

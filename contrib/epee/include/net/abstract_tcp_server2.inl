@@ -443,7 +443,9 @@ PRAGMA_WARNING_DISABLE_VS(4355)
     if (m_was_shutdown) return false;
 		// TODO avoid copy
 
-		const double factor = 32; // TODO config
+		// 128 KiB chunks keep a maximum size levin message (LEVIN_DEFAULT_MAX_PACKET_SIZE) within
+		// ABSTRACT_SERVER_SEND_QUE_MAX_COUNT chunks: p2p senders fail fast on a full queue
+		const double factor = 128; // TODO config
 		typedef long long signed int t_safe; // my t_size to avoid any overunderflow in arithmetic
 		const t_safe chunksize_good = (t_safe)( 1024 * std::max(1.0,factor) );
         const t_safe chunksize_max = chunksize_good * 2 ;
@@ -486,7 +488,8 @@ PRAGMA_WARNING_DISABLE_VS(4355)
 
 					MDEBUG("part of " << lenall << ": pos="<<pos << " len="<<len);
 
-					bool ok = do_send_chunk(chunk_start, len); // <====== ***
+					// the byte limit applies to what was queued before this message
+					bool ok = do_send_chunk(chunk_start, len, pos == 0); // <====== ***
 
 					all_ok = all_ok && ok;
 					if (!all_ok) {
@@ -517,7 +520,7 @@ PRAGMA_WARNING_DISABLE_VS(4355)
 
   //---------------------------------------------------------------------------------
   template<class t_protocol_handler>
-  bool connection<t_protocol_handler>::do_send_chunk(const void* ptr, size_t cb)
+  bool connection<t_protocol_handler>::do_send_chunk(const void* ptr, size_t cb, bool check_bytes)
   {
     TRY_ENTRY();
     // Use safe_shared_from_this, because of this is public method and it can be called on the object being deleted
@@ -547,12 +550,12 @@ PRAGMA_WARNING_DISABLE_VS(4355)
     const long int retry_limit = 5*4;
     // the bytes check does not include the message being added (soft limit): a single response
     // never fails it, but a client that keeps requesting without reading does
-    while (m_send_que.size() > ABSTRACT_SERVER_SEND_QUE_MAX_COUNT || m_send_que_bytes > s_response_soft_limit)
+    while (m_send_que.size() > ABSTRACT_SERVER_SEND_QUE_MAX_COUNT || (check_bytes && m_send_que_bytes > s_response_soft_limit))
     {
-        // RPC responses are sent by the io_service worker that ran the request. Waiting here
-        // can park every worker while none is left to complete the writes, so fail fast.
-        // (p2p keeps waiting: it splits large messages into more chunks than the queue holds)
-        if (m_connection_type == e_connection_type_RPC)
+        // RPC responses are sent by the io_service worker that ran the request, and p2p messages
+        // by the thread handling another peer's message or relaying to every peer. Waiting here
+        // for a peer that does not read parks those threads, so fail fast.
+        if (m_connection_type == e_connection_type_RPC || m_connection_type == e_connection_type_P2P)
         {
             MWARNING("Connection " << context.m_connection_id << " tripped write limit, terminating");
             shutdown();

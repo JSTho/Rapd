@@ -911,8 +911,10 @@ namespace net_utils
     };
     if (!wait_sender())
       return false;
-    // 128 KiB chunks keep a maximum size levin message (LEVIN_DEFAULT_MAX_PACKET_SIZE)
-    // within ABSTRACT_SERVER_SEND_QUE_MAX_COUNT chunks: p2p senders fail fast on a full queue
+    /* CHUNK_SIZE indirectly caps outgoing to 128 * 1024 * 1000
+     (ABSTRACT_SERVER_SEND_QUE_MAX_COUNT). The "soft" limit total is currently
+     100 MiB (ABSTRACT_SERVER_SEND_QUE_MAX_BYTES_DEFAULT). These values will
+     need to be re-visited alongside block limit increases. */
     constexpr size_t CHUNK_SIZE = 128 * 1024;
     if (m_connection_type == e_connection_type_RPC ||
       message.size() <= 2 * CHUNK_SIZE

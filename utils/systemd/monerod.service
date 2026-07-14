@@ -1,20 +1,20 @@
 [Unit]
-Description=X-CASH Full Node
+Description=X-CASH Daemon
 After=network-online.target
+Wants=network-online.target
 
 [Service]
-User=xcash
-Group=xcash
-WorkingDirectory=~
-StateDirectory=xcash
-LogsDirectory=xcash
-
 Type=simple
-ExecStart=/usr/bin/xcashd --config-file /etc/xcashd.conf --non-interactive
-StandardOutput=null
-StandardError=null
+ExecStart=/usr/local/bin/xcashd --config-file /etc/xcash/xcashd.conf --non-interactive
 
 Restart=always
+RestartSec=30
+
+User=xcash
+Group=xcash
+
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target

@@ -1504,7 +1504,11 @@ skip:
                   drop_connection(context, false, true);
                   return 1;
                 }))
+                {
                   LOG_ERROR_CCONTEXT("span connection id not found");
+                  // the peer is gone: flush its other spans too, so they are not tried again
+                  m_block_queue.flush_spans(span_connection_id, true);
+                }
 
                 const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
                 if (!m_core.cleanup_handle_incoming_blocks())
@@ -1534,7 +1538,11 @@ skip:
                 drop_connection(context, true, true);
                 return 1;
               }))
+              {
                 LOG_ERROR_CCONTEXT("span connection id not found");
+                // the peer is gone: flush its other spans too, so they are not tried again
+                m_block_queue.flush_spans(span_connection_id, true);
+              }
 
               const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
               if (!m_core.cleanup_handle_incoming_blocks())
@@ -1554,7 +1562,11 @@ skip:
                 drop_connection(context, true, true);
                 return 1;
               }))
+              {
                 LOG_ERROR_CCONTEXT("span connection id not found");
+                // the peer is gone: flush its other spans too, so they are not tried again
+                m_block_queue.flush_spans(span_connection_id, true);
+              }
 
               const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
               if (!m_core.cleanup_handle_incoming_blocks())
@@ -2469,6 +2481,7 @@ skip:
   template<class t_core>
   void t_cryptonote_protocol_handler<t_core>::drop_connection(const boost::uuids::uuid& id)
   {
+    m_block_queue.flush_spans(id, true);
     m_p2p->for_connection(id, [this](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
       // This _could be_ outside of strand, so careful on actions
       drop_connection(context, true, false);

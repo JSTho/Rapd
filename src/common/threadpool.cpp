@@ -27,10 +27,10 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "misc_log_ex.h"
 #include "common/threadpool.h"
-#include "misc_language.h"
 
 #include "cryptonote_config.h"
 #include "common/util.h"
+#include "scope_guard.h"
 
 static thread_local int depth = 0;
 static thread_local bool is_leaf = false;
@@ -93,7 +93,7 @@ void threadpool::submit(waiter *obj, std::function<void()> f, bool leaf) {
     ++depth;
     is_leaf = leaf;
     // restore the nesting state even if f throws (it propagates to the caller here)
-    auto restore_state = epee::misc_utils::create_scope_leave_handler([]() { --depth; is_leaf = false; });
+    const epee::scope_guard restore_state([] { --depth; is_leaf = false; });
     f();
   } else {
     if (obj)

@@ -1386,7 +1386,7 @@ namespace nodetool
     bool r = epee::net_utils::async_invoke_remote_command2<typename COMMAND_HANDSHAKE::response>(context_, COMMAND_HANDSHAKE::ID, arg, zone.m_net_server.get_config_object(),
       [this, &pi, &ev, &hsh_result, &just_take_peerlist, &timeout](int code, const typename COMMAND_HANDSHAKE::response& rsp, p2p_connection_context& context)
     {
-      epee::misc_utils::auto_scope_leave_caller scope_exit_handler = epee::misc_utils::create_scope_leave_handler([&](){ev.raise();});
+      const epee::scope_guard scope_exit_handler([&](){ev.raise();});
 
       if(code < 0)
       {
@@ -2660,7 +2660,7 @@ namespace nodetool
       bool inv_call_res = epee::net_utils::async_invoke_remote_command2<COMMAND_PING::response>(ping_context, COMMAND_PING::ID, req, *config,
         [pr, cb, ping_context, address, slot, config](int code, const COMMAND_PING::response& rsp, p2p_connection_context& context)
       {
-        epee::misc_utils::auto_scope_leave_caller release_slot = epee::misc_utils::create_scope_leave_handler([&](){ slot->release(); });
+        const epee::scope_guard release_slot([&] { slot->release(); });
         // close on failure too, or a failed pingback stays open until the connection times out
         config->close(ping_context.m_connection_id, false);
 

@@ -41,8 +41,6 @@
 #include <cstdint>
 #include <cmath>
 #include <cstring>
-#include "include_base_utils.h"
-using namespace epee;
  
 using boost::asio::ip::tcp;
 
@@ -57,7 +55,6 @@ using boost::asio::ip::tcp;
 #include "cryptonote_basic/account.h"
 #include "multisig/multisig.h"
 #include "wallet_rpc_server_commands_defs.h"
-#include "misc_language.h"
 #include "string_coding.h"
 #include "string_tools.h"
 #include "crypto/hash.h"
@@ -143,6 +140,8 @@ using boost::asio::ip::tcp;
       return false; \
     } \
   } while (0)
+
+using namespace epee;
 
 namespace
 {

@@ -52,9 +52,9 @@
 #include <stdexcept>
 #include <unistd.h>
 #endif
-#include "net/net_utils_base.h"
 #include "net/net_ssl.h"
-#include "misc_language.h"
+
+#include "misc_log_ex.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
 #define XCASH_DEFAULT_LOG_CATEGORY "net"

@@ -44,7 +44,6 @@
 #include <boost/asio/ip/address.hpp>
 #include <boost/thread.hpp>
  
-#include "include_base_utils.h"
 #include "string_tools.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "tx_pool.h"
@@ -52,10 +51,8 @@
 #include "blockchain_db/blockchain_db.h"
 #include "cryptonote_basic/cryptonote_boost_serialization.h"
 #include "cryptonote_config.h"
-#include "cryptonote_basic/miner.h"
 #include "misc_language.h"
 #include "profile_tools.h"
-#include "file_io_utils.h"
 #include "int-util.h"
 #include "common/threadpool.h"
 #include "common/base58.h"
@@ -63,11 +60,11 @@
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
 #include "cryptonote_core.h"
-#include "ringct/rctSigs.h"
 #include "serialization/binary_utils.h"
 #include "serialization/containers.h"
 #include "common/perf_timer.h"
 #include "common/notify.h"
+#include "scope_guard.h"
 #include "time_helper.h"
 
 #include "blockchain_xcash.h"
@@ -1391,7 +1388,7 @@ bool Blockchain::create_block_template(block& b, const account_public_address& m
   uint64_t pool_cookie;
 
   m_tx_pool.lock();
-  const auto unlock_guard = epee::misc_utils::create_scope_leave_handler([&]() { m_tx_pool.unlock(); });
+  const epee::scope_guard unlock_guard([&]() { m_tx_pool.unlock(); });
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   height = m_db->height();
   if (m_btc_valid) {
@@ -2837,7 +2834,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
 
   tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
   tools::threadpool::waiter waiter;
-  const auto waiter_guard = epee::misc_utils::create_scope_leave_handler([&]() { waiter.wait(&tpool); });
+  const epee::scope_guard waiter_guard([&]() { waiter.wait(&tpool); });
   int threads = tpool.get_max_concurrency();
 
   for (const auto& txin : tx.vin)

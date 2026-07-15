@@ -1350,7 +1350,7 @@ skip:
 
       {
         m_core.pause_mine();
-        epee::misc_utils::auto_scope_leave_caller scope_exit_handler = epee::misc_utils::create_scope_leave_handler(
+        const epee::scope_guard scope_exit_handler(
           boost::bind(&t_core::resume_mine, &m_core));
         m_sync_start_time = boost::posix_time::microsec_clock::universal_time();
         m_sync_start_height = m_core.get_current_blockchain_height();

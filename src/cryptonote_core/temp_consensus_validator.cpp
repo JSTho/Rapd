@@ -30,6 +30,7 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_config.h"  // For NETWORK_DATA_NODE_PUBLIC_ADDRESS_*
 #include "string_tools.h"  // For parse_hexstr_to_binbuff, pod_to_hex
+#include "misc_language.h"
 #include <sodium.h>
 
 #undef XCASH_DEFAULT_LOG_CATEGORY

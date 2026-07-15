@@ -31,13 +31,12 @@
 #include <boost/smart_ptr/make_shared.hpp>
 
 #include <atomic>
-#include <deque>
 
 #include "levin_base.h"
 #include "buffer.h"
 #include "misc_language.h"
+#include "scope_guard.h"
 #include "syncobj.h"
-#include "time_helper.h"
 #include "int-util.h"
 
 #include <random>
@@ -409,8 +408,7 @@ public:
 
   void request_callback()
   {
-    misc_utils::auto_scope_leave_caller scope_exit_handler = misc_utils::create_scope_leave_handler(
-      boost::bind(&async_protocol_handler::finish_outer_call, this));
+    const scope_guard scope_exit_handler(boost::bind(&async_protocol_handler::finish_outer_call, this));
 
     m_pservice_endpoint->request_callback();
   }
@@ -654,8 +652,7 @@ public:
   template<class callback_t>
   bool async_invoke(int command, message_writer in_msg, const callback_t &cb, std::chrono::milliseconds timeout = LEVIN_DEFAULT_TIMEOUT_PRECONFIGURED)
   {
-    misc_utils::auto_scope_leave_caller scope_exit_handler = misc_utils::create_scope_leave_handler(
-      boost::bind(&async_protocol_handler::finish_outer_call, this));
+    const scope_guard scope_exit_handler(boost::bind(&async_protocol_handler::finish_outer_call, this));
 
     if(timeout == LEVIN_DEFAULT_TIMEOUT_PRECONFIGURED)
       timeout = m_config.m_invoke_timeout;
@@ -699,9 +696,7 @@ public:
       \return true on success */
   bool send(byte_slice message)
   {
-    const misc_utils::auto_scope_leave_caller scope_exit_handler = misc_utils::create_scope_leave_handler(
-      boost::bind(&async_protocol_handler::finish_outer_call, this)
-    );
+    const scope_guard scope_exit_handler(boost::bind(&async_protocol_handler::finish_outer_call, this));
 
     if (!send_message(std::move(message)))
     {
@@ -730,7 +725,7 @@ void async_protocol_handler_config<t_connection_context>::delete_connections(siz
 {
   std::vector<std::pair<boost::uuids::uuid, async_protocol_handler<t_connection_context>*>> connections;
 
-  auto scope_exit_handler = misc_utils::create_scope_leave_handler([&connections]{
+  const scope_guard scope_exit_handler([&connections]{
     for (auto &c: connections)
       c.second->finish_outer_call();
   });

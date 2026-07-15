@@ -869,7 +869,7 @@ TEST(ban, file_banlist)
   };
   const auto node_dir = create_node_dir();
   ASSERT_TRUE(!node_dir.empty());
-  auto auto_remove_node_dir = epee::misc_utils::create_scope_leave_handler([&node_dir](){
+  const epee::scope_guard auto_remove_node_dir([&node_dir](){
       boost::filesystem::remove_all(node_dir);
     });
 
@@ -982,7 +982,7 @@ TEST(node_server, bracketed_ipv6_bind_address)
 {
   const boost::filesystem::path dir = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("ipv6-bind-%%%%%%%%%%%%%%%%");
   ASSERT_TRUE(boost::filesystem::create_directory(dir));
-  auto cleanup = epee::misc_utils::create_scope_leave_handler([&dir](){
+  const epee::scope_guard cleanup([&dir](){
       boost::system::error_code ignored;
       boost::filesystem::remove_all(dir, ignored);
     });

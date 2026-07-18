@@ -4690,7 +4690,7 @@ bool wallet2::load_keys(const std::string& keys_file_name, const epee::wipeable_
     hwdev.init();
     hwdev.connect();
     m_account.set_device(hwdev);
-    LOG_PRINT_L0("Device inited...");
+    LOG_PRINT_L0("Device initiated...");
   } else if (key_on_device()) {
     THROW_WALLET_EXCEPTION(error::wallet_internal_error, "hardware device not supported");
   }

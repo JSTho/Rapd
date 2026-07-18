@@ -687,11 +687,17 @@ namespace cryptonote
       {
         // sort to match original request
         std::vector<transaction> sorted_txs;
-        std::vector<tx_info>::const_iterator i;
+        const std::unordered_set<crypto::hash> missed_set(missed_txs.begin(), missed_txs.end());
+        std::unordered_map<std::string, const tx_info*> pool_tx_map;
+        pool_tx_map.reserve(pool_tx_info.size());
+        for (const tx_info &ti: pool_tx_info)
+          pool_tx_map.emplace(ti.id_hash, &ti);
+        std::unordered_map<std::string, const tx_info*>::const_iterator i;
         unsigned txs_processed = 0;
+        missed_txs.clear();
         for (const crypto::hash &h: vh)
         {
-          if (std::find(missed_txs.begin(), missed_txs.end(), h) == missed_txs.end())
+          if (missed_set.find(h) == missed_set.end())
           {
             if (txs.size() == txs_processed)
             {
@@ -707,27 +713,23 @@ namespace cryptonote
             sorted_txs.push_back(std::move(txs[txs_processed]));
             ++txs_processed;
           }
-          else if ((i = std::find_if(pool_tx_info.begin(), pool_tx_info.end(), [h](const tx_info &txi) { return epee::string_tools::pod_to_hex(h) == txi.id_hash; })) != pool_tx_info.end())
+          else if ((i = pool_tx_map.find(epee::string_tools::pod_to_hex(h))) != pool_tx_map.end())
           {
+            const tx_info &ti = *i->second;
             cryptonote::transaction tx;
-            if (!cryptonote::parse_and_validate_tx_from_blob(i->tx_blob, tx))
+            if (!cryptonote::parse_and_validate_tx_from_blob(ti.tx_blob, tx))
             {
               res.status = "Failed to parse and validate tx from blob";
               return true;
             }
             sorted_txs.push_back(tx);
-            missed_txs.erase(std::find(missed_txs.begin(), missed_txs.end(), h));
             pool_tx_hashes.insert(h);
-            const std::string hash_string = epee::string_tools::pod_to_hex(h);
-            for (const auto &ti: pool_tx_info)
-            {
-              if (ti.id_hash == hash_string)
-              {
-                per_tx_pool_tx_info.insert(std::make_pair(h, ti));
-                break;
-              }
-            }
+            per_tx_pool_tx_info.insert(std::make_pair(h, ti));
             ++found_in_pool;
+          }
+          else
+          {
+            missed_txs.push_back(h);
           }
         }
         txs = sorted_txs;

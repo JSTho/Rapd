@@ -354,24 +354,6 @@ size_t block_queue::get_data_size() const
   return size;
 }
 
-size_t block_queue::get_num_filled_spans_prefix() const
-{
-  boost::unique_lock<boost::recursive_mutex> lock(mutex);
-
-  if (blocks.empty())
-    return 0;
-  block_map::const_iterator i = blocks.begin();
-  if (is_blockchain_placeholder(*i))
-    ++i;
-  size_t size = 0;
-  while (i != blocks.end() && !i->blocks.empty())
-  {
-    ++i;
-    ++size;
-  }
-  return size;
-}
-
 size_t block_queue::get_num_filled_spans() const
 {
   boost::unique_lock<boost::recursive_mutex> lock(mutex);
@@ -380,35 +362,6 @@ size_t block_queue::get_num_filled_spans() const
   if (!span.blocks.empty())
     ++size;
   return size;
-}
-
-crypto::hash block_queue::get_last_known_hash(const boost::uuids::uuid &connection_id) const
-{
-  boost::unique_lock<boost::recursive_mutex> lock(mutex);
-  crypto::hash hash = crypto::null_hash;
-  uint64_t highest_height = 0;
-  for (const auto &span: blocks)
-  {
-    if (span.connection_id != connection_id)
-      continue;
-    uint64_t h = span.start_block_height + span.nblocks - 1;
-    if (h > highest_height && span.hashes.size() == span.nblocks)
-    {
-      hash = span.hashes.back();
-      highest_height = h;
-    }
-  }
-  return hash;
-}
-
-bool block_queue::has_spans(const boost::uuids::uuid &connection_id) const
-{
-  for (const auto &span: blocks)
-  {
-    if (span.connection_id == connection_id)
-      return true;
-  }
-  return false;
 }
 
 float block_queue::get_speed(const boost::uuids::uuid &connection_id) const

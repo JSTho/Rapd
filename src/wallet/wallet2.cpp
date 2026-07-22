@@ -9652,7 +9652,7 @@ void wallet2::check_tx_key_helper(const crypto::hash &txid, const crypto::key_de
     THROW_WALLET_EXCEPTION_IF(!r, error::wallet_internal_error, "Failed to derive public key");
     bool found = out_key->key == derived_out_key;
     crypto::key_derivation found_derivation = derivation;
-    if (!found && !additional_derivations.empty())
+    if (!found && n < additional_derivations.size())
     {
       r = hwdev.derive_public_key(additional_derivations[n], n, address.m_spend_public_key, derived_out_key);
       THROW_WALLET_EXCEPTION_IF(!r, error::wallet_internal_error, "Failed to derive public key");

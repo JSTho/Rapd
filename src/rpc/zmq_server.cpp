@@ -188,13 +188,22 @@ void ZmqServer::serve()
         state->relay_to_pub(relay.get(), pub.get());
 
       if (sockets[1].revents)
-        state->sub_request(XCASH_UNWRAP(net::zmq::receive(pub.get(), ZMQ_DONTWAIT)));
+      {
+        expect<std::string> message = net::zmq::receive(pub.get(), ZMQ_DONTWAIT);
+        if (message)
+          state->sub_request(*message);
+        else if (message == net::zmq::make_error_code(ETERM))
+          XCASH_THROW(message.error(), "ZMQ-PUB context terminated");
+        else if (message != net::zmq::make_error_code(EAGAIN))
+          MERROR("Read failure on ZMQ-PUB: " << message.error().message());
+      }
 
       if (!pub || sockets[2].revents)
       {
         expect<std::string> message = net::zmq::receive(rep.get(), read_flags);
         if (!message)
         {
+          // EAGAIN can occur when using `zmq_poll`, which doesn't inspect for message validity
           if (message == net::zmq::make_error_code(EMSGSIZE))
           {
             MERROR("ZMQ-RPC request exceeds maximum message size");

@@ -32,6 +32,8 @@
 #include <cstdint>
 #include <system_error>
 
+#include "rpc/message.h"
+
 namespace cryptonote
 {
 
@@ -96,12 +98,26 @@ void ZmqServer::serve()
 
     while (1)
     {
-      const std::string message = XCASH_UNWRAP(net::zmq::receive(socket.get()));
+      expect<std::string> message = net::zmq::receive(socket.get());
+      if (!message)
+      {
+        if (message == net::zmq::make_error_code(EMSGSIZE))
+        {
+          MERROR("ZMQ-RPC request exceeds maximum message size");
+          XCASH_UNWRAP(net::zmq::send(epee::strspan<std::uint8_t>(REQUEST_TOO_LARGE()), socket.get()));
+        }
+        else if (message == net::zmq::make_error_code(ETERM))
+          XCASH_THROW(message.error(), "ZMQ-RPC context terminated");
+        else if (message != net::zmq::make_error_code(EAGAIN))
+          MERROR("Read failure on ZMQ-RPC: " << message.error().message());
+        continue;
+      }
+
       if (restricted)
         MDEBUG("Received RPC request");
       else
-        MDEBUG("Received RPC request: \"" << message << "\"");
-      const std::string& response = handler.handle(message);
+        MDEBUG("Received RPC request: \"" << *message << "\"");
+      const std::string& response = handler.handle(*message);
 
       XCASH_UNWRAP(net::zmq::send(epee::strspan<std::uint8_t>(response), socket.get()));
       MDEBUG("Sent RPC reply: \"" << response << "\"");

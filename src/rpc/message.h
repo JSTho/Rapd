@@ -52,6 +52,7 @@ namespace rpc
       static const char* STATUS_FAILED;
       static const char* STATUS_BAD_REQUEST;
       static const char* STATUS_BAD_JSON;
+      static const char* STATUS_REQUEST_TOO_LARGE;
 
       Message() : status(STATUS_OK), rpc_version(0) { }
 
@@ -103,6 +104,8 @@ namespace rpc
   std::string BAD_REQUEST(const std::string& request, const rapidjson::Value& id);
 
   std::string BAD_JSON(const std::string& error_details);
+
+  std::string REQUEST_TOO_LARGE();
 
 
 }  // namespace rpc

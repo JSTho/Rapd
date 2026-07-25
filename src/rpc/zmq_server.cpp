@@ -35,8 +35,9 @@ namespace cryptonote
 namespace rpc
 {
 
-ZmqServer::ZmqServer(RpcHandler& h) :
+ZmqServer::ZmqServer(RpcHandler& h, const bool restricted) :
     handler(h),
+    restricted(restricted),
     stop_signal(false),
     running(false),
     context(DEFAULT_NUM_ZMQ_THREADS) // TODO: make this configurable
@@ -64,7 +65,10 @@ void ZmqServer::serve()
       {
         std::string message_string(reinterpret_cast<const char *>(message.data()), message.size());
 
-        MDEBUG(std::string("Received RPC request: \"") + message_string + "\"");
+        if (restricted)
+          MDEBUG("Received RPC request");
+        else
+          MDEBUG(std::string("Received RPC request: \"") + message_string + "\"");
 
         std::string response = handler.handle(message_string);
 

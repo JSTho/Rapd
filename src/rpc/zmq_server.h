@@ -50,7 +50,7 @@ class ZmqServer
 {
   public:
 
-    ZmqServer(RpcHandler& h);
+    ZmqServer(RpcHandler& h, bool restricted);
 
     ~ZmqServer();
 
@@ -66,6 +66,7 @@ class ZmqServer
 
   private:
     RpcHandler& handler;
+    const bool restricted;
 
     volatile bool stop_signal;
     volatile bool running;

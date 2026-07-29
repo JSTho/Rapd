@@ -138,3 +138,22 @@ TEST(block_queue, reserve_span_skips_requested_prefix)
   ASSERT_TRUE(bq.requested(hashes[2]));
   ASSERT_TRUE(bq.requested(hashes[3]));
 }
+
+TEST(block_queue, reserve_does_not_overlap_later_span)
+{
+  cryptonote::block_queue bq;
+  std::vector<crypto::hash> hashes;
+  hashes.reserve(100);
+  for (size_t i = 0; i < 100; ++i)
+    hashes.push_back(crypto::rand<crypto::hash>());
+
+  ASSERT_EQ(bq.reserve_span(1, 100, 28, uuid1(), hashes), std::make_pair(uint64_t{1}, uint64_t{28}));
+  ASSERT_EQ(bq.reserve_span(1, 100, 28, uuid1(), hashes), std::make_pair(uint64_t{29}, uint64_t{28}));
+  ASSERT_EQ(bq.reserve_span(1, 100, 28, uuid1(), hashes), std::make_pair(uint64_t{57}, uint64_t{28}));
+
+  ASSERT_TRUE(bq.remove_span(29));
+
+  // A recalculated, larger sync size must fill only the gap, without
+  // overlapping the span which is already reserved at height 57.
+  ASSERT_EQ(bq.reserve_span(1, 100, 36, uuid2(), hashes), std::make_pair(uint64_t{29}, uint64_t{28}));
+}

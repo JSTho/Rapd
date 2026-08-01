@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include <boost/thread/recursive_mutex.hpp>
 #include "device.hpp"
 
 namespace hw {
@@ -60,6 +61,7 @@ namespace hw {
             bool disconnect() override;
  
             bool set_mode(device_mode mode) override;
+            device_mode get_mode() const override;
 
             device_type get_type() const override {return device_type::SOFTWARE;};
 
@@ -129,6 +131,10 @@ namespace hw {
             bool  mlsag_sign(const rct::key &c, const rct::keyV &xx, const rct::keyV &alpha, const size_t rows, const size_t dsRows, rct::keyV &ss) override;
 
             bool  close_tx(void) override;
+
+        private:
+            // Locker for concurrent access
+            mutable boost::recursive_mutex device_locker;
         };
 
     }

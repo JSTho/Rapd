@@ -305,6 +305,9 @@ int main(int argc, char const * argv[])
     // logging is now set up
     MGINFO("X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")");
 
+    // Calibrate perf timer on startup
+    (void)tools::ticks_to_ns(0);
+
     MINFO("Moving from main() into the daemonize now.");
 
     return daemonizer::daemonize(argc, argv, daemonize::t_executor{}, vm) ? 0 : 1;

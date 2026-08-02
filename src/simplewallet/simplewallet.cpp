@@ -324,7 +324,7 @@ namespace
     PAUSE_READLINE();
     std::cout << prompt;
     if (yesno)
-      std::cout << "  (Y/Yes/N/No)";
+      std::cout << "  [y/N]";
     std::cout << ": " << std::flush;
 
     std::string buf;
@@ -3850,7 +3850,7 @@ bool simple_wallet::revote(const std::vector<std::string>& args)
   delegate_name = string.substr(15,string.find(",")-15);
 
   // make sure the user still wants to vote for that delegate
-  std::string prompt_str = input_line((boost::format(tr("Revoting for %s. Is this okay? (Y/Yes/N/No): ")) % delegate_name).str());
+  std::string prompt_str = input_line((boost::format(tr("Revoting for %s. Is this okay?")) % delegate_name).str(), true);
   if (std::cin.eof())
   {
     return true;
@@ -9765,7 +9765,7 @@ bool simple_wallet::rescan_blockchain(const std::vector<std::string> &args_)
   if (start_height > wallet_from_height)
   {
     message_writer() << tr("Warning: your restore height is higher than wallet restore height: ") << wallet_from_height;
-    std::string confirm = input_line(tr("Rescan anyway ? (Y/Yes/N/No): "));
+    std::string confirm = input_line(tr("Rescan anyway?"), true);
     if(!std::cin.eof())
     {
       if (!command_line::is_yes(confirm))
@@ -11125,7 +11125,7 @@ int main(int argc, char* argv[])
 
 bool simple_wallet::user_confirms(const std::string &question)
 {
-   std::string answer = input_line(question + tr(" (Y/Yes/N/No): "));
+   std::string answer = input_line(question, true);
    return !std::cin.eof() && command_line::is_yes(answer);
 }
 

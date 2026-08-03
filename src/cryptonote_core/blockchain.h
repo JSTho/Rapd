@@ -377,10 +377,11 @@ namespace cryptonote
      * @param height return-by-reference tells the miner what height it's mining against
      * @param expected_reward return-by-reference the total reward awarded to the miner finding this block, including transaction fees
      * @param ex_nonce extra data to be added to the miner transaction's extra
+     * @param include_sensitive whether transactions that their owner keeps for himself (do_not_relay) can be in it
      *
      * @return true if block template filled in successfully, else false
      */
-    bool create_block_template(block& b, const account_public_address& miner_address, difficulty_type& di, uint64_t& height, uint64_t& expected_reward, const blobdata& ex_nonce);
+    bool create_block_template(block& b, const account_public_address& miner_address, difficulty_type& di, uint64_t& height, uint64_t& expected_reward, const blobdata& ex_nonce, bool include_sensitive = true);
 
     /**
      * @brief checks if a block is known about with a given hash
@@ -1317,6 +1318,7 @@ namespace cryptonote
     difficulty_type m_btc_difficulty;
     uint64_t m_btc_pool_cookie;
     uint64_t m_btc_expected_reward;
+    bool m_btc_include_sensitive;
     bool m_btc_valid;
 
 
@@ -1848,7 +1850,7 @@ namespace cryptonote
      *
      * At some point, may be used to push an update to miners
      */
-    void cache_block_template(const block &b, const cryptonote::account_public_address &address, const blobdata &nonce, const difficulty_type &diff, uint64_t expected_reward, uint64_t pool_cookie);
+    void cache_block_template(const block &b, const cryptonote::account_public_address &address, const blobdata &nonce, const difficulty_type &diff, uint64_t expected_reward, uint64_t pool_cookie, bool include_sensitive);
 
     friend struct BlockchainAndPool;
   };

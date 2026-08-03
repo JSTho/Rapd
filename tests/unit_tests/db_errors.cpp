@@ -1372,6 +1372,28 @@ TEST_F(db_errors, a_payment_of_this_node_comes_back)
       }
 }
 
+// A public node makes block templates for whoever asks. They do not show a payment that its owner keeps for himself, also when the
+// template before was made for the owner.
+TEST_F(db_errors, a_block_template_for_others_does_not_show_what_is_kept_back)
+{
+  const size_t last = m_paid.vout.size() - 1;     // (the others are too small to pay a fee)
+  const transaction kept = spend(m_paid, last, 1), known = spend(m_paid, last - 1, 1);
+  tx_verification_context tvc{};
+  ASSERT_TRUE(m_core.handle_incoming_tx(tx_to_blob(kept), tvc, false, false, true));
+  ASSERT_TRUE(tvc.m_added_to_pool);
+  take({known});
+  const std::set<crypto::hash> known_ones{get_transaction_hash(known)}, all{get_transaction_hash(kept), get_transaction_hash(known)};
+  ASSERT_EQ(pool(), all);
+  for (const bool others_ask: {false, true, true, false, false, true})
+  {
+    block b;
+    difficulty_type difficulty;
+    uint64_t height, reward;
+    ASSERT_TRUE(m_core.get_block_template(b, m_miner.get_keys().m_account_address, difficulty, height, reward, "", !others_ask));
+    EXPECT_EQ(std::set<crypto::hash>(b.tx_hashes.begin(), b.tx_hashes.end()), others_ask ? known_ones : all);
+  }
+}
+
 // The database takes no miner transaction with such an output. That is the block's fault, and not an error of this node
 TEST_F(db_errors, a_block_that_the_database_would_refuse_is_a_bad_one)
 {

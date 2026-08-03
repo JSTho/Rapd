@@ -533,12 +533,12 @@ namespace
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
       return time(NULL);
     }
-    ids next_block()
+    ids next_block(bool others_ask = false)
     {
       block b;
       size_t weight;
       uint64_t fee, reward;
-      EXPECT_TRUE(m_node.tx_pool.fill_block_template(b, 300000, 0, weight, fee, reward, m_version, m_db->chain.size()));
+      EXPECT_TRUE(m_node.tx_pool.fill_block_template(b, 300000, 0, weight, fee, reward, m_version, m_db->chain.size(), !others_ask));
       return {b.tx_hashes.begin(), b.tx_hashes.end()};
     }
   };
@@ -1529,6 +1529,12 @@ TEST_F(tx_pool, a_payment_that_is_not_to_be_relayed_is_heard_of_by_nobody)
   EXPECT_TRUE(add(secret, false, false).m_added_to_pool);
   EXPECT_FALSE(others_hear_of(kept));
   EXPECT_EQ(next_block(), ids{id});
+  EXPECT_EQ(next_block(true), ids{});
+  const transaction known = make_signed_tx();
+  const crypto::hash known_id = get_transaction_hash(known);
+  EXPECT_TRUE(add(known).m_added_to_pool);
+  EXPECT_EQ(next_block(), (ids{id, known_id}));
+  EXPECT_EQ(next_block(true), ids{known_id});
 
   EXPECT_TRUE(m_node.blockchain.flush_txes_from_pool({id, secret_id}));
   EXPECT_FALSE(in_pool(id) || in_pool(secret_id));

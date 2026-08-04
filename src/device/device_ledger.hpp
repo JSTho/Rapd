@@ -41,7 +41,7 @@ namespace hw {
 
     namespace ledger {
 
-    /* Minimal supported version */
+    /* Minimum supported version */
     #define MINIMAL_APP_VERSION_MAJOR    1
     #define MINIMAL_APP_VERSION_MINOR    3
     #define MINIMAL_APP_VERSION_MICRO    1
@@ -147,7 +147,7 @@ namespace hw {
         // map public destination key to ephemeral destination key
         Keymap key_map;
 
-        // To speed up blockchain parsing the view key maybe handle here.
+        // To speed up blockchain parsing the view key may be handled here.
         crypto::secret_key viewkey = crypto::null_skey;
         bool has_view_key = false;
 

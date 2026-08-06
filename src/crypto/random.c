@@ -174,11 +174,11 @@ void add_extra_entropy_not_thread_safe(const void *ptr, size_t bytes)
 
   while (bytes > 0)
   {
-    hash_permutation(&state);
     const size_t round_bytes = bytes > HASH_DATA_AREA ? HASH_DATA_AREA : bytes;
     for (i = 0; i < round_bytes; ++i)
       state.b[i] ^= ((const uint8_t*)ptr)[i];
     bytes -= round_bytes;
     ptr = cpadd(ptr, round_bytes);
+    hash_permutation(&state);
   }
 }

@@ -151,6 +151,7 @@ public:
 
   struct invoke_response_handler_base
   {
+    virtual int command() const=0;
     virtual bool handle(int res, const std::string& buff, connection_context& context)=0;
     virtual bool is_timer_started() const=0;
     virtual void cancel()=0;
@@ -191,6 +192,7 @@ public:
     bool m_timer_cancelled;
     uint64_t m_timeout;
     int m_command;
+    virtual int command() const { return m_command; }
     virtual bool handle(int res, const std::string& buff, typename async_protocol_handler::connection_context& context)
     {
       if(!cancel_timer())
@@ -247,6 +249,29 @@ public:
   };
   critical_section m_invoke_response_handlers_lock;
   std::list<boost::shared_ptr<invoke_response_handler_base> > m_invoke_response_handlers;
+
+  bool validate_response_command()
+  {
+    if (m_current_head.m_protocol_version != LEVIN_PROTOCOL_VER_1 || !(m_current_head.m_flags & LEVIN_PACKET_RESPONSE))
+      return true;
+
+    CRITICAL_REGION_LOCAL(m_invoke_response_handlers_lock);
+    if (m_invoke_response_handlers.empty())
+    {
+      // a synchronous invoke may be waiting for this response
+      if (boost::interprocess::ipcdetail::atomic_read32(&m_wait_count))
+        return true;
+      MERROR(m_connection_context << "Received levin response but have no invoke handlers");
+      return false;
+    }
+    const int expected = m_invoke_response_handlers.front()->command();
+    if (m_current_head.m_command != static_cast<uint32_t>(expected))
+    {
+      MERROR(m_connection_context << "Received levin response command " << m_current_head.m_command << " while waiting for " << expected);
+      return false;
+    }
+    return true;
+  }
   
   template<class callback_t>
   bool add_invoke_response_handler(const callback_t &cb, uint64_t timeout,  async_protocol_handler& con, int command)
@@ -519,6 +544,8 @@ public:
           m_cache_in_buffer.erase(0, sizeof(bucket_head2));
           m_state = stream_state_body;
           m_oponent_protocol_ver = m_current_head.m_protocol_version;
+          if(!validate_response_command())
+            return false;
           const uint64_t command_max = t_connection_context::get_max_bytes(m_current_head.m_command);
           if(m_current_head.m_cb > command_max || (!m_handshake_seen && m_current_head.m_cb > LEVIN_INITIAL_MAX_PACKET_SIZE))
           {

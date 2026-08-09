@@ -34,12 +34,26 @@
 #include "p2p/net_node.inl"
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
 #include "cryptonote_protocol/cryptonote_protocol_handler.inl"
+#include "storages/portable_storage_template_helper.h"
 #include "unit_tests_utils.h"
 #include <algorithm>
 
 #define MAKE_IPV4_ADDRESS(a,b,c,d) epee::net_utils::ipv4_network_address{MAKE_IP(a,b,c,d),0}
 #define MAKE_IPV4_ADDRESS_PORT(a,b,c,d,e) epee::net_utils::ipv4_network_address{MAKE_IP(a,b,c,d),e}
 #define MAKE_IPV4_SUBNET(a,b,c,d,e) epee::net_utils::ipv4_network_subnet{MAKE_IP(a,b,c,d),e}
+
+namespace
+{
+  epee::net_utils::ipv6_network_address make_ipv6_address(const char *address)
+  {
+    return {boost::asio::ip::make_address_v6(address), 0};
+  }
+
+  epee::net_utils::ipv6_network_subnet make_ipv6_subnet(const char *address, uint8_t mask)
+  {
+    return {boost::asio::ip::make_address_v6(address), mask};
+  }
+}
 
 namespace cryptonote {
   class blockchain_storage;
@@ -132,16 +146,24 @@ static bool is_blocked(Server &server, const epee::net_utils::network_address &a
     }
   }
 
-  if (address.get_type_id() != epee::net_utils::address_type::ipv4)
-    return false;
-  
-  const epee::net_utils::ipv4_network_address ipv4_address = address.as<epee::net_utils::ipv4_network_address>();
+  if (address.get_type_id() == epee::net_utils::address_type::ipv4)
+  {
+    const epee::net_utils::ipv4_network_address ipv4_address = address.as<epee::net_utils::ipv4_network_address>();
 
-  // check if in a blocked ipv4 subnet
-  const std::map<epee::net_utils::ipv4_network_subnet, time_t> subnets = server.get_blocked_subnets();
-  for (const auto &subnet : subnets)
-    if (subnet.first.matches(ipv4_address))
-      return true;
+    const std::map<epee::net_utils::ipv4_network_subnet, time_t> subnets = server.get_blocked_subnets();
+    for (const auto &subnet : subnets)
+      if (subnet.first.matches(ipv4_address))
+        return true;
+  }
+  else if (address.get_type_id() == epee::net_utils::address_type::ipv6)
+  {
+    const epee::net_utils::ipv6_network_address ipv6_address = address.as<epee::net_utils::ipv6_network_address>();
+
+    const std::map<epee::net_utils::ipv6_network_subnet, time_t> subnets = server.get_blocked_ipv6_subnets();
+    for (const auto &subnet : subnets)
+      if (subnet.first.matches(ipv6_address))
+        return true;
+  }
 
   return false;
 }
@@ -519,8 +541,104 @@ TEST(ban, subnet_arithmetic)
   ASSERT_TRUE(server.is_host_blocked(MAKE_IPV4_ADDRESS(0,0,0,0), &seconds));
   ASSERT_TRUE(server.is_host_blocked(MAKE_IPV4_ADDRESS(255,255,255,255), &seconds));
   ASSERT_TRUE(server.get_blocked_subnets().size() == 32);
+  for (const auto &entry : server.get_blocked_subnets())
+  {
+    auto generated = entry.first;
+    epee::net_utils::ipv4_network_subnet canonical{generated.subnet(), generated.mask()};
+    const auto actual = epee::serialization::store_t_to_binary(generated);
+    const auto expected = epee::serialization::store_t_to_binary(canonical);
+    ASSERT_FALSE(actual.empty());
+    ASSERT_TRUE(std::equal(actual.begin(), actual.end(), expected.begin(), expected.end()));
+  }
   ASSERT_TRUE(server.unblock_subnet(MAKE_IPV4_SUBNET(0,0,0,0,0)));
   ASSERT_TRUE(server.get_blocked_subnets().empty());
+}
+
+TEST(ban, subnet_add_only)
+{
+  test_core pr_core;
+  cryptonote::t_cryptonote_protocol_handler<test_core> cprotocol(pr_core, NULL);
+  Server server(cprotocol);
+  cprotocol.set_p2p_endpoint(&server);
+
+  // from upstream's ban.limit test; Rapd has no DNS blocklist, so a one hour add_only ban stands in for it
+  const auto ipv4_subnet = MAKE_IPV4_SUBNET(192,0,2,0,24);
+  const auto ipv6_subnet = make_ipv6_subnet("2001:db8::", 32);
+  ASSERT_TRUE(server.block_subnet(ipv4_subnet, std::numeric_limits<time_t>::max()));
+  ASSERT_TRUE(server.block_subnet(ipv6_subnet, std::numeric_limits<time_t>::max()));
+  ASSERT_TRUE(server.block_subnet(ipv4_subnet, 3600, true));
+  ASSERT_TRUE(server.block_subnet(ipv6_subnet, 3600, true));
+  ASSERT_EQ(std::numeric_limits<time_t>::max(), server.get_blocked_subnets().at(ipv4_subnet));
+  ASSERT_EQ(std::numeric_limits<time_t>::max(), server.get_blocked_ipv6_subnets().at(ipv6_subnet));
+  ASSERT_TRUE(server.block_subnet(ipv4_subnet, 1));
+  ASSERT_TRUE(server.block_subnet(ipv6_subnet, 1));
+  ASSERT_LT(server.get_blocked_subnets().at(ipv4_subnet), std::numeric_limits<time_t>::max());
+  ASSERT_LT(server.get_blocked_ipv6_subnets().at(ipv6_subnet), std::numeric_limits<time_t>::max());
+}
+
+TEST(ban, ipv6_subnet)
+{
+  time_t seconds;
+  test_core pr_core;
+  cryptonote::t_cryptonote_protocol_handler<test_core> cprotocol(pr_core, NULL);
+  Server server(cprotocol);
+  cprotocol.set_p2p_endpoint(&server);
+
+  ASSERT_THROW((void)make_ipv6_subnet("2001:db8::", 129), std::runtime_error);
+  ASSERT_TRUE(server.block_subnet(make_ipv6_subnet("2001:db8:1:2::1234", 64), 10));
+  ASSERT_TRUE(server.get_blocked_ipv6_subnets().size() == 1);
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address("2001:db8:1:2::1"), &seconds));
+  ASSERT_TRUE(seconds >= 9);
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address("2001:db8:1:2:ffff::1"), &seconds));
+  ASSERT_FALSE(server.is_host_blocked(make_ipv6_address("2001:db8:1:3::1"), &seconds));
+  ASSERT_FALSE(server.is_host_blocked(make_ipv6_address("2001:db8:1:1:ffff::1"), &seconds));
+  ASSERT_FALSE(server.unblock_subnet(make_ipv6_subnet("2001:db8:1:3::", 64)));
+  ASSERT_TRUE(server.get_blocked_ipv6_subnets().size() == 1);
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet("2001:db8:1:2::", 64)));
+  ASSERT_TRUE(server.get_blocked_ipv6_subnets().empty());
+  ASSERT_FALSE(server.is_host_blocked(make_ipv6_address("2001:db8:1:2::1"), &seconds));
+
+  ASSERT_TRUE(server.block_subnet(make_ipv6_subnet("2001:db8:5:7::1", 64), 10));
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet("2001:db8:5:7:8000::1234", 65)));
+  const auto remaining = server.get_blocked_ipv6_subnets();
+  ASSERT_EQ(1, remaining.size());
+  ASSERT_EQ(make_ipv6_subnet("2001:db8:5:7::", 65), remaining.begin()->first);
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address("2001:db8:5:7:7fff::1"), &seconds));
+  ASSERT_FALSE(server.is_host_blocked(make_ipv6_address("2001:db8:5:7:8000::1"), &seconds));
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet("2001:db8:5:7::", 64)));
+  ASSERT_TRUE(server.get_blocked_ipv6_subnets().empty());
+
+  ASSERT_TRUE(server.block_subnet(make_ipv6_subnet("2001:db8::", 32), 10));
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address("2001:db8:ffff:ffff::1"), &seconds));
+  ASSERT_FALSE(server.is_host_blocked(make_ipv6_address("2001:db9::1"), &seconds));
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet("2001:db8::", 32)));
+  ASSERT_TRUE(server.get_blocked_ipv6_subnets().empty());
+
+  ASSERT_TRUE(server.block_subnet(make_ipv6_subnet("2001:db8::", 32), 10));
+  ASSERT_TRUE(server.block_host(make_ipv6_address("2001:db8:abcd::1234"), 10));
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet("2001:db8:abcd::", 48)));
+  ASSERT_FALSE(server.is_host_blocked(make_ipv6_address("2001:db8:abcd::1"), &seconds));
+  ASSERT_FALSE(server.is_host_blocked(make_ipv6_address("2001:db8:abcd::1234"), &seconds));
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address("2001:db8:abcc:ffff::1"), &seconds));
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address("2001:db8:abce::1"), &seconds));
+  ASSERT_FALSE(server.get_blocked_ipv6_subnets().empty());
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet("2001:db8::", 32)));
+  ASSERT_TRUE(server.get_blocked_ipv6_subnets().empty());
+
+  const char *max_address = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff";
+  ASSERT_TRUE(server.block_subnet(make_ipv6_subnet(max_address, 128), 10));
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address(max_address), &seconds));
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet(max_address, 128)));
+  ASSERT_TRUE(server.get_blocked_ipv6_subnets().empty());
+
+  ASSERT_TRUE(server.block_subnet(make_ipv6_subnet("::", 0), 10));
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet(max_address, 128)));
+  ASSERT_FALSE(server.is_host_blocked(make_ipv6_address(max_address), &seconds));
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address("ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe"), &seconds));
+  ASSERT_TRUE(server.is_host_blocked(make_ipv6_address("::"), &seconds));
+  ASSERT_EQ(128, server.get_blocked_ipv6_subnets().size());
+  ASSERT_TRUE(server.unblock_subnet(make_ipv6_subnet("::", 0)));
+  ASSERT_TRUE(server.get_blocked_ipv6_subnets().empty());
 }
 
 TEST(ban, file_banlist)
@@ -587,6 +705,10 @@ TEST(ban, file_banlist)
   EXPECT_TRUE(  is_blocked(server, MAKE_IPV4_ADDRESS_PORT(100,98,1,255,9999)) );
   EXPECT_FALSE( is_blocked(server, MAKE_IPV4_ADDRESS_PORT(100,98,2,0,9999)) );
   EXPECT_FALSE( is_blocked(server, MAKE_IPV4_ADDRESS_PORT(100,98,0,255,9999)) );
+  EXPECT_TRUE(  is_blocked(server, make_ipv6_address("2001:db8:1234::1")) );
+  EXPECT_TRUE(  is_blocked(server, make_ipv6_address("2001:db8:abcd::1")) );
+  EXPECT_TRUE(  is_blocked(server, make_ipv6_address("2001:db8:abcd:ffff::1")) );
+  EXPECT_FALSE( is_blocked(server, make_ipv6_address("2001:db8:abce::1")) );
 
   // angel
   EXPECT_FALSE( is_blocked(server, MAKE_IPV4_ADDRESS_PORT(007,007,007,007,9999)) );

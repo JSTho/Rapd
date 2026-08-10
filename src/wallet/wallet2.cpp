@@ -92,6 +92,7 @@ using namespace epee;
 #include "ringdb.h"
 #include "net/parse.h"
 #include "net/socks_connect.h"
+#include "pending_tx_validation.h"
 #include "wallet2_basic/wallet2_boost_serialization.h"
 #include "wallet2_basic/wallet2_serialization.h"
 
@@ -178,37 +179,11 @@ namespace
     return dir.string();
   }
 
-  // Transaction sets loaded for signing (unsigned tx files from a view-only wallet, multisig tx files from
-  // other signers) come from a wallet that may be compromised. What the user is shown and what gets signed
-  // must agree: amounts that add up, no input used twice, and change that comes back to this wallet.
-  bool add_amount(uint64_t &total, uint64_t amount)
-  {
-    if (amount > std::numeric_limits<uint64_t>::max() - total)
-      return false;
-    total += amount;
-    return true;
-  }
-
-  void sanity_check_tx_construction_data(const tools::wallet2::tx_construction_data &tx)
-  {
-    uint64_t input_amount = 0, output_amount = 0, amount_to_change_address = 0;
-    for (const auto &src: tx.sources)
-      CHECK_AND_ASSERT_THROW_MES(add_amount(input_amount, src.amount), "Transaction input amount overflows");
-    for (const auto &dest: tx.splitted_dsts)
-    {
-      CHECK_AND_ASSERT_THROW_MES(add_amount(output_amount, dest.amount), "Transaction output amount overflows");
-      if (dest.addr == tx.change_dts.addr)
-        CHECK_AND_ASSERT_THROW_MES(add_amount(amount_to_change_address, dest.amount), "Transaction change amount overflows");
-    }
-    CHECK_AND_ASSERT_THROW_MES(output_amount <= input_amount, "Transaction output amount exceeds input amount");
-    CHECK_AND_ASSERT_THROW_MES(tx.change_dts.amount <= amount_to_change_address, "Transaction change exceeds the payment to the change address");
-  }
-
   // multisig signing is done in the RingCT signature: a multisig wallet never makes a transaction
   // without it, and the legacy ring signing code aborts on a key or key image that is not a valid point
   void sanity_check_multisig_tx_construction_data(const tools::wallet2::tx_construction_data &tx)
   {
-    sanity_check_tx_construction_data(tx);
+    tools::wallet::sanity_check_tx_construction_data(tx);
     CHECK_AND_ASSERT_THROW_MES(tx.use_rct, "Multisig transaction is not a RingCT transaction");
   }
 
@@ -302,76 +277,6 @@ namespace
     std::vector<crypto::secret_key> tx_secret_keys;
     make_tx_secret_keys(tx_secret_key_seed, 1 + num_additional_tx_keys, tx_secret_keys);
     CHECK_AND_ASSERT_THROW_MES(collect_tx_secret_keys(tx_secret_keys, tx_secret_key, tx_aux_secret_keys), "Failed to make multisig tx keys");
-  }
-
-  const tools::wallet2::tx_construction_data &get_construction_data(const tools::wallet2::tx_construction_data &tx) { return tx; }
-  const tools::wallet2::tx_construction_data &get_construction_data(const tools::wallet2::pending_tx &ptx) { return ptx.construction_data; }
-
-  // checks across the whole set: inputs are not reused between transactions, the input total fits in
-  // 64 bits, and an address paid more than once is paid as the same kind of address every time (a
-  // standard-address payment to a subaddress, or the reverse, cannot be received)
-  template<typename T>
-  void check_consistent_ins_outs(const std::vector<T> &txes)
-  {
-    std::unordered_set<crypto::public_key> seen_ins;
-    std::unordered_map<cryptonote::account_public_address, bool> destination_types;
-    uint64_t total_input_amount = 0;
-    for (const auto &t: txes)
-    {
-      const tools::wallet2::tx_construction_data &tx = get_construction_data(t);
-      for (const auto &src: tx.sources)
-      {
-        CHECK_AND_ASSERT_THROW_MES(src.real_output < src.outputs.size(), "Transaction set: real output index out of range");
-        CHECK_AND_ASSERT_THROW_MES(seen_ins.insert(rct::rct2pk(src.outputs[src.real_output].second.dest)).second,
-            "Transaction set: an input is spent more than once");
-        CHECK_AND_ASSERT_THROW_MES(add_amount(total_input_amount, src.amount), "Transaction set: input amount overflows");
-      }
-      for (const auto &dest: tx.splitted_dsts)
-      {
-        // change outputs are derived from our view key whatever the flag says, and this wallet
-        // leaves the flag unset on change sent to a subaddress account
-        if (dest.addr == tx.change_dts.addr)
-          continue;
-        const auto result = destination_types.emplace(dest.addr, dest.is_subaddress);
-        CHECK_AND_ASSERT_THROW_MES(result.second || result.first->second == dest.is_subaddress,
-            "Transaction set: an address is paid both as a subaddress and as a standard address");
-      }
-    }
-  }
-
-  // unsigned tx sets are signed by a wallet that holds the keys: change must go to one of its addresses
-  void sanity_check_unsigned_tx_set(const std::vector<tools::wallet2::tx_construction_data> &txes,
-      const cryptonote::account_keys &keys,
-      const std::unordered_map<crypto::public_key, cryptonote::subaddress_index> &subaddresses)
-  {
-    check_consistent_ins_outs(txes);
-    for (const auto &tx: txes)
-    {
-      sanity_check_tx_construction_data(tx);
-
-      // Legacy ring signing aborts on invalid ring member keys.
-      if (!tx.use_rct)
-      {
-        for (const auto &src: tx.sources)
-          for (const auto &output: src.outputs)
-            CHECK_AND_ASSERT_THROW_MES(crypto::check_key(rct::rct2pk(output.second.dest)),
-                "sanity_check_unsigned_tx: invalid ring member public key");
-      }
-
-      const cryptonote::tx_destination_entry &change = tx.change_dts;
-      const bool pays_change = std::any_of(tx.splitted_dsts.begin(), tx.splitted_dsts.end(),
-          [&change](const cryptonote::tx_destination_entry &dest) { return dest.amount > 0 && dest.addr == change.addr; });
-      // zero change goes to a throwaway address on purpose
-      if (change.amount == 0 && !pays_change)
-        continue;
-
-      cryptonote::subaddress_index index = {tx.subaddr_account, 0};
-      const auto it = subaddresses.find(change.addr.m_spend_public_key);
-      if (it != subaddresses.end())
-        index = it->second;
-      CHECK_AND_ASSERT_THROW_MES(keys.get_device().get_subaddress(keys, index) == change.addr,
-          "Transaction change does not go to an address of this wallet");
-    }
   }
 
   bool keys_intersect(const std::unordered_set<crypto::public_key>& s1, const std::unordered_set<crypto::public_key>& s2)
@@ -7623,6 +7528,72 @@ void wallet2::get_unconfirmed_payments(std::list<std::pair<crypto::hash,wallet2:
   }
 }
 //----------------------------------------------------------------------------------------------------
+// `expect_imported_key_images = false` overlaps with `transfer_ki_resolver = std::nullopt` but
+// we include both to reduce callsite complexity. (lack of useful enums in C++)
+static std::optional<std::function<const crypto::key_image(const size_t)>> make_transfer_ki_resolver(
+  const wallet2::transfer_container &transfers,
+  const bool expect_imported_key_images,
+  std::optional<std::function<const crypto::key_image(const size_t)>> transfer_ki_resolver)
+{
+  if (expect_imported_key_images)
+  {
+    // NOTE: Update this code if there is a usecase for checking both m_transfers and using a custom resolver.
+    CHECK_AND_ASSERT_THROW_MES(!transfer_ki_resolver,
+      "sanity_check_pending_tx (wallet2): expected imported key images but a ki resolver was provided");
+
+    const std::function<const crypto::key_image(const size_t)> temp =
+      [&transfers](const size_t i)
+      {
+        CHECK_AND_ASSERT_THROW_MES(i < transfers.size(),
+          "sanity_check_pending_tx (wallet2): transfer - selected transfer idx out of known transfers");
+        const auto &transfer = transfers.at(i);
+        CHECK_AND_ASSERT_THROW_MES(transfer.m_key_image_known,
+          "sanity_check_pending_tx (wallet2): transfer - KI is expected but unknown");
+        return transfer.m_key_image;
+      };
+    transfer_ki_resolver = temp;
+  }
+  return transfer_ki_resolver;
+}
+//----------------------------------------------------------------------------------------------------
+void wallet2::sanity_check_pending_tx(const wallet2::pending_tx &ptx,
+  const bool redacted,
+  const bool expect_imported_key_images,
+  std::optional<std::function<const crypto::key_image(const size_t)>> transfer_ki_resolver,
+  const bool allow_read_only) const
+{
+  transfer_ki_resolver = make_transfer_ki_resolver(m_transfers,
+    expect_imported_key_images, std::move(transfer_ki_resolver));
+
+  wallet::sanity_check_pending_tx(ptx,
+    this->nettype(),
+    m_account.get_keys(),
+    m_subaddresses,
+    m_transfers,
+    redacted,
+    transfer_ki_resolver,
+    allow_read_only);
+}
+//----------------------------------------------------------------------------------------------------
+void wallet2::sanity_check_pending_tx_set(const std::vector<pending_tx> &ptxs,
+  const bool redacted,
+  const bool expect_imported_key_images,
+  std::optional<std::function<const crypto::key_image(const size_t)>> transfer_ki_resolver,
+  const bool allow_read_only) const
+{
+  transfer_ki_resolver = make_transfer_ki_resolver(m_transfers,
+    expect_imported_key_images, std::move(transfer_ki_resolver));
+
+  wallet::sanity_check_pending_tx_set(ptxs,
+    this->nettype(),
+    m_account.get_keys(),
+    m_subaddresses,
+    m_transfers,
+    redacted,
+    transfer_ki_resolver,
+    allow_read_only);
+}
+//----------------------------------------------------------------------------------------------------
 void wallet2::rescan_spent()
 {
   // This is RPC call that can take a long time if there are many outputs,
@@ -8194,15 +8165,13 @@ bool wallet2::parse_unsigned_tx_from_str(const std::string &unsigned_tx_st, unsi
     LOG_PRINT_L0("Unsupported version in unsigned tx");
     return false;
   }
-  try
-  {
-    sanity_check_unsigned_tx_set(exported_txs.txes, m_account.get_keys(), m_subaddresses);
-  }
+  try { wallet::sanity_check_unsigned_tx_set(exported_txs.txes, m_account.get_keys(), m_subaddresses); }
   catch (const std::exception &e)
   {
     LOG_PRINT_L0("Failed to validate unsigned txs: " << e.what());
     return false;
   }
+
   LOG_PRINT_L1("Loaded tx unsigned data from binary: " << exported_txs.txes.size() << " transactions");
 
   return true;
@@ -8227,7 +8196,7 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
   THROW_WALLET_EXCEPTION_IF(m_multisig, error::wallet_internal_error,
       "Multisig wallets must use multisig signing");
 
-  sanity_check_unsigned_tx_set(exported_txs.txes, m_account.get_keys(), m_subaddresses);
+  wallet::sanity_check_unsigned_tx_set(exported_txs.txes, m_account.get_keys(), m_subaddresses);
 
   const auto &new_transfers = exported_txs.new_transfers;
   const bool empty_trim = exported_txs.has_new_transfers_total &&
@@ -8362,6 +8331,18 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
     signed_txes.key_images[i] = m_transfers[i].m_key_image;
   }
 
+  // check the local tx copies
+  for (const auto &ptx : txs)
+  {
+    for (const size_t idx : ptx.selected_transfers)
+    {
+      THROW_WALLET_EXCEPTION_IF(idx >= m_transfers.size(), error::wallet_internal_error,
+        "Cold wallet signing: No record of output " + std::to_string(idx) + " in this wallet, run "
+        "`export_outputs all` on the online wallet and `import_outputs` here.");
+    }
+  }
+  this->sanity_check_pending_tx_set(txs, false, true, std::nullopt, false);
+
   return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -8443,7 +8424,7 @@ bool wallet2::load_tx(const std::string &signed_filename, std::vector<tools::wal
     return false;
   }
 
-  return parse_tx_from_str(s, ptx, accept_func);
+  return this->parse_tx_from_str(s, ptx, accept_func);
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::parse_tx_from_str(const std::string &signed_tx_st, std::vector<tools::wallet2::pending_tx> &ptx, std::function<bool(const signed_tx_set &)> accept_func)
@@ -8537,17 +8518,33 @@ bool wallet2::parse_tx_from_str(const std::string &signed_tx_st, std::vector<too
     LOG_PRINT_L0("Unsupported version in signed transaction");
     return false;
   }
+
   try
   {
-    check_consistent_ins_outs(signed_txs.ptx);
-    for (const auto &p: signed_txs.ptx)
-      sanity_check_tx_construction_data(p.construction_data);
+    // validate before mutating state or displaying to user
+    // - Verify with the assumption signed txs are redacted.
+    // Manually check `signed_txs.key_images` so local state is not mutated before we validate.
+    // We inject the key image checker because `ptx` internal sorting ambiguity makes it cumbersome to
+    // directly validate key images here.
+    // NOTE: These txs may be READ-ONLY, which means spent/frozen inputs are allowed.
+    const auto &kis = signed_txs.key_images;
+    this->sanity_check_pending_tx_set(signed_txs.ptx,
+      true,
+      false,
+      { [&kis](const size_t i) {
+        CHECK_AND_ASSERT_THROW_MES(i < kis.size(), "failed loading signed tx: ptx selected transfer "
+          "is outside the bounds of imported key images");
+        return kis.at(i);
+      } },
+      true);
   }
   catch (const std::exception &e)
   {
-    LOG_PRINT_L0("Failed to validate signed txs: " << e.what());
+    LOG_PRINT_L0("Failed to validate signed transaction: " << e.what());
     return false;
   }
+
+  // print result for user
   LOG_PRINT_L0("Loaded signed tx data from binary: " << signed_txs.ptx.size() << " transactions");
   for (auto &c_ptx: signed_txs.ptx) LOG_PRINT_L0(cryptonote::obj_to_json_str(c_ptx.tx));
 
@@ -8578,6 +8575,18 @@ bool wallet2::parse_tx_from_str(const std::string &signed_tx_st, std::vector<too
   // remember key images for this tx, for when we get those txes from the blockchain
   for (const auto &e: signed_txs.tx_key_images)
     m_cold_key_images.insert(e);
+
+  try
+  {
+    // extra/redundant validation making sure key images line up
+    for (const auto &ptx : signed_txs.ptx)
+      this->sanity_check_pending_tx(ptx, true, true, std::nullopt, true);
+  }
+  catch (const std::exception &e)
+  {
+    LOG_PRINT_L0("Failed to validate signed transaction (post import): " << e.what());
+    return false;
+  }
 
   ptx = signed_txs.ptx;
 
@@ -8633,6 +8642,8 @@ bool wallet2::save_multisig_tx(const multisig_tx_set &txs, const std::string &fi
 //----------------------------------------------------------------------------------------------------
 wallet2::multisig_tx_set wallet2::make_multisig_tx_set(const std::vector<pending_tx>& ptx_vector) const
 {
+  this->sanity_check_pending_tx_set(ptx_vector, false, true, std::nullopt, false);
+
   multisig_tx_set txs;
   txs.m_ptx = ptx_vector;
 
@@ -8703,28 +8714,19 @@ bool wallet2::parse_multisig_tx_from_str(std::string multisig_tx_st, multisig_tx
     return false;
   }
 
-  // sanity checks
-  for (const auto &ptx: exported_txs.m_ptx)
-  {
-    CHECK_AND_ASSERT_MES(ptx.selected_transfers.size() == ptx.tx.vin.size(), false, "Mismatched selected_transfers/vin sizes");
-    for (size_t idx: ptx.selected_transfers)
-      CHECK_AND_ASSERT_MES(idx < m_transfers.size(), false, "Transfer index out of range");
-    CHECK_AND_ASSERT_MES(ptx.construction_data.selected_transfers.size() == ptx.tx.vin.size(), false, "Mismatched cd selected_transfers/vin sizes");
-    for (size_t idx: ptx.construction_data.selected_transfers)
-      CHECK_AND_ASSERT_MES(idx < m_transfers.size(), false, "Transfer index out of range");
-    CHECK_AND_ASSERT_MES(ptx.construction_data.sources.size() == ptx.tx.vin.size(), false, "Mismatched sources/vin sizes");
-    CHECK_AND_ASSERT_MES(!ptx.tx.vin.empty(), false, "Multisig tx has no inputs");
-    CHECK_AND_ASSERT_MES(!ptx.construction_data.sources.empty(), false, "Multisig tx has no sources");
-  }
   try
   {
-    check_consistent_ins_outs(exported_txs.m_ptx);
+    // sanity checks
     for (const auto &ptx: exported_txs.m_ptx)
       sanity_check_multisig_tx_construction_data(ptx.construction_data);
+    // If key images have not been imported then this could fail if we check key images. We'd rather fail elsewhere
+    // with a better error message.
+    // Note: These may be READ-ONLY, so spent/frozen inputs are allowed.
+    this->sanity_check_pending_tx_set(exported_txs.m_ptx, false, false, std::nullopt, true);
   }
   catch (const std::exception &e)
   {
-    LOG_PRINT_L0("Failed to validate multisig txs: " << e.what());
+    LOG_PRINT_L0("Failed to validate multisig tx data: " << e.what());
     return false;
   }
 
@@ -8756,6 +8758,24 @@ bool wallet2::load_multisig_tx(cryptonote::blobdata s, multisig_tx_set &exported
       const crypto::hash txid = get_transaction_hash(ptx.tx);
       if (store_tx_info())
       {
+        // SPECIAL CONDITION: before saving any info about the tx we should fully validate it. This
+        // requires knowing the key images. parse_multisig_tx_from_str() is allowed to treat the
+        // tx as informational, which permits unknown key images, but here we enforce it.
+        try
+        {
+          for (const auto idx : ptx.construction_data.selected_transfers)
+          {
+            if (idx >= m_transfers.size() || !m_transfers[idx].m_key_image_known)
+              THROW_WALLET_EXCEPTION(error::multisig_import_needed);
+          }
+          this->sanity_check_pending_tx(ptx, false, true, std::nullopt, true);
+        }
+        catch (const std::exception &e)
+        {
+          LOG_PRINT_L0("load_multisig_tx failed: " << e.what());
+          return false;
+        }
+
         m_tx_keys[txid] = ptx.tx_key;
         m_additional_tx_keys[txid] = ptx.additional_tx_keys;
       }
@@ -8875,7 +8895,7 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
   THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
     "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   THROW_WALLET_EXCEPTION_IF(exported_txs.m_ptx.empty(), error::wallet_internal_error, "No tx found");
-  check_consistent_ins_outs(exported_txs.m_ptx);
+  wallet::check_consistent_ins_outs(exported_txs.m_ptx);
   for (const auto &ptx: exported_txs.m_ptx)
     sanity_check_multisig_tx_construction_data(ptx.construction_data);
 
@@ -8889,6 +8909,24 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
       error::wallet_internal_error, "Transaction is already fully signed");
   THROW_WALLET_EXCEPTION_IF(frozen(exported_txs),
     error::wallet_internal_error, "Will not sign multisig tx containing frozen outputs")
+
+  // We only sign if key images have been imported to ensure:
+  // A) signatures can only be extracted from us if our key images are valid (the sanity checker will make sure
+  // the tx has the same key images as in our m_transfers, and a valid tx signature will mean key images are valid)
+  // B) signatures involving honest signers will always have imported key images, so at least one honest signer
+  // will be able to detect spends from such txs
+  // NOTE: This goes outside the main loop to harden against a theoretical synchronization issue where this triggers
+  // after we get half-way through partial signing, causing our next import to run into 'export needed' because
+  // the previous attempt had cleared some private nonces. At this time exports/imports are atomic so that bug can't
+  // occur.
+  for (size_t n = 0; n < exported_txs.m_ptx.size(); ++n)
+  {
+    for (const size_t idx : exported_txs.m_ptx[n].construction_data.selected_transfers)
+    {
+      if (idx >= m_transfers.size() || !m_transfers[idx].m_key_image_known)
+        THROW_WALLET_EXCEPTION(error::multisig_import_needed);
+    }
+  }
 
   // an input spent by two transactions of one set would be signed twice with the same nonce
   std::unordered_set<size_t> seen_transfers;
@@ -8942,6 +8980,11 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
       THROW_WALLET_EXCEPTION_IF(!check_multisig_rct_data(sig.sigs, tx.rct_signatures, amount_keys, rct_error),
           error::wallet_internal_error, "Multisig transaction does not match its construction data: " + rct_error);
     }
+
+    // Fully validate
+    // NOTE: the tx secret keys were checked above against the ones derived from the proposer's entropy, which is
+    // what upstream's tx builder does before this point.
+    this->sanity_check_pending_tx(ptx, false, true, std::nullopt, false);
 
     // Tests passed, sign
     std::vector<unsigned int> indices;
@@ -9033,14 +9076,8 @@ bool wallet2::sign_multisig_tx_to_file(multisig_tx_set &exported_txs, const std:
 bool wallet2::sign_multisig_tx_from_file(const std::string &filename, std::vector<crypto::hash> &txids, std::function<bool(const multisig_tx_set&)> accept_func)
 {
   multisig_tx_set exported_txs;
-  if(!load_multisig_tx_from_file(filename, exported_txs))
+  if(!load_multisig_tx_from_file(filename, exported_txs, accept_func))
     return false;
-
-  if (accept_func && !accept_func(exported_txs))
-  {
-    LOG_PRINT_L1("Transactions rejected by callback");
-    return false;
-  }
   return sign_multisig_tx_to_file(exported_txs, filename, txids);
 }
 //----------------------------------------------------------------------------------------------------
@@ -15140,7 +15177,27 @@ std::string wallet2::make_uri(const std::string &address, const std::string &pay
   return uri;
 }
 //----------------------------------------------------------------------------------------------------
-bool wallet2::parse_uri(const std::string &uri, std::string &address, std::string &payment_id, uint64_t &amount, std::string &tx_description, std::string &recipient_name, std::vector<std::string> &unknown_parameters, std::string &error)
+bool wallet2::parse_uri(const std::string &uri,
+  std::string &address,
+  std::string &payment_id,
+  uint64_t &amount,
+  std::string &tx_description,
+  std::string &recipient_name,
+  std::vector<std::string> &unknown_parameters,
+  std::string &error)
+{
+  return wallet2::parse_uri_impl(uri,
+    this->nettype(),
+    address,
+    payment_id,
+    amount,
+    tx_description,
+    recipient_name,
+    unknown_parameters,
+    error);
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::parse_uri_impl(const std::string &uri, const cryptonote::network_type nettype, std::string &address, std::string &payment_id, uint64_t &amount, std::string &tx_description, std::string &recipient_name, std::vector<std::string> &unknown_parameters, std::string &error)
 {
   if (uri.substr(0, sizeof("xcash:")-1) != "xcash:")
   {
@@ -15153,7 +15210,7 @@ bool wallet2::parse_uri(const std::string &uri, std::string &address, std::strin
   address = ptr ? remainder.substr(0, ptr-remainder.c_str()) : remainder;
 
   cryptonote::address_parse_info info;
-  if(!get_account_address_from_str(info, nettype(), address))
+  if(!get_account_address_from_str(info, nettype, address))
   {
     error = std::string("URI has wrong address: ") + address;
     return false;

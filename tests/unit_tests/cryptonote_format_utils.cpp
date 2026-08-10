@@ -90,3 +90,20 @@ TEST(cn_format_utils, payment_id_tx_extra_nonce_rejects_wrong_tag_or_size)
     wrong_size.push_back('\0');
     EXPECT_FALSE(cryptonote::get_encrypted_payment_id_from_tx_extra_nonce(wrong_size, parsed_encrypted_payment_id));
 }
+
+TEST(cn_format_utils, reject_truncated_final_varint)
+{
+    cryptonote::block original_block;
+    cryptonote::blobdata block_blob = cryptonote::block_to_blob(original_block);
+    ASSERT_FALSE(block_blob.empty());
+    ASSERT_EQ('\0', block_blob.back()); // empty tx_hashes count
+
+    cryptonote::block parsed_block;
+    ASSERT_TRUE(cryptonote::parse_and_validate_block_from_blob(block_blob, parsed_block));
+
+    block_blob.back() = static_cast<char>(0x80);
+    ASSERT_FALSE(cryptonote::parse_and_validate_block_from_blob(block_blob, parsed_block));
+
+    block_blob.pop_back();
+    ASSERT_FALSE(cryptonote::parse_and_validate_block_from_blob(block_blob, parsed_block));
+}

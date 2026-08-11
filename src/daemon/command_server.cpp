@@ -224,8 +224,8 @@ t_command_server::t_command_server(
     m_command_lookup.set_handler(
       "unban"
     , std::bind(&t_command_parser_executor::unban, &m_parser, p::_1)
-    , "unban <address>|<subnet>"
-    , "Unban a given <address> or <subnet>."
+    , "unban <address>|<subnet>|all"
+    , "Unban a given <address> or <subnet>, or all banned addresses."
     );
     m_command_lookup.set_handler(
       "banned"

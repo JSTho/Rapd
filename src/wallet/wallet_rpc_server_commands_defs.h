@@ -47,7 +47,7 @@
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define WALLET_RPC_VERSION_MAJOR 1
-#define WALLET_RPC_VERSION_MINOR 28
+#define WALLET_RPC_VERSION_MINOR 29
 #define MAKE_WALLET_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define WALLET_RPC_VERSION MAKE_WALLET_RPC_VERSION(WALLET_RPC_VERSION_MAJOR, WALLET_RPC_VERSION_MINOR)
 namespace tools
@@ -1460,6 +1460,7 @@ namespace wallet_rpc
     uint64_t amount;
     amounts_container amounts;
     uint64_t fee;
+    uint64_t change_amount;
     std::string note;
     std::list<transfer_destination> destinations;
     std::string type;
@@ -1480,6 +1481,7 @@ namespace wallet_rpc
       KV_SERIALIZE(amount);
       KV_SERIALIZE(amounts);
       KV_SERIALIZE(fee);
+      KV_SERIALIZE_OPT(change_amount, (uint64_t)0)
       KV_SERIALIZE(note);
       KV_SERIALIZE(destinations);
       KV_SERIALIZE(type);

@@ -600,6 +600,19 @@ namespace cryptonote
     bool check_tx_inputs(transaction& tx, uint64_t& pmax_used_block_height, crypto::hash& max_used_block_id, tx_verification_context &tvc, bool kept_by_block = false);
 
     /**
+     * @brief whether the inputs of a transaction can hold on the chain as it is now, by what can be seen without its signatures
+     *
+     * check_tx_inputs finds the same, and more. But by then the range proofs have been checked, and that and the signatures
+     * are nearly all of the work.
+     *
+     * @param tx the transaction
+     * @param tvc m_double_spend is set if a key image is spent
+     *
+     * @return false if a key image is spent on the chain, or if a ring has an output that is not there, or one that is locked
+     */
+    bool inputs_can_hold(const transaction_prefix &tx, tx_verification_context &tvc) const;
+
+    /**
      * @brief whether a transaction whose inputs do not hold on this node's chain can hold on the chain of another honest node
      *
      * The last blocks of the other chain can be different ones, or there are more of them. And an output can be in a

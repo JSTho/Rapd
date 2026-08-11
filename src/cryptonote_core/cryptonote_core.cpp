@@ -911,6 +911,13 @@ namespace cryptonote
         continue;
       }
 
+      // nearly all of the work is still to come
+      if (!keeped_by_block && !m_mempool.check_before_proofs(*tx_info[n].tx, tx_info[n].tx_hash, tx_info[n].tvc))
+      {
+        tx_info[n].result = false;
+        continue;
+      }
+
       if (tx_info[n].tx->version < 2)
         continue;
       const rct::rctSig &rv = tx_info[n].tx->rct_signatures;

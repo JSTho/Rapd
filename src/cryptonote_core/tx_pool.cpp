@@ -127,17 +127,6 @@ namespace cryptonote
       return false;
     }
 
-    // we do not accept transactions that timed out before, unless they're
-    // kept_by_block
-    if (!kept_by_block && m_timed_out_transactions.find(id) != m_timed_out_transactions.end())
-    {
-      // not clear if we should set that, since verifivation (sic) did not fail before, since
-      // the tx was accepted before timing out.
-      tvc.m_verifivation_failed = true;
-      tvc.m_no_drop_offense = true;
-      return false;
-    }
-
     if(!check_inputs_types_supported(tx))
     {
       tvc.m_verifivation_failed = true;
@@ -180,13 +169,11 @@ namespace cryptonote
       fee = tx.rct_signatures.txnFee;
     }
 
-    if (!kept_by_block && !m_blockchain.check_fee(tx_weight, fee))
-    {
-      tvc.m_verifivation_failed = true;
-      tvc.m_fee_too_low = true;
-      tvc.m_no_drop_offense = true;
+    // if the transaction came from a block popped from the chain,
+    // don't check if we have its key images as spent.
+    // TODO: Investigate why not?
+    if (!kept_by_block && !check_against_pool(tx, id, tx_weight, fee, tvc))
       return false;
-    }
 
     size_t tx_weight_limit = get_transaction_weight_limit(version);
     if ((!kept_by_block || version >= HF_VERSION_PER_BYTE_FEE) && tx_weight > tx_weight_limit)
@@ -195,42 +182,6 @@ namespace cryptonote
       tvc.m_verifivation_failed = true;
       tvc.m_too_big = true;
       return false;
-    }
-
-    // if the transaction came from a block popped from the chain,
-    // don't check if we have its key images as spent.
-    // TODO: Investigate why not?
-    if(!kept_by_block)
-    {
-      if (m_needs_reload)
-      {
-        // nobody can tell now whether one that is in the pool spends the same, see needs_reload()
-        LOG_PRINT_L1("Transaction with id= " << id << " is not taken now: the pool could not be read from the database");
-        tvc.m_verifivation_failed = true;
-        tvc.m_no_drop_offense = true;
-        return false;
-      }
-      bool spent;
-      try
-      {
-        spent = have_tx_keyimges_as_spent(tx, id);
-      }
-      catch (const std::exception &e)
-      {
-        MERROR("Failed to look for the key images of tx " << id << " in the txpool: " << e.what());
-        tvc.m_verifivation_failed = true;
-        tvc.m_no_drop_offense = true;
-        return false;
-      }
-      if(spent)
-      {
-        mark_double_spend(tx);
-        LOG_PRINT_L1("Transaction with id= "<< id << " used already spent key images");
-        tvc.m_verifivation_failed = true;
-        tvc.m_double_spend = true;
-        tvc.m_no_drop_offense = true;
-        return false;
-      }
     }
 
     if (!m_blockchain.check_tx_outputs(tx, tvc))
@@ -253,10 +204,11 @@ namespace cryptonote
     try
     {
       ch_inp_res = check_tx_inputs([&tx]()->cryptonote::transaction&{ return tx; }, id, max_used_block_height, max_used_block_id, tvc, kept_by_block);
-      // The node that has passed it on can be a block ahead of this one, or have another one on top of its chain. A payment
-      // that uses the newest outputs comes to other nodes before that block does, and each peer would lose its connection.
-      if (!ch_inp_res && !kept_by_block && !tvc.m_low_mixin)
-        tvc.m_no_drop_offense = m_blockchain.may_hold_elsewhere(tx);
+      if (!ch_inp_res && !kept_by_block)
+      {
+        refuse_inputs(tx, tvc);
+        return false;
+      }
     }
     catch (const DB_EXCEPTION &e)
     {
@@ -269,55 +221,46 @@ namespace cryptonote
     {
       // if the transaction was valid before (kept_by_block), then it
       // may become valid again, so ignore the failed inputs check.
-      if(kept_by_block)
+      meta.weight = tx_weight;
+      meta.fee = fee;
+      meta.max_used_block_id = null_hash;
+      meta.max_used_block_height = 0;
+      meta.last_failed_height = 0;
+      meta.last_failed_id = null_hash;
+      meta.kept_by_block = kept_by_block;
+      meta.receive_time = receive_time;
+      meta.last_relayed_time = time(NULL);
+      meta.relayed = relayed;
+      meta.do_not_relay = do_not_relay;
+      meta.is_local = false;
+      meta.bf_padding = 0;
+      memset(meta.padding, 0, sizeof(meta.padding));
+      try
       {
-        meta.weight = tx_weight;
-        meta.fee = fee;
-        meta.max_used_block_id = null_hash;
-        meta.max_used_block_height = 0;
-        meta.last_failed_height = 0;
-        meta.last_failed_id = null_hash;
-        meta.kept_by_block = kept_by_block;
-        meta.receive_time = receive_time;
-        meta.last_relayed_time = time(NULL);
-        meta.relayed = relayed;
-        meta.do_not_relay = do_not_relay;
-        meta.is_local = false;
-        meta.bf_padding = 0;
-        memset(meta.padding, 0, sizeof(meta.padding));
-        try
+        meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx, id);
+        if (kept_by_block)
+          m_parsed_tx_cache.insert(std::make_pair(id, tx));
+        CRITICAL_REGION_LOCAL1(m_blockchain);
+        LockedTXN lock(m_blockchain.get_db());
+        m_blockchain.add_txpool_tx(id, blob, meta);
+        if (!insert_key_images(tx, id, kept_by_block))
+          return false;
+        add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.is_sensitive());
+        if (!lock.commit())
         {
-          meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx, id);
-          if (kept_by_block)
-            m_parsed_tx_cache.insert(std::make_pair(id, tx));
-          CRITICAL_REGION_LOCAL1(m_blockchain);
-          LockedTXN lock(m_blockchain.get_db());
-          m_blockchain.add_txpool_tx(id, blob, meta);
-          if (!insert_key_images(tx, id, kept_by_block))
-            return false;
-          add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.is_sensitive());
-          if (!lock.commit())
-          {
-            forget_unwritten_tx(tx, id, meta.is_sensitive());
-            tvc.m_no_drop_offense = true;
-            return false;
-          }
-        }
-        catch (const std::exception &e)
-        {
-          MERROR("Error adding transaction to txpool: " << e.what());
+          forget_unwritten_tx(tx, id, meta.is_sensitive());
           tvc.m_no_drop_offense = true;
           return false;
         }
-        tvc.m_verifivation_impossible = true;
-        tvc.m_added_to_pool = true;
-      }else
+      }
+      catch (const std::exception &e)
       {
-        LOG_PRINT_L1("tx used wrong inputs, rejected");
-        tvc.m_verifivation_failed = true;
-        tvc.m_invalid_input = true;
+        MERROR("Error adding transaction to txpool: " << e.what());
+        tvc.m_no_drop_offense = true;
         return false;
       }
+      tvc.m_verifivation_impossible = true;
+      tvc.m_added_to_pool = true;
     }else
     {
       //update transactions container
@@ -407,6 +350,96 @@ namespace cryptonote
     if (bl.size() == 0 || !get_transaction_hash(tx, h))
       return false;
     return add_tx(tx, h, bl, get_transaction_weight(tx, bl.size()), tvc, keeped_by_block, relayed, do_not_relay, version);
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::check_against_pool(const transaction &tx, const crypto::hash &id, uint64_t weight, uint64_t fee, tx_verification_context &tvc)
+  {
+    // we do not accept transactions that timed out before
+    if (m_timed_out_transactions.find(id) != m_timed_out_transactions.end())
+    {
+      // not clear if we should set that, since verifivation (sic) did not fail before, since
+      // the tx was accepted before timing out.
+      tvc.m_verifivation_failed = true;
+      tvc.m_no_drop_offense = true;
+      return false;
+    }
+
+    if (!m_blockchain.check_fee(weight, fee))
+    {
+      tvc.m_verifivation_failed = true;
+      tvc.m_fee_too_low = true;
+      tvc.m_no_drop_offense = true;
+      return false;
+    }
+
+    if (m_needs_reload)
+    {
+      // nobody can tell now whether one that is in the pool spends the same, see needs_reload()
+      LOG_PRINT_L1("Transaction with id= " << id << " is not taken now: the pool could not be read from the database");
+      tvc.m_verifivation_failed = true;
+      tvc.m_no_drop_offense = true;
+      return false;
+    }
+    bool spent;
+    try
+    {
+      spent = have_tx_keyimges_as_spent(tx, id);
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Failed to look for the key images of tx " << id << " in the txpool: " << e.what());
+      tvc.m_verifivation_failed = true;
+      tvc.m_no_drop_offense = true;
+      return false;
+    }
+    if(spent)
+    {
+      mark_double_spend(tx);
+      LOG_PRINT_L1("Transaction with id= "<< id << " used already spent key images");
+      tvc.m_verifivation_failed = true;
+      tvc.m_double_spend = true;
+      tvc.m_no_drop_offense = true;
+      return false;
+    }
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  void tx_memory_pool::refuse_inputs(const transaction_prefix &tx, tx_verification_context &tvc) const
+  {
+    LOG_PRINT_L1("tx used wrong inputs, rejected");
+    tvc.m_verifivation_failed = true;
+    tvc.m_invalid_input = true;
+    // The node that has passed it on can be a block ahead of this one, or have another one on top of its chain. A payment
+    // that uses the newest outputs comes to other nodes before that block does, and each peer would lose its connection.
+    tvc.m_no_drop_offense = !tvc.m_low_mixin && m_blockchain.may_hold_elsewhere(tx);
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::check_before_proofs(const transaction &tx, const crypto::hash &id, tx_verification_context &tvc)
+  {
+    CRITICAL_REGION_LOCAL(m_transactions_lock);
+    try
+    {
+      uint64_t fee;
+      if (!get_tx_fee(tx, fee) || !check_against_pool(tx, id, get_transaction_weight(tx), fee, tvc))
+      {
+        tvc.m_verifivation_failed = true;
+        return false;
+      }
+      const auto known = m_input_cache.find(id);
+      if (known != m_input_cache.end() && !std::get<0>(known->second))
+        tvc = std::get<1>(known->second);
+      else if (m_blockchain.inputs_can_hold(tx, tvc))
+        return true;
+      refuse_inputs(tx, tvc);
+    }
+    catch (const DB_EXCEPTION &e)
+    {
+      // This node cannot read its own database. That says nothing about the transaction.
+      MERROR("Failed to look at tx " << id << ": " << e.what());
+      tvc.m_verifivation_failed = true;
+      tvc.m_no_drop_offense = true;
+    }
+    return false;
   }
   //---------------------------------------------------------------------------------
   void tx_memory_pool::reduce_txpool_weight(size_t weight)

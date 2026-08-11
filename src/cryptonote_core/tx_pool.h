@@ -122,6 +122,21 @@ namespace cryptonote
     bool add_tx(transaction &tx, tx_verification_context& tvc, bool kept_by_block, bool relayed, bool do_not_relay, uint8_t version);
 
     /**
+     * @brief look for what speaks against a transaction before its proofs are checked
+     *
+     * To check the range proofs and the signatures is nearly all of the work for a transaction. Some are refused
+     * for reasons that the peer that has passed them on is not to blame for, so it can go on with them for ever:
+     * these have to be found first. (add_tx looks for them again, as they can have changed by then.)
+     *
+     * @param tx a transaction that came alone, and not with a block
+     * @param id its hash
+     * @param tvc return-by-reference: why it is refused
+     *
+     * @return false if it is refused
+     */
+    bool check_before_proofs(const transaction &tx, const crypto::hash &id, tx_verification_context &tvc);
+
+    /**
      * @brief takes a transaction with the given hash from the pool
      *
      * @param id the hash of the transaction
@@ -576,6 +591,29 @@ namespace cryptonote
      * @return true if its inputs hold on the chain as it is now
      */
     bool spends(const crypto::hash &txid, txpool_tx_meta_t meta) const;
+
+    /**
+     * @brief look for what the pool has against a transaction that came alone
+     *
+     * Whoever has passed it on is not to blame for any of this.
+     *
+     * @param tx the transaction
+     * @param id its hash
+     * @param weight its weight
+     * @param fee what it pays
+     * @param tvc return-by-reference: why it is refused
+     *
+     * @return false if it is refused: it has timed out here before, pays too little, or spends what one in the pool does
+     */
+    bool check_against_pool(const transaction &tx, const crypto::hash &id, uint64_t weight, uint64_t fee, tx_verification_context &tvc);
+
+    /**
+     * @brief refuse a transaction that came alone, because its inputs do not hold
+     *
+     * @param tx the transaction
+     * @param tvc what is known about it. Returns whether the peer is to blame that has passed it on
+     */
+    void refuse_inputs(const transaction_prefix &tx, tx_verification_context &tvc) const;
 
     /**
      * @brief check if a transaction in the pool has a given spent key image

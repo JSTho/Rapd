@@ -1701,10 +1701,69 @@ TEST_F(payment_rings, with_outputs_of_a_block_that_is_not_final)
   ASSERT_EQ(m_chain.get_current_blockchain_height(), m_height + 1 + m_slot - 6);
   expect_refused(spoilt(tx), false);
   expect_refused(spoilt(of_final_blocks), true);
-  // of one that holds they are looked up once
+  // of one that holds they are looked up twice: before its proofs are checked, and for its signatures
   const size_t before = m_db->ring_members();
   EXPECT_TRUE(hear_of(tx).m_added_to_pool);
-  EXPECT_EQ(m_db->ring_members(), before + RING_SIZE);
+  EXPECT_EQ(m_db->ring_members(), before + 2 * RING_SIZE);
+}
+
+// To check the proofs is nearly all of the work for a payment, and a peer can go on for ever with those that it is not blamed
+// for. So what speaks against a payment without blame for the peer has to be found first. (In these payments the
+// range proof is made up. If that was looked at first, the peer would be blamed for it.)
+TEST_F(payment_rings, are_looked_at_before_the_proofs)
+{
+  const auto without_proof = [](transaction tx) {
+    tx.rct_signatures.p.bulletproofs[0].t = rct::zero();
+    tx.extra.push_back(0);
+    tx.invalidate_hashes();
+    return tx;
+  };
+  const auto refused_at_a_glance = [&](const transaction &tx) {
+    const tx_verification_context tvc = hear_of(tx);
+    EXPECT_TRUE(tvc.m_verifivation_failed);
+    EXPECT_TRUE(tvc.m_no_drop_offense);
+    return tvc;
+  };
+  // it pays too little
+  transaction cheap = without_proof(m_payments[0]);
+  cheap.rct_signatures.txnFee = 1;
+  cheap.invalidate_hashes();
+  EXPECT_TRUE(refused_at_a_glance(cheap).m_fee_too_low);
+  // it spends what another one in the pool does
+  EXPECT_TRUE(hear_of(m_payments[0]).m_added_to_pool);
+  EXPECT_TRUE(refused_at_a_glance(without_proof(m_payments[0])).m_double_spend);
+  go_back();
+  // or what one on the chain does, whose place can be another one elsewhere
+  ASSERT_EQ(give({entry(m_ours[0])}), "");
+  const transaction tx = pay_with_newest_ring();
+  ASSERT_EQ(give({entry(make_block(6, {tx}))}), "");
+  tx_verification_context tvc = refused_at_a_glance(without_proof(tx));
+  EXPECT_TRUE(tvc.m_double_spend);
+  EXPECT_TRUE(tvc.m_invalid_input);
+  // a ring has an output that is not there
+  go_back();
+  tvc = refused_at_a_glance(without_proof(tx));
+  EXPECT_FALSE(tvc.m_double_spend);
+  EXPECT_TRUE(tvc.m_invalid_input);
+  // or one that is locked for some blocks more
+  uint64_t locked = 0;
+  while (m_db->get_output_key(0, locked, false).unlock_time <= m_height)
+    ++locked;
+  ASSERT_LE(m_db->get_output_key(0, locked, false).unlock_time, m_height + 10);
+  transaction early = without_proof(m_payments[0]);
+  std::vector<uint64_t> &offsets = boost::get<txin_to_key>(early.vin[0]).key_offsets;
+  offsets.back() = locked - relative_output_offsets_to_absolute(offsets)[RING_SIZE - 2];
+  early.invalidate_hashes();
+  EXPECT_TRUE(refused_at_a_glance(early).m_invalid_input);
+
+  // Whether a signature holds takes all the work to know, but only once as long as the chain is the same
+  ASSERT_EQ(give({entry(m_ours[0])}), "");
+  tvc = hear_of(spoilt(tx));
+  EXPECT_TRUE(tvc.m_no_drop_offense);
+  EXPECT_TRUE(refused_at_a_glance(spoilt(tx)).m_invalid_input);
+  // and with nothing else against the payment its proof is looked at
+  EXPECT_FALSE(hear_of(without_proof(m_payments[2])).m_no_drop_offense);
+  EXPECT_TRUE(hear_of(m_payments[2]).m_added_to_pool);
 }
 
 // The signatures of a transaction are for rings of one size, so this one holds nowhere. As a ring can name very many

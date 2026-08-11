@@ -2751,6 +2751,52 @@ bool Blockchain::check_tx_inputs(transaction& tx, uint64_t& max_used_block_heigh
   return true;
 }
 //------------------------------------------------------------------
+bool Blockchain::inputs_can_hold(const transaction_prefix &tx, tx_verification_context &tvc) const
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+
+  // (what check_tx_inputs refuses before it looks any output up: a ring can name more than 100,000)
+  size_t ring_size = m_hardfork->get_current_version() >= HF_VERSION_MIN_MIXIN_20 ? 21 : 0;
+  for (const txin_v &in: tx.vin)
+  {
+    if (in.type() != typeid(txin_to_key))
+      return true;
+    const size_t size = boost::get<txin_to_key>(in).key_offsets.size();
+    if (!ring_size)
+      ring_size = size;
+    if (size != ring_size)
+      return true;
+  }
+
+  for (const txin_v &in: tx.vin)
+  {
+    const txin_to_key &key = boost::get<txin_to_key>(in);
+    if (have_tx_keyimg_as_spent(key.k_image))
+    {
+      MERROR_VER("Key image already spent in blockchain: " << epee::string_tools::pod_to_hex(key.k_image));
+      tvc.m_double_spend = true;
+      return false;
+    }
+    std::vector<output_data_t> outputs;
+    m_db->get_output_key(epee::span<const uint64_t>(&key.amount, 1), relative_output_offsets_to_absolute(key.key_offsets), outputs, true);
+    if (outputs.size() != key.key_offsets.size())
+    {
+      MERROR_VER("One of the outputs in a ring is not on the chain");
+      return false;
+    }
+    for (const output_data_t &output: outputs)
+    {
+      if (!is_tx_spendtime_unlocked(output.unlock_time))
+      {
+        MERROR_VER("One of the outputs in a ring is locked, unlock_time = " << output.unlock_time);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+//------------------------------------------------------------------
 bool Blockchain::may_hold_elsewhere(const transaction_prefix &tx) const
 {
   LOG_PRINT_L3("Blockchain::" << __func__);

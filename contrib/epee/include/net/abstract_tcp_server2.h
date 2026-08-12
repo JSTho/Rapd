@@ -58,6 +58,7 @@
 #include "misc_language.h"
 #include "byte_slice.h"
 #include "net_utils_base.h"
+#include "scope_guard.h"
 #include "syncobj.h"
 #include "connection_basic.hpp"
 #include "network_throttle-detail.hpp"
@@ -501,18 +502,17 @@ namespace net_utils
     template<class t_handler>
     bool global_timer_handler(/*const boost::system::error_code& err, */std::shared_ptr<idle_callback_conext<t_handler>> ptr)
     {
-      // rearm the timer even when the handler throws, or the periodic task (for
-      // instance the p2p idle worker that makes connections) stops for good
-      bool rearm = true;
-      auto rearm_timer = misc_utils::create_scope_leave_handler([this, &ptr, &rearm]() {
-        if (!rearm)
-          return;
+      //if handler return false - he don't want to be called anymore
+      epee::unique_scope_guard rearm_timer = [this, &ptr]() {
         ptr->m_timer.expires_after(ptr->m_period);
         ptr->m_timer.async_wait(boost::bind(&boosted_tcp_server<t_protocol_handler>::global_timer_handler<t_handler>, this, ptr));
-      });
-      //if handler return false - he don't want to be called anymore
+      };
       if(!ptr->call_handler())
-        rearm = false;
+      {
+        rearm_timer.release();
+        return true;
+      }
+      rearm_timer.reset();
       return true;
     }
 

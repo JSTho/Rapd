@@ -52,6 +52,7 @@
 #include <boost/enable_shared_from_this.hpp>
 #include <boost/interprocess/detail/atomic.hpp>
 #include <boost/thread/thread.hpp>
+#include "misc_language.h"
 #include "net_utils_base.h"
 #include "syncobj.h"
 #include "connection_basic.hpp"
@@ -282,11 +283,18 @@ namespace net_utils
 
     bool global_timer_handler(/*const boost::system::error_code& err, */boost::shared_ptr<idle_callback_conext_base> ptr)
     {
+      // rearm the timer even when the handler throws, or the periodic task (for
+      // instance the p2p idle worker that makes connections) stops for good
+      bool rearm = true;
+      auto rearm_timer = misc_utils::create_scope_leave_handler([this, &ptr, &rearm]() {
+        if (!rearm)
+          return;
+        ptr->m_timer.expires_from_now(boost::posix_time::milliseconds(ptr->m_period));
+        ptr->m_timer.async_wait(boost::bind(&boosted_tcp_server<t_protocol_handler>::global_timer_handler, this, ptr));
+      });
       //if handler return false - he don't want to be called anymore
       if(!ptr->call_handler())
-        return true;
-      ptr->m_timer.expires_from_now(boost::posix_time::milliseconds(ptr->m_period));
-      ptr->m_timer.async_wait(boost::bind(&boosted_tcp_server<t_protocol_handler>::global_timer_handler, this, ptr));
+        rearm = false;
       return true;
     }
 

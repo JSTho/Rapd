@@ -1078,6 +1078,8 @@ bool simple_wallet::exchange_multisig_keys(const std::vector<std::string> &args)
       return true;
     }
 
+    LOCK_IDLE_SCOPE();
+
     try
     {
       std::string multisig_extra_info = m_wallet->exchange_multisig_keys(orig_pwd_container->password(), args);

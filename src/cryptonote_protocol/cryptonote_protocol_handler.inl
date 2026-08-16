@@ -293,6 +293,12 @@ namespace cryptonote
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::process_payload_sync_data(const CORE_SYNC_DATA& hshd, cryptonote_connection_context& context, bool is_inital)
   {
+    if (hshd.current_height >= CRYPTONOTE_MAX_BLOCK_NUMBER)
+    {
+      MWARNING(context << " peer claims an invalid height of " << hshd.current_height << ", disconnecting");
+      return false;
+    }
+
     if(context.m_state == cryptonote_connection_context::state_before_handshake && !is_inital)
       return true;
  
@@ -324,11 +330,52 @@ namespace cryptonote
     if (target == 0)
       target = m_core.get_current_blockchain_height();
  
-    if(m_core.have_block(hshd.top_id))
+    int where;
+    bool have_top = m_core.have_block(hshd.top_id, &where);
+    if (have_top)
+    {
+      if (where == HAVE_BLOCK_INVALID)
+      {
+        m_p2p->add_host_fail(context.m_remote_address, 1);
+        return false;
+      }
+
+      // A matching main-chain hash proves the height without loading the block.
+      const bool main_height_matches = where == HAVE_BLOCK_MAIN_CHAIN && hshd.current_height != 0 &&
+        hshd.current_height <= m_core.get_current_blockchain_height() &&
+        m_core.get_block_id_by_height(hshd.current_height - 1) == hshd.top_id;
+      if (!main_height_matches)
+      {
+        block top_block;
+        // A known block may disappear between the two lookups.
+        if (!m_core.get_block_by_hash(hshd.top_id, top_block))
+          have_top = false;
+        else if (hshd.current_height != get_block_height(top_block) + 1)
+        {
+          MDEBUG(context << " sent a height that does not match its known top block");
+          m_p2p->add_host_fail(context.m_remote_address, 5);
+          return false;
+        }
+      }
+    }
+    if (have_top)
     {
       context.m_state = cryptonote_connection_context::state_normal;
-      if(is_inital && target == m_core.get_current_blockchain_height())
-        on_connection_synchronized();
+      if (is_inital)
+      {
+        // only a peer whose top is our top shows that we are synchronized
+        uint64_t local_top_height;
+        crypto::hash local_top_id;
+        m_core.get_blockchain_top(local_top_height, local_top_id);
+        const uint64_t local_height = local_top_height + 1;
+        if (target == local_height && hshd.current_height == local_height)
+        {
+          block top_block;
+          if (hshd.top_id == local_top_id ||
+              (m_core.get_block_by_hash(hshd.top_id, top_block) && get_block_height(top_block) == local_top_height))
+            on_connection_synchronized();
+        }
+      }
       return true;
     }
  
@@ -1041,6 +1088,12 @@ namespace cryptonote
     {
       LOG_ERROR_CCONTEXT("sent wrong NOTIFY_HAVE_OBJECTS: no blocks");
       drop_connection(context, true, false);
+      return 1;
+    }
+    if (arg.current_blockchain_height >= CRYPTONOTE_MAX_BLOCK_NUMBER)
+    {
+      LOG_ERROR_CCONTEXT("sent wrong NOTIFY_HAVE_OBJECTS: invalid current_blockchain_height=" << arg.current_blockchain_height);
+      drop_connection(context, false, false);
       return 1;
     }
     if(context.m_last_response_height > arg.current_blockchain_height)

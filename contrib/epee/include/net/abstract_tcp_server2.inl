@@ -545,6 +545,13 @@ namespace net_utils
     }
 
     m_state.socket.wait_write = true;
+    if (m_connection_type == e_connection_type_RPC)
+    {
+      const duration_t base = std::chrono::milliseconds(
+        m_local ? NEW_CONNECTION_TIMEOUT_LOCAL : NEW_CONNECTION_TIMEOUT_REMOTE
+      );
+      start_timer(base + get_timeout_from_bytes_read(m_state.data.write.queue.back().size()), true);
+    }
     auto on_write = [this, self](const ec_t &ec, size_t bytes_transferred){
       std::lock_guard<std::mutex> guard(m_state.lock);
       m_state.socket.wait_write = false;

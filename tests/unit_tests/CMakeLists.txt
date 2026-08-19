@@ -81,6 +81,7 @@ set(unit_tests_sources
   pos_tx.cpp
   pos_validator.cpp
   random.cpp
+  recursive_shared_mutex.cpp
   serialization.cpp
   sha256.cpp
   slow_memmem.cpp

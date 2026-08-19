@@ -63,6 +63,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "blockchain_db/blockchain_db.h"
 #include "pos_chain.h"
+#include "common/recursive_shared_mutex.h"
 
 namespace tools { class Notify; }
 
@@ -1329,7 +1330,7 @@ namespace cryptonote
 
     tx_memory_pool& m_tx_pool;
 
-    mutable epee::critical_section m_blockchain_lock; // TODO: add here reader/writer lock
+    mutable tools::recursive_shared_mutex m_blockchain_lock;
 
     // main chain
     transactions_container m_transactions;

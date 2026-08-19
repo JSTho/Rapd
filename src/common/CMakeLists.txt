@@ -45,7 +45,8 @@ set(common_sources
   aligned.c
   blocking_tcp_client.cpp
   timings.cc
-  combinator.cpp)
+  combinator.cpp
+  recursive_shared_mutex.cpp)
 
 if (STACK_TRACE)
   list(APPEND common_sources stack_trace.cpp)

@@ -477,7 +477,7 @@ namespace cryptonote
       days = 0;
     }
  
-    MCLOG(is_inital ? el::Level::Info : el::Level::Debug, "global", el::Color::Yellow, context <<  "Sync data returned a new top block candidate: " << current_block_height << " -> " << maximum_block_height
+    MCLOG(is_inital && abs_diff > 1 ? el::Level::Info : el::Level::Debug, "global", el::Color::Yellow, context <<  "Sync data returned a new top block candidate: " << current_block_height << " -> " << maximum_block_height
       << " [Your node is " << abs_diff << " blocks (" << days << " days) "
       << (0 <= diff ? std::string("behind") : std::string("ahead"))
       << "] " << ENDL << "SYNCHRONIZATION started");

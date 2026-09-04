@@ -176,22 +176,6 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------
-  // reject transactions that carry an impossible number of ring members before any expensive work
-  static bool n_key_offsets_exceeds_max(const transaction_prefix& tx)
-  {
-    const std::size_t max_allowed = 125000;
-    std::size_t total_key_offsets = 0;
-    for (const auto &vin : tx.vin)
-    {
-      if (vin.type() != typeid(cryptonote::txin_to_key))
-        continue;
-      total_key_offsets += boost::get<cryptonote::txin_to_key>(vin).key_offsets.size();
-      if (total_key_offsets >= max_allowed)
-        return true;
-    }
-    return false;
-  }
-  //---------------------------------------------------------------
   bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx)
   {
     std::stringstream ss;
@@ -199,7 +183,6 @@ namespace cryptonote
     binary_archive<false> ba(ss);
     bool r = ::serialization::serialize(ba, tx);
     CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction from blob");
-    CHECK_AND_ASSERT_MES(!n_key_offsets_exceeds_max(tx), false, "Transaction contains too many ring members");
     CHECK_AND_ASSERT_MES(expand_transaction_1(tx, false), false, "Failed to expand transaction data");
     tx.invalidate_hashes();
     return true;
@@ -212,7 +195,6 @@ namespace cryptonote
     binary_archive<false> ba(ss);
     bool r = tx.serialize_base(ba);
     CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction from blob");
-    CHECK_AND_ASSERT_MES(!n_key_offsets_exceeds_max(tx), false, "Transaction contains too many ring members");
     CHECK_AND_ASSERT_MES(expand_transaction_1(tx, true), false, "Failed to expand transaction data");
     return true;
   }
@@ -224,7 +206,6 @@ namespace cryptonote
     binary_archive<false> ba(ss);
     bool r = ::serialization::serialize(ba, tx);
     CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction from blob");
-    CHECK_AND_ASSERT_MES(!n_key_offsets_exceeds_max(tx), false, "Transaction contains too many ring members");
     CHECK_AND_ASSERT_MES(expand_transaction_1(tx, false), false, "Failed to expand transaction data");
     tx.invalidate_hashes();
     //TODO: validate tx

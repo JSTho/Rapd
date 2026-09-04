@@ -55,6 +55,18 @@ namespace cryptonote
 {
   typedef std::vector<crypto::signature> ring_signature;
 
+  // These are guaranteed ceilings for the entire chain. Some fork rules may limit some further.
+  // Monero derives them from its 1 MB CRYPTONOTE_MAX_TX_SIZE. XCash sets CRYPTONOTE_MAX_TX_SIZE to 1e9,
+  // which would bound nothing, so they are derived from 4 MB instead (the key offset ceiling of 125000
+  // used since the first round of fixes): each input, output and ring member takes at least 32 bytes,
+  // and a block cannot hold a 4 MB tx unless the block size median grows past 2 MB.
+  constexpr size_t TX_PARSE_SIZE_CEILING       = 4000000;
+  constexpr size_t COINBASE_VIN_COUNT          = 1;
+  constexpr size_t MAX_VIN_COUNT               = TX_PARSE_SIZE_CEILING / sizeof(crypto::key_image);
+  constexpr size_t MAX_NON_COINBASE_VOUT_COUNT = TX_PARSE_SIZE_CEILING / sizeof(crypto::public_key);
+  constexpr size_t MAX_COINBASE_VOUT_COUNT     = /*LEVIN_DEFAULT_MAX_PACKET_SIZE=*/100000000 / sizeof(crypto::public_key);
+  constexpr size_t MAX_TOTAL_KEY_OFFSETS       = TX_PARSE_SIZE_CEILING / sizeof(crypto::public_key);
+
 
   /* outputs */
 
@@ -129,7 +141,7 @@ namespace cryptonote
 
     BEGIN_SERIALIZE_OBJECT()
       VARINT_FIELD(amount)
-      FIELD(key_offsets)
+      CONTAINER_FIELD_CAPPED(key_offsets, MAX_TOTAL_KEY_OFFSETS)
       FIELD(k_image)
     END_SERIALIZE()
   };
@@ -170,10 +182,111 @@ namespace cryptonote
       VARINT_FIELD(version)
       if(version == 0 || CURRENT_TRANSACTION_VERSION < version) return false;
       VARINT_FIELD(unlock_time)
-      FIELD(vin)
-      FIELD(vout)
+      if (!serialize_vin_vout(ar))
+        return false;
       FIELD(extra)
     END_SERIALIZE()
+
+    //-----------------------------------------------------------------------
+    bool is_coinbase() const
+    {
+      if (vin.size() != COINBASE_VIN_COUNT)
+        return false;
+
+      if (vin[0].type() != typeid(txin_gen))
+        return false;
+
+      return true;
+    }
+    //-----------------------------------------------------------------------
+  private:
+    template<template <bool> class Archive>
+    bool serialize_vin_vout(Archive<true> &ar)
+    {
+      // Serializing...
+      FIELD(vin)
+      FIELD(vout)
+      return true;
+    }
+
+    template<template <bool> class Archive>
+    bool serialize_vin_vout(Archive<false> &ar)
+    {
+      // De-serializing...
+      // vin
+      ar.tag("vin");
+      if (!deserialize_vin(ar))
+      {
+        ar.stream().setstate(std::ios::failbit);
+        return false;
+      }
+
+      // vout
+      const size_t max_vout_count = (is_coinbase() || vin.empty()) ? MAX_COINBASE_VOUT_COUNT : MAX_NON_COINBASE_VOUT_COUNT;
+      CONTAINER_FIELD_CAPPED(vout, max_vout_count)
+      return true;
+    }
+
+    // Do some validation on vin before doing allocations and reading the archive:
+    // 1. Can't exceed MAX_VIN_COUNT.
+    // 2. If coinbase, only 1 txin_gen.
+    // 3. If not coinbase: type txin_to_key (see check_inputs_types_supported).
+    // 4. If not coinbase: key offsets don't exceed max allowed for whole tx.
+    // Note: can't enforce non-empty because wallets may store empty vin.
+    template<template <bool> class Archive>
+    bool deserialize_vin(Archive<false> &ar)
+    {
+      auto &v = vin;
+      size_t cnt = 0;
+      ar.begin_array(cnt);
+      if (!ar.stream().good())
+        return false;
+      v.clear();
+
+      if (ar.remaining_bytes() < cnt)
+        return false;
+
+      // 1. Can't exceed MAX_VIN_COUNT.
+      if (cnt > MAX_VIN_COUNT)
+        return false;
+
+      ::serialization::detail::do_reserve(v, cnt, ar.remaining_bytes());
+
+      size_t total_key_offsets = 0;
+      for (size_t i = 0; i < cnt; ++i) {
+        if (i > 0)
+          ar.delimit_array();
+        v.emplace_back();
+        if (!::serialization::detail::serialize_container_element(ar, v.back()))
+          return false;
+        if (!ar.stream().good())
+          return false;
+
+        // 2. If coinbase, only 1 txin_gen.
+        const txin_v &in = v.back();
+        const bool coinbase = i == 0 && in.type() == typeid(txin_gen);
+        if (coinbase && cnt > COINBASE_VIN_COUNT)
+          return false;
+        if (coinbase)
+          break;
+
+        // 3. If not coinbase: type txin_to_key (see check_inputs_types_supported).
+        if (in.type() != typeid(txin_to_key))
+          return false;
+
+        // 4. If not coinbase: key offsets don't exceed max allowed for whole tx.
+        const size_t next_total_key_offsets = total_key_offsets + boost::get<txin_to_key>(in).key_offsets.size();
+        if (next_total_key_offsets < total_key_offsets)
+          return false; // overflow
+        if (next_total_key_offsets >= MAX_TOTAL_KEY_OFFSETS)
+          return false;
+        total_key_offsets = next_total_key_offsets;
+      }
+      ar.end_array();
+      v.shrink_to_fit();
+
+      return ar.stream().good();
+    }
 
   public:
     transaction_prefix(){}

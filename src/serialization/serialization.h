@@ -262,6 +262,18 @@ inline bool do_serialize(Archive &ar, bool &v)
     if (!r || !ar.stream().good()) return false;			\
   } while(0);
 
+/*! \macro CONTAINER_FIELD_CAPPED(f, c)
+ *
+ * \brief tags the field with the variable name and then serializes it,
+ * failing if it holds more than \a c elements
+ */
+#define CONTAINER_FIELD_CAPPED(f, c)				\
+  do {							\
+    ar.tag(#f);						\
+    bool r = ::do_serialize_container(ar, f, c);		\
+    if (!r || !ar.stream().good()) return false;	\
+  } while(0);
+
 /*! \macro VARINT_FIELD(f)
  *  \brief tags and serializes the varint \a f
  */

@@ -32,6 +32,7 @@
 
 #include <memory>
 
+#include <boost/archive/archive_exception.hpp>
 #include <boost/program_options/options_description.hpp>
 #include <boost/program_options/variables_map.hpp>
 #if BOOST_VERSION >= 107400
@@ -1835,6 +1836,8 @@ namespace boost
     template <class Archive>
     inline typename std::enable_if<Archive::is_loading::value, void>::type initialize_transfer_details(Archive &a, tools::wallet2::transfer_details &x, const boost::serialization::version_type ver)
     {
+        if (ver < 4 && x.m_internal_output_index >= x.m_tx.vout.size())
+            throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "Invalid transfer output index");
         if (ver < 1)
         {
           x.m_mask = rct::identity();

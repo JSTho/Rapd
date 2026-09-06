@@ -4454,6 +4454,14 @@ public:
         return false;
       }
 
+      // open_wallet copies this command line, and an option already set there is not replaced by the
+      // password in the request: every request would open wallets protected with this password
+      if (!wallet_dir.empty() && tools::wallet2::has_password_option(vm))
+      {
+        LOG_ERROR(tools::wallet_rpc_server::tr("--password is not allowed in combination with --wallet-dir"));
+        return false;
+      }
+
       // bind the RPC port before the wallet is loaded: stop early if another process holds it
       if (!wrpc->init(&vm))
       {

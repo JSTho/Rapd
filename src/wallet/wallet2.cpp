@@ -31,6 +31,8 @@
 #include <numeric>
 #include <random>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <boost/format.hpp>
 #include <boost/optional/optional.hpp>
 #include <boost/utility/value_init.hpp>
@@ -172,6 +174,93 @@ namespace
     });
 
     return public_keys;
+  }
+
+  // Transaction sets loaded for signing (unsigned tx files from a view-only wallet, multisig tx files from
+  // other signers) come from a wallet that may be compromised. What the user is shown and what gets signed
+  // must agree: amounts that add up, no input used twice, and change that comes back to this wallet.
+  bool add_amount(uint64_t &total, uint64_t amount)
+  {
+    if (amount > std::numeric_limits<uint64_t>::max() - total)
+      return false;
+    total += amount;
+    return true;
+  }
+
+  void sanity_check_tx_construction_data(const tools::wallet2::tx_construction_data &tx)
+  {
+    uint64_t input_amount = 0, output_amount = 0, amount_to_change_address = 0;
+    for (const auto &src: tx.sources)
+      CHECK_AND_ASSERT_THROW_MES(add_amount(input_amount, src.amount), "Transaction input amount overflows");
+    for (const auto &dest: tx.splitted_dsts)
+    {
+      CHECK_AND_ASSERT_THROW_MES(add_amount(output_amount, dest.amount), "Transaction output amount overflows");
+      if (dest.addr == tx.change_dts.addr)
+        CHECK_AND_ASSERT_THROW_MES(add_amount(amount_to_change_address, dest.amount), "Transaction change amount overflows");
+    }
+    CHECK_AND_ASSERT_THROW_MES(output_amount <= input_amount, "Transaction output amount exceeds input amount");
+    CHECK_AND_ASSERT_THROW_MES(tx.change_dts.amount <= amount_to_change_address, "Transaction change exceeds the payment to the change address");
+  }
+
+  const tools::wallet2::tx_construction_data &get_construction_data(const tools::wallet2::tx_construction_data &tx) { return tx; }
+  const tools::wallet2::tx_construction_data &get_construction_data(const tools::wallet2::pending_tx &ptx) { return ptx.construction_data; }
+
+  // checks across the whole set: inputs are not reused between transactions, the input total fits in
+  // 64 bits, and an address paid more than once is paid as the same kind of address every time (a
+  // standard-address payment to a subaddress, or the reverse, cannot be received)
+  template<typename T>
+  void check_consistent_ins_outs(const std::vector<T> &txes)
+  {
+    std::unordered_set<crypto::public_key> seen_ins;
+    std::unordered_map<cryptonote::account_public_address, bool> destination_types;
+    uint64_t total_input_amount = 0;
+    for (const auto &t: txes)
+    {
+      const tools::wallet2::tx_construction_data &tx = get_construction_data(t);
+      for (const auto &src: tx.sources)
+      {
+        CHECK_AND_ASSERT_THROW_MES(src.real_output < src.outputs.size(), "Transaction set: real output index out of range");
+        CHECK_AND_ASSERT_THROW_MES(seen_ins.insert(rct::rct2pk(src.outputs[src.real_output].second.dest)).second,
+            "Transaction set: an input is spent more than once");
+        CHECK_AND_ASSERT_THROW_MES(add_amount(total_input_amount, src.amount), "Transaction set: input amount overflows");
+      }
+      for (const auto &dest: tx.splitted_dsts)
+      {
+        // change outputs are derived from our view key whatever the flag says, and this wallet
+        // leaves the flag unset on change sent to a subaddress account
+        if (dest.addr == tx.change_dts.addr)
+          continue;
+        const auto result = destination_types.emplace(dest.addr, dest.is_subaddress);
+        CHECK_AND_ASSERT_THROW_MES(result.second || result.first->second == dest.is_subaddress,
+            "Transaction set: an address is paid both as a subaddress and as a standard address");
+      }
+    }
+  }
+
+  // unsigned tx sets are signed by a wallet that holds the keys: change must go to one of its addresses
+  void sanity_check_unsigned_tx_set(const std::vector<tools::wallet2::tx_construction_data> &txes,
+      const cryptonote::account_keys &keys,
+      const std::unordered_map<crypto::public_key, cryptonote::subaddress_index> &subaddresses)
+  {
+    check_consistent_ins_outs(txes);
+    for (const auto &tx: txes)
+    {
+      sanity_check_tx_construction_data(tx);
+
+      const cryptonote::tx_destination_entry &change = tx.change_dts;
+      const bool pays_change = std::any_of(tx.splitted_dsts.begin(), tx.splitted_dsts.end(),
+          [&change](const cryptonote::tx_destination_entry &dest) { return dest.amount > 0 && dest.addr == change.addr; });
+      // zero change goes to a throwaway address on purpose
+      if (change.amount == 0 && !pays_change)
+        continue;
+
+      cryptonote::subaddress_index index = {tx.subaddr_account, 0};
+      const auto it = subaddresses.find(change.addr.m_spend_public_key);
+      if (it != subaddresses.end())
+        index = it->second;
+      CHECK_AND_ASSERT_THROW_MES(keys.get_device().get_subaddress(keys, index) == change.addr,
+          "Transaction change does not go to an address of this wallet");
+    }
   }
 }
 
@@ -5707,6 +5796,15 @@ bool wallet2::parse_unsigned_tx_from_str(const std::string &unsigned_tx_st, unsi
     LOG_PRINT_L0("Unsupported version in unsigned tx");
     return false;
   }
+  try
+  {
+    sanity_check_unsigned_tx_set(exported_txs.txes, m_account.get_keys(), m_subaddresses);
+  }
+  catch (const std::exception &e)
+  {
+    LOG_PRINT_L0("Failed to validate unsigned txs: " << e.what());
+    return false;
+  }
   LOG_PRINT_L1("Loaded tx unsigned data from binary: " << exported_txs.txes.size() << " transactions");
 
   return true;
@@ -5728,6 +5826,8 @@ bool wallet2::sign_tx(const std::string &unsigned_filename, const std::string &s
 //----------------------------------------------------------------------------------------------------
 bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pending_tx> &txs, signed_tx_set &signed_txes)
 {
+  sanity_check_unsigned_tx_set(exported_txs.txes, m_account.get_keys(), m_subaddresses);
+
   import_outputs(exported_txs.transfers);
 
   // sign the transactions
@@ -5936,6 +6036,17 @@ bool wallet2::parse_tx_from_str(const std::string &signed_tx_st, std::vector<too
     LOG_PRINT_L0("Unsupported version in signed transaction");
     return false;
   }
+  try
+  {
+    check_consistent_ins_outs(signed_txs.ptx);
+    for (const auto &p: signed_txs.ptx)
+      sanity_check_tx_construction_data(p.construction_data);
+  }
+  catch (const std::exception &e)
+  {
+    LOG_PRINT_L0("Failed to validate signed txs: " << e.what());
+    return false;
+  }
   LOG_PRINT_L0("Loaded signed tx data from binary: " << signed_txs.ptx.size() << " transactions");
   for (auto &c_ptx: signed_txs.ptx) LOG_PRINT_L0(cryptonote::obj_to_json_str(c_ptx.tx));
 
@@ -6084,6 +6195,17 @@ bool wallet2::load_multisig_tx(cryptonote::blobdata s, multisig_tx_set &exported
     CHECK_AND_ASSERT_MES(!ptx.tx.vin.empty(), false, "Multisig tx has no inputs");
     CHECK_AND_ASSERT_MES(!ptx.construction_data.sources.empty(), false, "Multisig tx has no sources");
   }
+  try
+  {
+    check_consistent_ins_outs(exported_txs.m_ptx);
+    for (const auto &ptx: exported_txs.m_ptx)
+      sanity_check_tx_construction_data(ptx.construction_data);
+  }
+  catch (const std::exception &e)
+  {
+    LOG_PRINT_L0("Failed to validate multisig txs: " << e.what());
+    return false;
+  }
 
   LOG_PRINT_L1("Loaded multisig tx unsigned data from binary: " << exported_txs.m_ptx.size() << " transactions");
   for (auto &ptx: exported_txs.m_ptx) LOG_PRINT_L0(cryptonote::obj_to_json_str(ptx.tx));
@@ -6192,6 +6314,9 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
   THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
     "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   THROW_WALLET_EXCEPTION_IF(exported_txs.m_ptx.empty(), error::wallet_internal_error, "No tx found");
+  check_consistent_ins_outs(exported_txs.m_ptx);
+  for (const auto &ptx: exported_txs.m_ptx)
+    sanity_check_tx_construction_data(ptx.construction_data);
 
   const crypto::public_key local_signer = get_multisig_signer_public_key();
 

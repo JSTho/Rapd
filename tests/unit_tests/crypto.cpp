@@ -172,6 +172,26 @@ TEST(Crypto, torsion_check_hardcoded)
   }
 }
 
+TEST(Crypto, double_scalarmult_p3_zero_scalars)
+{
+  static const unsigned char zero[32] = {0};
+  static const unsigned char one[32] = {1};
+  // Rapd has no crypto/generators (upstream takes G from crypto::get_G_p3())
+  ge_p3 G;
+  ge_scalarmult_base(&G, one);
+  ge_dsmp Gi;
+  ge_dsm_precomp(Gi, &G);
+
+  ge_p3 r3;
+  memset(&r3, 0x01, sizeof(r3));
+  ge_double_scalarmult_base_vartime_p3(&r3, zero, &G, zero);
+  EXPECT_TRUE(ge_p3_is_point_at_infinity_vartime(&r3));
+
+  memset(&r3, 0x01, sizeof(r3));
+  ge_double_scalarmult_precomp_vartime2_p3(&r3, zero, Gi, zero, Gi);
+  EXPECT_TRUE(ge_p3_is_point_at_infinity_vartime(&r3));
+}
+
 TEST(Crypto, torsion_clear_rejects_small_order_and_invalid)
 {
   // identity, order 2, order 4 and order 8 points have nothing left after clearing torsion

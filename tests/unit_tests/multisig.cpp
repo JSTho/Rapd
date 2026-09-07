@@ -847,6 +847,69 @@ TEST(multisig, import_multisig_validation_2_3)
     bad_entry.m_partial_key_images.pop_back();
     EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(bad_entry)}, false));
   }
+
+  // a signing nonce given twice is rejected
+  {
+    tools::wallet2::multisig_info bad_entry = valid_entry;
+    bad_entry.m_LR[1] = bad_entry.m_LR[0];
+    EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(bad_entry)}, false));
+  }
+
+  // a partial key image given twice, or the identity as a partial key image, is rejected
+  {
+    tools::wallet2::multisig_info bad_entry = valid_entry;
+    bad_entry.m_partial_key_images[1] = bad_entry.m_partial_key_images[0];
+    EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(bad_entry)}, false));
+    bad_entry = valid_entry;
+    bad_entry.m_partial_key_images[1] = rct::rct2ki(rct::identity());
+    EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(bad_entry)}, false));
+  }
+
+  // what export_multisig() writes is still accepted after the refusals
+  EXPECT_NO_THROW(wallets[0].import_multisig({build_blob(valid_entry)}, false));
+}
+
+// A composite key image needs one component from each private multisig key of the group. The right number of
+// components is not proof that they are right, but the local component given again in place of the other signer's
+// is caught.
+TEST(multisig, composite_key_image_rejects_wrong_content)
+{
+  // 2-of-2: each signer holds 1 multisig private key, and a composite is complete with
+  // combinations_count(N - M + 1, N) = combinations_count(1, 2) = 2 distinct key image components
+  const std::uint32_t M = 2, N = 2;
+  std::vector<tools::wallet2> wallets(N);
+  make_multisig_wallets(wallets, M);
+
+  wallets[0].decrypt_keys("");
+  wallets[1].decrypt_keys("");
+
+  // a real one-time output address for the multisig account's main address: generate_multisig_composite_key_image
+  // first derives the output's own key image, so the output must belong to the account
+  const crypto::secret_key tx_sk = rct::rct2sk(rct::skGen());
+  crypto::public_key tx_pub_key;
+  ASSERT_TRUE(crypto::secret_key_to_public_key(tx_sk, tx_pub_key));
+  const cryptonote::account_public_address &addr = wallets[0].get_account().get_keys().m_account_address;
+  crypto::key_derivation derivation;
+  ASSERT_TRUE(crypto::generate_key_derivation(addr.m_view_public_key, tx_sk, derivation));
+  crypto::public_key out_key;
+  ASSERT_TRUE(crypto::derive_public_key(derivation, 0, addr.m_spend_public_key, out_key));
+
+  std::unordered_map<crypto::public_key, cryptonote::subaddress_index> subaddresses;
+  subaddresses[addr.m_spend_public_key] = {0, 0};
+
+  // the other signer's component completes the composite
+  crypto::key_image other_component;
+  ASSERT_TRUE(multisig::generate_multisig_key_image(wallets[1].get_account().get_keys(), 0, out_key, other_component));
+  crypto::key_image ki_good;
+  EXPECT_TRUE(multisig::generate_multisig_composite_key_image(wallets[0].get_account().get_keys(), subaddresses, out_key,
+    tx_pub_key, {}, 0, {other_component}, N, M, ki_good));
+
+  // the local component in its place leaves the composite one component short
+  crypto::key_image local_component;
+  ASSERT_TRUE(multisig::generate_multisig_key_image(wallets[0].get_account().get_keys(), 0, out_key, local_component));
+  crypto::key_image ki_bad;
+  EXPECT_FALSE(multisig::generate_multisig_composite_key_image(wallets[0].get_account().get_keys(), subaddresses, out_key,
+    tx_pub_key, {}, 0, {local_component}, N, M, ki_bad));
 }
 
 // A multisig wallet signs through the multisig path only. The single-signer path of an unsigned transaction set

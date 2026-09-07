@@ -37,6 +37,7 @@
 #include <boost/foreach.hpp>
 #include <boost/lambda/lambda.hpp>
 #include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
 #include <boost/chrono.hpp>
 #include <boost/utility/value_init.hpp>
 #include <boost/asio/deadline_timer.hpp>
@@ -546,6 +547,15 @@ PRAGMA_WARNING_DISABLE_VS(4355)
     // never fails it, but a client that keeps requesting without reading does
     while (m_send_que.size() > ABSTRACT_SERVER_SEND_QUE_MAX_COUNT || m_send_que_bytes > s_response_soft_limit)
     {
+        // RPC responses are sent by the io_service worker that ran the request. Waiting here
+        // can park every worker while none is left to complete the writes, so fail fast.
+        // (p2p keeps waiting: it splits large messages into more chunks than the queue holds)
+        if (m_connection_type == e_connection_type_RPC)
+        {
+            MWARNING("Connection " << context.m_connection_id << " tripped write limit, terminating");
+            shutdown();
+            return false;
+        }
         retry++;
 
         /* if ( ::cryptonote::core::get_is_stopping() ) { // TODO re-add fast stop

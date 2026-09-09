@@ -178,6 +178,7 @@ namespace cryptonote
   //---------------------------------------------------------------
   bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx)
   {
+    TRY_ENTRY();
     std::stringstream ss;
     ss << tx_blob;
     binary_archive<false> ba(ss);
@@ -185,22 +186,26 @@ namespace cryptonote
     CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction from blob");
     CHECK_AND_ASSERT_MES(expand_transaction_1(tx, false), false, "Failed to expand transaction data");
     tx.invalidate_hashes();
+    CATCH_ENTRY("parse_and_validate_tx_from_blob", false);
     return true;
   }
   //---------------------------------------------------------------
   bool parse_and_validate_tx_base_from_blob(const blobdata& tx_blob, transaction& tx)
   {
+    TRY_ENTRY();
     std::stringstream ss;
     ss << tx_blob;
     binary_archive<false> ba(ss);
     bool r = tx.serialize_base(ba);
     CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction from blob");
     CHECK_AND_ASSERT_MES(expand_transaction_1(tx, true), false, "Failed to expand transaction data");
+    CATCH_ENTRY("parse_and_validate_tx_base_from_blob", false);
     return true;
   }
   //---------------------------------------------------------------
   bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx, crypto::hash& tx_hash, crypto::hash& tx_prefix_hash)
   {
+    TRY_ENTRY();
     std::stringstream ss;
     ss << tx_blob;
     binary_archive<false> ba(ss);
@@ -212,6 +217,7 @@ namespace cryptonote
 
     CHECK_AND_ASSERT_MES(get_transaction_hash(tx, tx_hash), false, "Failed to calculate transaction hash");
     get_transaction_prefix_hash(tx, tx_prefix_hash);
+    CATCH_ENTRY("parse_and_validate_tx_from_blob", false);
     return true;
   }
   //---------------------------------------------------------------
@@ -1159,6 +1165,7 @@ namespace cryptonote
   //---------------------------------------------------------------
   bool parse_and_validate_block_from_blob(const blobdata& b_blob, block& b)
   {
+    TRY_ENTRY();
     std::stringstream ss;
     ss << b_blob;
     binary_archive<false> ba(ss);
@@ -1166,6 +1173,7 @@ namespace cryptonote
     CHECK_AND_ASSERT_MES(r, false, "Failed to parse block from blob");
     b.invalidate_hashes();
     b.miner_tx.invalidate_hashes();
+    CATCH_ENTRY("parse_and_validate_block_from_blob", false);
     return true;
   }
   //---------------------------------------------------------------

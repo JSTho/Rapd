@@ -307,7 +307,7 @@ namespace cryptonote
     res.mainnet = net_type == MAINNET;
     res.testnet = net_type == TESTNET;
     res.stagenet = net_type == STAGENET;
-    res.nettype = net_type == MAINNET ? "mainnet" : net_type == TESTNET ? "testnet" : net_type == STAGENET ? "stagenet" : "fakechain";
+    res.nettype = get_network_type_name(net_type);
 
     res.cumulative_difficulty = m_core.get_blockchain_storage().get_db().get_block_cumulative_difficulty(res.height - 1);
     res.block_size_limit = res.block_weight_limit = m_core.get_blockchain_storage().get_current_cumulative_block_weight_limit();
@@ -1985,6 +1985,7 @@ namespace cryptonote
 
     res.version = CORE_RPC_VERSION;
     res.release = XCASH_VERSION_IS_RELEASE;
+    res.nettype = get_network_type_name(nettype());
     res.status = CORE_RPC_STATUS_OK;
     return true;
   }

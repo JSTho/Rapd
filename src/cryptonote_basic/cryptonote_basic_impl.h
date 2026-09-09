@@ -119,6 +119,13 @@ namespace cryptonote {
 
   bool is_coinbase(const transaction_prefix& tx);
 
+  /**
+   * @brief Get human-readable name from network type
+   * @param nettype Network type
+   * @return One of ["mainnet", "testnet", "stagenet", "fakechain", "unknown"]
+   */
+  const char* get_network_type_name(network_type nettype);
+
   bool operator ==(const cryptonote::transaction& a, const cryptonote::transaction& b);
   bool operator ==(const cryptonote::block& a, const cryptonote::block& b);
 

@@ -309,8 +309,31 @@ void do_prepare_file_names(const std::string& file_path, std::string& keys_file,
   }
 }
 
+// Upper bounds for fee parameters that come from the daemon (or a light wallet server): a larger
+// value would make the wallet pay whatever fee the remote end asks for. The per-byte bound is the
+// daemon's dynamic fee formula at the largest base reward the emission can give (nothing emitted
+// yet, emission factor of the five minute blocks) and the smallest median block weight. The per-kB
+// bound covers the older fee path. The quantization mask bound is the mask the daemon computes.
+constexpr uint64_t MAX_BASE_FEE_PER_BYTE = (MONEY_SUPPLY >> (EMISSION_SPEED_FACTOR_PER_MINUTE - 1)) * DYNAMIC_FEE_REFERENCE_TRANSACTION_WEIGHT
+    / CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5 / CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5 / 5 + 1;
+constexpr uint64_t MAX_BASE_FEE_PER_KB = MAX_BASE_FEE_PER_BYTE * 1024;
+constexpr uint64_t pow10_u64(unsigned n) { return n == 0 ? 1 : 10 * pow10_u64(n - 1); }
+constexpr uint64_t MAX_FEE_QUANTIZATION_MASK = pow10_u64(CRYPTONOTE_DISPLAY_DECIMAL_POINT > PER_KB_FEE_QUANTIZATION_DECIMALS ?
+    CRYPTONOTE_DISPLAY_DECIMAL_POINT - PER_KB_FEE_QUANTIZATION_DECIMALS : 0);
+
+uint64_t clamp_fee_parameter(uint64_t value, uint64_t limit, const char *parameter)
+{
+  if (value > limit)
+  {
+    MWARNING(parameter << " " << value << " exceeds wallet fee limit " << limit << ", clamping");
+    return limit;
+  }
+  return value;
+}
+
 uint64_t calculate_fee(uint64_t fee_per_kb, size_t bytes, uint64_t fee_multiplier)
 {
+  fee_per_kb = clamp_fee_parameter(fee_per_kb, MAX_BASE_FEE_PER_KB, "fee per kB");
   uint64_t kB = (bytes + 1023) / 1024;
   THROW_WALLET_EXCEPTION_IF(fee_per_kb != 0 && kB > std::numeric_limits<uint64_t>::max() / fee_per_kb, tools::error::wallet_internal_error, "Fee calculation overflow");
   THROW_WALLET_EXCEPTION_IF(fee_multiplier != 0 && kB * fee_per_kb > std::numeric_limits<uint64_t>::max() / fee_multiplier, tools::error::wallet_internal_error, "Fee calculation overflow");
@@ -319,6 +342,8 @@ uint64_t calculate_fee(uint64_t fee_per_kb, size_t bytes, uint64_t fee_multiplie
 
 uint64_t calculate_fee_from_weight(uint64_t base_fee, uint64_t weight, uint64_t fee_multiplier, uint64_t fee_quantization_mask)
 {
+  base_fee = clamp_fee_parameter(base_fee, MAX_BASE_FEE_PER_BYTE, "fee per byte");
+  fee_quantization_mask = std::max<uint64_t>(1, clamp_fee_parameter(fee_quantization_mask, MAX_FEE_QUANTIZATION_MASK, "fee quantization mask"));
   THROW_WALLET_EXCEPTION_IF(base_fee != 0 && weight > std::numeric_limits<uint64_t>::max() / base_fee, tools::error::wallet_internal_error, "Fee calculation overflow");
   THROW_WALLET_EXCEPTION_IF(fee_multiplier != 0 && weight * base_fee > std::numeric_limits<uint64_t>::max() / fee_multiplier, tools::error::wallet_internal_error, "Fee calculation overflow");
   uint64_t fee = weight * base_fee * fee_multiplier;
@@ -6518,7 +6543,8 @@ uint64_t wallet2::get_dynamic_base_fee_estimate() const
   uint64_t fee;
   boost::optional<std::string> result = m_node_rpc_proxy.get_dynamic_base_fee_estimate(FEE_ESTIMATE_GRACE_BLOCKS, fee);
   if (!result)
-    return fee;
+    return use_fork_rules(HF_VERSION_PER_BYTE_FEE) ? clamp_fee_parameter(fee, MAX_BASE_FEE_PER_BYTE, "fee per byte")
+        : clamp_fee_parameter(fee, MAX_BASE_FEE_PER_KB, "fee per kB");
   const uint64_t base_fee = use_fork_rules(HF_VERSION_PER_BYTE_FEE) ? FEE_PER_BYTE : FEE_PER_KB;
   LOG_PRINT_L1("Failed to query base fee, using " << print_money(base_fee));
   return base_fee;
@@ -6529,9 +6555,9 @@ uint64_t wallet2::get_base_fee() const
   if(m_light_wallet)
   {
     if (use_fork_rules(HF_VERSION_PER_BYTE_FEE))
-      return m_light_wallet_per_kb_fee / 1024;
+      return clamp_fee_parameter(m_light_wallet_per_kb_fee / 1024, MAX_BASE_FEE_PER_BYTE, "fee per byte");
     else
-      return m_light_wallet_per_kb_fee;
+      return clamp_fee_parameter(m_light_wallet_per_kb_fee, MAX_BASE_FEE_PER_KB, "fee per kB");
   }
   bool use_dyn_fee = use_fork_rules(HF_VERSION_DYNAMIC_FEE, -720 * 1);
   if (!use_dyn_fee)
@@ -6554,7 +6580,7 @@ uint64_t wallet2::get_fee_quantization_mask() const
   boost::optional<std::string> result = m_node_rpc_proxy.get_fee_quantization_mask(fee_quantization_mask);
   if (result)
     return 1;
-  return fee_quantization_mask;
+  return std::max<uint64_t>(1, clamp_fee_parameter(fee_quantization_mask, MAX_FEE_QUANTIZATION_MASK, "fee quantization mask"));
 }
 //----------------------------------------------------------------------------------------------------
 int wallet2::get_fee_algorithm() const

@@ -16,6 +16,8 @@
 
 #define EASYLOGGING_CC
 #include "easylogging++.h"
+#include <cstdint>
+#include <stdexcept>
 
 #include <unistd.h>
 
@@ -2221,6 +2223,89 @@ void Storage::setApplicationArguments(int argc, char** argv) {
 #endif  // defined(ELPP_LOGGING_FLAGS_FROM_ARG)
 }
 
+// Replace control characters in text that may come from untrusted sources, after
+// canonicalizing its UTF-8 encoding (so an overlong encoding cannot hide one).
+// Throws std::runtime_error on invalid UTF-8.
+void sanitize(std::string &s)
+{
+  const auto t = [](std::uint32_t c)->std::uint32_t {
+    if (c == 9 || c == 10 || c == 13)
+      return c;
+    if (c < 0x20)
+      return '?';
+    if (c == 0x7f)
+      return '?';
+    if (c >= 0x80 && c <= 0x9f)
+      return '?';
+    return c;
+  };
+  std::string sc;
+  sc.reserve(s.size());
+  size_t avail = s.size();
+  const char *ptr = s.data();
+  while (avail--)
+  {
+    std::uint32_t cp = 0;
+    if ((*ptr & 0x80) == 0)
+    {
+      cp = *ptr++;
+    }
+    else if ((*ptr & 0xe0) == 0xc0)
+    {
+      if (avail < 1)
+        throw std::runtime_error("Invalid UTF-8");
+      cp = (*ptr++ & 0x1f) << 6;
+      cp |= *ptr++ & 0x3f;
+      --avail;
+    }
+    else if ((*ptr & 0xf0) == 0xe0)
+    {
+      if (avail < 2)
+        throw std::runtime_error("Invalid UTF-8");
+      cp = (*ptr++ & 0xf) << 12;
+      cp |= (*ptr++ & 0x3f) << 6;
+      cp |= *ptr++ & 0x3f;
+      avail -= 2;
+    }
+    else if ((*ptr & 0xf8) == 0xf0)
+    {
+      if (avail < 3)
+        throw std::runtime_error("Invalid UTF-8");
+      cp = (*ptr++ & 0x7) << 18;
+      cp |= (*ptr++ & 0x3f) << 12;
+      cp |= (*ptr++ & 0x3f) << 6;
+      cp |= *ptr++ & 0x3f;
+      avail -= 3;
+    }
+    else
+      throw std::runtime_error("Invalid UTF-8");
+
+    cp = t(cp);
+    char wbuf[4];
+    size_t bytes;
+    if (cp <= 0x7f)
+    {
+      wbuf[0] = cp; bytes = 1;
+    }
+    else if (cp <= 0x7ff)
+    {
+      wbuf[0] = 0xc0 | (cp >> 6); wbuf[1] = 0x80 | (cp & 0x3f); bytes = 2;
+    }
+    else if (cp <= 0xffff)
+    {
+      wbuf[0] = 0xe0 | (cp >> 12); wbuf[1] = 0x80 | ((cp >> 6) & 0x3f); wbuf[2] = 0x80 | (cp & 0x3f); bytes = 3;
+    }
+    else if (cp <= 0x10ffff)
+    {
+      wbuf[0] = 0xf0 | (cp >> 18); wbuf[1] = 0x80 | ((cp >> 12) & 0x3f); wbuf[2] = 0x80 | ((cp >> 6) & 0x3f); wbuf[3] = 0x80 | (cp & 0x3f); bytes = 4;
+    }
+    else
+      throw std::runtime_error("Invalid code point UTF-8 transformation");
+    sc.append(wbuf, bytes);
+  }
+  s = std::move(sc);
+}
+
 // DefaultLogDispatchCallback
 
 void DefaultLogDispatchCallback::handle(const LogDispatchData* data) {
@@ -2255,6 +2340,9 @@ void DefaultLogDispatchCallback::dispatch(base::type::string_t&& logLine) {
     }
     if (m_data->dispatchAction() != base::DispatchAction::FileOnlyLog) {
       if (m_data->logMessage()->logger()->m_typedConfigurations->toStandardOutput(m_data->logMessage()->level())) {
+        // some of the line may come from untrusted sources
+        try { sanitize(logLine); }
+        catch (const std::exception &e) { logLine = "<Invalid UTF-8 in log>\n"; }
         if (ELPP->hasFlag(LoggingFlag::ColoredTerminalOutput))
           m_data->logMessage()->logger()->logBuilder()->convertToColoredOutput(&logLine, m_data->logMessage()->level());
         ELPP_COUT << ELPP_COUT_LINE(logLine);

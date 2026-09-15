@@ -86,7 +86,7 @@ function (xcash_add_executable name)
 endfunction ()
 
 include(Version)
-xcash_add_library(version SOURCES ${CMAKE_BINARY_DIR}/version.cpp DEPENDS genversion)
+xcash_add_library(version SOURCES ${PROJECT_BINARY_DIR}/version.cpp DEPENDS genversion)
 
 add_subdirectory(common)
 add_subdirectory(crypto)

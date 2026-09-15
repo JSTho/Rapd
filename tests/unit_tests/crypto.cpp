@@ -27,12 +27,20 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
+extern "C"
+{
+#include "crypto/crypto-ops.h"
+}
 #include "cryptonote_basic/cryptonote_basic_impl.h"
+#include "ringct/rctOps.h"
+#include "string_tools.h"
 
 namespace
 {
@@ -98,4 +106,103 @@ TEST(Crypto, verify_32)
       ASSERT_EQ(!crypto_verify_32(k0, k1), i0 == i1);
     }
   }
+}
+
+static crypto::ec_point key_to_point(const rct::key &k)
+{
+  crypto::ec_point p;
+  memcpy(&p, k.bytes, sizeof(p));
+  return p;
+}
+
+TEST(Crypto, ec_constants_rct_parity)
+{
+  ASSERT_TRUE(memcmp(&crypto::EC_I, &rct::I, 32) == 0);
+  ASSERT_TRUE(memcmp(sc_inv_eight, &rct::INV_EIGHT, 32) == 0);
+}
+
+#define CHECK_CLEARED(k, cleared) \
+  crypto::ec_point cleared2; \
+  const bool r = crypto::get_valid_torsion_cleared_point_vartime(key_to_point(k), cleared2); \
+  ASSERT_TRUE(r); \
+  ASSERT_EQ(cleared, cleared2);
+
+TEST(Crypto, torsion_check_pass_random)
+{
+  for (int i = 0; i < 1000; ++i)
+  {
+    const rct::key pk = rct::pkGen();
+    ge_p3 x;
+    ASSERT_EQ(ge_frombytes_vartime(&x, pk.bytes), 0);
+    ASSERT_TRUE(rct::isInMainSubgroup(pk));
+    crypto::ec_point cleared;
+    ge_clear_torsion_vartime(to_bytes(cleared), &x);
+    ASSERT_EQ(key_to_point(pk), cleared);
+    CHECK_CLEARED(pk, cleared);
+  }
+}
+
+TEST(Crypto, torsion_check_hardcoded)
+{
+  struct TorsionTestPoints { std::string point; bool torsion_free; };
+  static const std::vector<TorsionTestPoints> torsion_test_points = {
+      {"b10ba13e303cbe9abf7d5d44f1d417727abcc14903a74e071abd652ce1bf76dd", false},
+      {"9b2e4c0281c0b02e7c53291a94d1d0cbff8883f8024f5142ee494ffbbd088071", false},
+      {"785eda585dca4f3d27976106008ccfbca13146c8b21b8c7e4909032639a776e1", true},
+      {"9a7b10563aa266032cd075f4e347f348a3841ae4f41572633351a97dd44066b4", true},
+    };
+
+  for (const auto &point : torsion_test_points)
+  {
+    rct::key k;
+    ASSERT_TRUE(epee::string_tools::hex_to_pod(point.point, k));
+    ge_p3 x;
+    ASSERT_EQ(ge_frombytes_vartime(&x, k.bytes), 0);
+    ASSERT_EQ(rct::isInMainSubgroup(k), point.torsion_free);
+    crypto::ec_point cleared;
+    ge_clear_torsion_vartime(to_bytes(cleared), &x);
+    if (point.torsion_free)
+      ASSERT_EQ(key_to_point(k), cleared);
+    else
+      ASSERT_NE(key_to_point(k), cleared);
+    rct::key cleared_key;
+    memcpy(cleared_key.bytes, &cleared, sizeof(cleared));
+    ASSERT_TRUE(rct::isInMainSubgroup(cleared_key));
+    CHECK_CLEARED(k, cleared);
+  }
+}
+
+TEST(Crypto, torsion_clear_rejects_small_order_and_invalid)
+{
+  // identity, order 2, order 4 and order 8 points have nothing left after clearing torsion
+  static const char *const small_order[] = {
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  };
+  for (const char *hex : small_order)
+  {
+    rct::key k;
+    ASSERT_TRUE(epee::string_tools::hex_to_pod(std::string(hex), k));
+    crypto::ec_point out;
+    ASSERT_FALSE(crypto::get_valid_torsion_cleared_point_vartime(key_to_point(k), out)) << hex;
+  }
+
+  // not a point on the curve
+  rct::key bad;
+  ASSERT_TRUE(epee::string_tools::hex_to_pod(std::string("0200000000000000000000000000000000000000000000000000000000000000"), bad));
+  ge_p3 unused;
+  ASSERT_NE(ge_frombytes_vartime(&unused, bad.bytes), 0);
+  crypto::ec_point out;
+  ASSERT_FALSE(crypto::get_valid_torsion_cleared_point_vartime(key_to_point(bad), out));
+
+  // a main subgroup point plus an order 8 point clears to the main subgroup point
+  rct::key t8;
+  ASSERT_TRUE(epee::string_tools::hex_to_pod(std::string("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"), t8));
+  const rct::key p = rct::pkGen();
+  const rct::key q = rct::addKeys(p, t8);
+  ASSERT_FALSE(rct::isInMainSubgroup(q));
+  ASSERT_TRUE(crypto::get_valid_torsion_cleared_point_vartime(key_to_point(q), out));
+  ASSERT_EQ(key_to_point(p), out);
 }

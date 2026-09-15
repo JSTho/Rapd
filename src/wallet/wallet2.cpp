@@ -7441,6 +7441,7 @@ void wallet2::commit_tx(pending_tx& ptx)
   {
     memwipe(m_transfers[idx].m_multisig_k.data(), m_transfers[idx].m_multisig_k.size() * sizeof(m_transfers[idx].m_multisig_k[0]));
     m_transfers[idx].m_multisig_k.clear();
+    clear_multisig_rescan_k(idx);
   }
 
   //fee includes dust if dust policy specified it.
@@ -8228,6 +8229,18 @@ static bool check_multisig_rct_data(const rct::rctSig &theirs, const rct::rctSig
   return true;
 }
 //----------------------------------------------------------------------------------------------------
+void wallet2::clear_multisig_rescan_k(size_t idx)
+{
+  // a pending multisig info import keeps a copy of each output's nonces, which the next refresh puts back
+  // into m_transfers: erase all copies of a nonce at the same time, or a used nonce could be used again
+  if (idx < m_multisig_rescan_k.size() && !m_multisig_rescan_k[idx].empty())
+  {
+    std::vector<rct::key> &rescan_k = m_multisig_rescan_k[idx];
+    memwipe(rescan_k.data(), rescan_k.size() * sizeof(rescan_k[0]));
+    rescan_k.clear();
+  }
+}
+//----------------------------------------------------------------------------------------------------
 void wallet2::clear_multisig_k_and_store(const multisig_tx_set &txs)
 {
   // must succeed before any txset produced with these nonces is exposed
@@ -8236,6 +8249,7 @@ void wallet2::clear_multisig_k_and_store(const multisig_tx_set &txs)
   {
     for (size_t idx: ptx.construction_data.selected_transfers)
     {
+      clear_multisig_rescan_k(idx);
       std::vector<rct::key> &multisig_k = m_transfers[idx].m_multisig_k;
       if (multisig_k.empty())
         continue;

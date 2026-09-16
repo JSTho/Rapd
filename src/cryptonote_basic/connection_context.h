@@ -44,6 +44,7 @@ namespace cryptonote
         m_score(0), m_expect_response(0), m_expect_height(0), m_num_requested(0), m_idle_peer_notification(0) {}
 
     bool handshake_complete() const noexcept { return m_state != state_before_handshake; }
+    static constexpr int handshake_command() noexcept { return 1001; }
 
     static std::size_t get_max_bytes(int command)
     {

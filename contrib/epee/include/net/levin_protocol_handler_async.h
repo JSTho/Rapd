@@ -226,6 +226,9 @@ public:
     }
     virtual void reset_timer()
     {
+      // a peer trickling a handshake or ping response must not keep the invoke alive past its timeout
+      if (m_command == t_connection_context::handshake_command() || t_connection_context::is_ping_command(m_command))
+        return;
       boost::system::error_code ignored_ec;
       if (!m_cancel_timer_called && m_timer.cancel(ignored_ec) > 0)
       {

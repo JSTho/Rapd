@@ -64,6 +64,39 @@ using namespace boost::placeholders;
 
 namespace nodetool
 {
+  inline std::shared_ptr<pending_pingbacks::slot> pending_pingbacks::reserve(uint32_t ip)
+  {
+    CRITICAL_REGION_LOCAL(m_lock);
+    if (m_stopped)
+      return nullptr;
+
+    const uint32_t subnet_mask = ntohl(0xffffff00);
+    std::size_t group_count = 0;
+    auto available = m_slots.end();
+    for (auto it = m_slots.begin(); it != m_slots.end(); ++it)
+    {
+      const auto pending = it->lock();
+      if (!pending || !pending->m_active)
+        available = it;
+      else if (pending->m_ip == ip)
+        return nullptr;
+      else if ((pending->m_ip & subnet_mask) == (ip & subnet_mask))
+        ++group_count;
+    }
+    if (available == m_slots.end() || group_count >= max_per_group)
+      return nullptr;
+
+    auto pending = std::make_shared<slot>(ip);
+    *available = pending;
+    return pending;
+  }
+
+  inline void pending_pingbacks::stop()
+  {
+    CRITICAL_REGION_LOCAL(m_lock);
+    m_stopped = true;
+  }
+  //-----------------------------------------------------------------------------------
   inline bool append_net_address(std::vector<epee::net_utils::network_address> & seed_nodes, std::string const & addr, uint16_t default_port);
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler>
@@ -697,6 +730,7 @@ namespace nodetool
   template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::send_stop_signal()
   {
+    m_pending_pingbacks.stop();
     MDEBUG("[node] stopping server payload handler");
     m_payload_handler.stop();
     MDEBUG("[node] sending stop signal");
@@ -1627,12 +1661,20 @@ namespace nodetool
     std::string port = epee::string_tools::num_to_string_fast(node_data.my_port);
     epee::net_utils::network_address address{epee::net_utils::ipv4_network_address(actual_ip, node_data.my_port)};
     peerid_type pr = node_data.peer_id;
-    bool r = m_net_server.connect_async(ip, port, m_config.m_net_config.ping_connection_timeout, [cb, /*context,*/ address, pr, this](
+    // A pingback can outlive its inbound connection: bound how many a set of peers can have pending.
+    const auto slot = m_pending_pingbacks.reserve(actual_ip);
+    if (!slot)
+    {
+      LOG_DEBUG_CC(context, "Skipping back ping: outstanding pingback limit reached or node stopping");
+      return false;
+    }
+    bool r = m_net_server.connect_async(ip, port, m_config.m_net_config.ping_connection_timeout, [cb, /*context,*/ address, pr, slot, this](
       const typename net_server::t_connection_context& ping_context,
       const boost::system::error_code& ec)->bool
     {
       if(ec)
       {
+        slot->release();
         LOG_WARNING_CC(ping_context, "back ping connect failed to " << address.str());
         return false;
       }
@@ -1650,6 +1692,10 @@ namespace nodetool
       bool inv_call_res = epee::net_utils::async_invoke_remote_command2<COMMAND_PING::response>(ping_context.m_connection_id, COMMAND_PING::ID, req, m_net_server.get_config_object(),
         [=](int code, const COMMAND_PING::response& rsp, p2p_connection_context& context)
       {
+        epee::misc_utils::auto_scope_leave_caller release_slot = epee::misc_utils::create_scope_leave_handler([&](){ slot->release(); });
+        // close on failure too, or a failed pingback stays open until the connection times out
+        m_net_server.get_config_object().close(ping_context.m_connection_id);
+
         if(code <= 0)
         {
           LOG_WARNING_CC(ping_context, "Failed to invoke COMMAND_PING to " << address.str() << "(" << code <<  ", " << epee::levin::get_err_descr(code) << ")");
@@ -1659,23 +1705,23 @@ namespace nodetool
         if(rsp.status != PING_OK_RESPONSE_STATUS_TEXT || pr != rsp.peer_id)
         {
           LOG_WARNING_CC(ping_context, "back ping invoke wrong response \"" << rsp.status << "\" from" << address.str() << ", hsh_peer_id=" << pr_ << ", rsp.peer_id=" << rsp.peer_id);
-          m_net_server.get_config_object().close(ping_context.m_connection_id);
           return;
         }
-        m_net_server.get_config_object().close(ping_context.m_connection_id);
         cb();
-      });
+      }, P2P_DEFAULT_HANDSHAKE_INVOKE_TIMEOUT);
 
       if(!inv_call_res)
       {
         LOG_WARNING_CC(ping_context, "back ping invoke failed to " << address.str());
         m_net_server.get_config_object().close(ping_context.m_connection_id);
+        slot->release();
         return false;
       }
       return true;
     }, "0.0.0.0", p2p_connection_context{true /* is_ping */});
     if(!r)
     {
+      slot->release();
       LOG_WARNING_CC(context, "Failed to call connect_async, network error.");
     }
     return r;

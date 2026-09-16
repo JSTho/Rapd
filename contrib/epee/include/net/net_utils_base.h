@@ -220,6 +220,9 @@ namespace net_utils
 	{
     // per-command cap on peer packets; protocol contexts override this
     static std::size_t get_max_bytes(int) { return static_cast<std::size_t>(-1); }
+    // commands whose response may not extend its invoke timeout; protocol contexts override these
+    static constexpr int handshake_command() noexcept { return -1; }
+    static constexpr bool is_ping_command(int) noexcept { return false; }
 
     const boost::uuids::uuid m_connection_id;
     const network_address m_remote_address;

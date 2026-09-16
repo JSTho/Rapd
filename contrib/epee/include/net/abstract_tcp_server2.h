@@ -280,6 +280,12 @@ namespace net_utils
       return m_state->config;
     }
 
+    boost::shared_ptr<typename t_protocol_handler::config_type> get_config_shared()
+    {
+      assert(m_state != nullptr); // always set in constructor
+      return {m_state, std::addressof(m_state->config)};
+    }
+
     int get_binded_port(){return m_port;}
     int get_binded_port_ipv6() const
     {

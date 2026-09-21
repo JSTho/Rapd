@@ -121,7 +121,7 @@ void fromJsonValue(const rapidjson::Value& val, std::string& str)
     throw WRONG_TYPE("string");
   }
 
-  str = val.GetString();
+  str.assign(val.GetString(), val.GetStringLength());
 }
 
 void toJsonValue(rapidjson::Document& doc, bool i, rapidjson::Value& val)

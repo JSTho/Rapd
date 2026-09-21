@@ -131,7 +131,8 @@ static void validate_id_field(const rapidjson::Value& src)
 
 FullMessage::FullMessage(const std::string& json_string, bool request)
 {
-  doc.Parse<rapidjson::kParseIterativeFlag>(json_string.c_str());
+  // parse the whole buffer: a NUL must not end the document early
+  doc.Parse<rapidjson::kParseIterativeFlag>(json_string.data(), json_string.size());
   if (doc.HasParseError() || !doc.IsObject())
   {
     throw cryptonote::json::PARSE_FAIL();
@@ -173,7 +174,8 @@ std::string FullMessage::getJson()
 
 std::string FullMessage::getRequestType() const
 {
-  return get_method_field(doc).GetString();
+  const rapidjson::Value& method = get_method_field(doc);
+  return {method.GetString(), method.GetStringLength()};
 }
 
 rapidjson::Value& FullMessage::getMessage()

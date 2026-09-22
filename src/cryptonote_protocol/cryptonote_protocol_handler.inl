@@ -972,6 +972,11 @@ namespace cryptonote
     {
       cryptonote::tx_verification_context tvc = AUTO_VAL_INIT(tvc);
       m_core.handle_incoming_tx(arg.txs[i], tvc, false, true, false);
+      if(tvc.m_verifivation_failed && tvc.m_no_drop_offense)
+      {
+        // a peer that still relays a tx this node timed out is not misbehaving
+        continue;
+      }
       if(tvc.m_verifivation_failed)
       {
         LOG_PRINT_CCONTEXT_L1("Tx verification failed, dropping connection");

@@ -36,6 +36,12 @@ namespace misc_utils
 {
   namespace parse
   {
+    // JSON white space, independent of the C locale
+    inline bool isspace(char c)
+    {
+      return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+    }
+
     inline std::string transform_to_escape_sequence(const std::string& src)
     {
       static const char escaped[] = "\b\f\n\r\t\v\"\\/";

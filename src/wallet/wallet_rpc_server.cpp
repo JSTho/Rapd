@@ -417,7 +417,9 @@ namespace tools
       rng, bind_port, std::move(rpc_config->bind_ip),
       std::move(rpc_config->bind_ipv6_address), std::move(rpc_config->use_ipv6), std::move(rpc_config->require_ipv4),
       std::move(rpc_config->access_control_origins), std::move(http_login), std::move(rpc_config->user_agent),
-      std::move(rpc_config->ssl_options)
+      std::move(rpc_config->ssl_options),
+      DEFAULT_RPC_MAX_CONNECTIONS_PER_PUBLIC_IP, DEFAULT_RPC_MAX_CONNECTIONS_PER_PRIVATE_IP, DEFAULT_RPC_MAX_CONNECTIONS,
+      DEFAULT_RPC_SOFT_LIMIT_SIZE, rpc_config->disable_md5
     ))
       return false;
 

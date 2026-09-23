@@ -65,7 +65,8 @@ namespace epee
       const std::size_t max_public_ip_connections = DEFAULT_RPC_MAX_CONNECTIONS_PER_PUBLIC_IP,
       const std::size_t max_private_ip_connections = DEFAULT_RPC_MAX_CONNECTIONS_PER_PRIVATE_IP,
       const std::size_t max_connections = DEFAULT_RPC_MAX_CONNECTIONS,
-      const std::size_t response_soft_limit = DEFAULT_RPC_SOFT_LIMIT_SIZE)
+      const std::size_t response_soft_limit = DEFAULT_RPC_SOFT_LIMIT_SIZE,
+      const bool disable_md5 = false)
     {
       if (max_connections < max_public_ip_connections)
         throw std::invalid_argument{"Max public IP connections cannot be more than max connections"};
@@ -90,6 +91,7 @@ namespace epee
       m_net_server.get_config_object().m_access_control_origins = std::move(access_control_origins);
 
       m_net_server.get_config_object().m_user = std::move(user);
+      m_net_server.get_config_object().m_disable_md5 = disable_md5;
 
       MGINFO("Binding on " << bind_ip << " (IPv4):" << bind_port);
       if (use_ipv6)

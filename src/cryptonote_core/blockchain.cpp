@@ -2388,7 +2388,15 @@ bool Blockchain::get_tx_outputs_gindexs(const crypto::hash& tx_id, std::vector<u
   }
 
   // get amount output indexes, currently referred to in parts as "output global indices", but they are actually specific to amounts
-  indexs = m_db->get_tx_amount_output_indices(tx_index);
+  try
+  {
+    indexs = m_db->get_tx_amount_output_indices(tx_index);
+  }
+  catch (const std::exception& e)
+  {
+    MERROR_VER("get_tx_outputs_gindexs: " << e.what());
+    return false;
+  }
   if (indexs.empty())
   {
     // empty indexs is only valid if the vout is empty, which is legal but rare

@@ -205,6 +205,7 @@ namespace hw {
             memcpy(data + sizeof(prefix) + sizeof(crypto::secret_key) + sizeof(uint32_t), &idx, sizeof(uint32_t));
             crypto::secret_key m;
             crypto::hash_to_scalar(data, sizeof(data), m);
+            memwipe(data, sizeof(data));
             return m;
         }
 

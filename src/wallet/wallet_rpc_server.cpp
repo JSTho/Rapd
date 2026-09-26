@@ -4441,16 +4441,23 @@ public:
         return false;
       }
 
+      if (wallet_dir.empty() && wallet_file.empty() && from_json.empty())
+      {
+        LOG_ERROR(tools::wallet_rpc_server::tr("Must specify --wallet-file or --generate-from-json or --wallet-dir"));
+        return false;
+      }
+
+      // bind the RPC port before the wallet is loaded: stop early if another process holds it
+      if (!wrpc->init(&vm))
+      {
+        LOG_ERROR(tools::wallet_rpc_server::tr("Failed to initialize wallet RPC server"));
+        return false;
+      }
+
       if (!wallet_dir.empty())
       {
         wal = NULL;
         goto just_dir;
-      }
-
-      if (wallet_file.empty() && from_json.empty())
-      {
-        LOG_ERROR(tools::wallet_rpc_server::tr("Must specify --wallet-file or --generate-from-json or --wallet-dir"));
-        return false;
       }
 
       LOG_PRINT_L0(tools::wallet_rpc_server::tr("Loading wallet..."));
@@ -4501,8 +4508,6 @@ public:
     }
   just_dir:
     if (wal) wrpc->set_wallet(wal.release());
-    bool r = wrpc->init(&vm);
-    CHECK_AND_ASSERT_MES(r, false, tools::wallet_rpc_server::tr("Failed to initialize wallet RPC server"));
     tools::signal_handler::install([this](int) {
       wrpc->send_stop_signal();
     });

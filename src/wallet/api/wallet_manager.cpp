@@ -49,6 +49,12 @@ namespace epee {
 
 namespace XCash {
 
+WalletManager::~WalletManager()
+{}
+
+WalletManagerImpl::~WalletManagerImpl()
+{}
+
 WalletManagerImpl::WalletManagerImpl()
 {
     tools::set_strict_default_file_permissions(true);

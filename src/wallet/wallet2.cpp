@@ -12597,8 +12597,8 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
       THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(bd, spent_tx, spnet_txid_parsed, spent_txid_prefix), error::wallet_internal_error, "parse_and_validate_tx_from_blob failed");
       THROW_WALLET_EXCEPTION_IF(*spent_txid != spnet_txid_parsed, error::wallet_internal_error, "parsed txid mismatch");
 
-      // get received (change) amount
-      uint64_t tx_money_got_in_outs = 0;
+      // get received amounts by subaddress account
+      std::unordered_map<uint32_t, uint64_t> received_by_account;
       const cryptonote::account_keys& keys = m_account.get_keys();
       const crypto::public_key tx_pub_key = get_tx_pub_key_from_extra(spent_tx);
       crypto::key_derivation derivation;
@@ -12626,8 +12626,10 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
             rct::key mask;
             tx_scan_info.money_transfered = tools::decodeRct(spent_tx.rct_signatures, tx_scan_info.received->derivation, output_index, mask, hwdev);
           }
-          THROW_WALLET_EXCEPTION_IF(tx_money_got_in_outs >= std::numeric_limits<uint64_t>::max() - tx_scan_info.money_transfered, error::wallet_internal_error, "Overflow in received amounts");
-          tx_money_got_in_outs += tx_scan_info.money_transfered;
+          uint64_t &account_received = received_by_account[tx_scan_info.received->index.major];
+          THROW_WALLET_EXCEPTION_IF(account_received >= std::numeric_limits<uint64_t>::max() - tx_scan_info.money_transfered,
+              error::wallet_internal_error, "Overflow in received amounts");
+          account_received += tx_scan_info.money_transfered;
         }
         ++output_index;
       }
@@ -12667,7 +12669,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
       }
 
       // create outgoing payment
-      process_outgoing(*spent_txid, spent_tx, e.block_height, e.block_timestamp, tx_money_spent_in_ins, tx_money_got_in_outs, subaddr_account, subaddr_indices);
+      process_outgoing(*spent_txid, spent_tx, e.block_height, e.block_timestamp, tx_money_spent_in_ins, received_by_account[subaddr_account], subaddr_account, subaddr_indices);
 
       // erase incoming payment(s) that were actually just change back to the spending
       // account; a tx can pay more than one of our subaddresses, and payments to other

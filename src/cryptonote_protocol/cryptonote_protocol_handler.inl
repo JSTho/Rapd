@@ -1346,9 +1346,12 @@ skip:
         m_core.pause_mine();
         const epee::scope_guard scope_exit_handler(
           boost::bind(&t_core::resume_mine, &m_core));
-        m_sync_start_time = boost::posix_time::microsec_clock::universal_time();
-        m_sync_start_height = m_core.get_current_blockchain_height();
-        m_period_start_time = m_sync_start_time;
+        if (m_sync_start_time.is_not_a_date_time())
+        {
+          m_sync_start_time = boost::posix_time::microsec_clock::universal_time();
+          m_sync_start_height = m_core.get_current_blockchain_height();
+          m_period_start_time = m_sync_start_time;
+        }
 
         while (1)
         {

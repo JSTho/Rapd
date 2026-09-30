@@ -782,5 +782,65 @@ TEST(node_server, bind_same_p2p_port)
   EXPECT_TRUE(init(new_node(), port_another));
 }
 
+TEST(node_server, bracketed_ipv6_bind_address)
+{
+  const boost::filesystem::path dir = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("ipv6-bind-%%%%%%%%%%%%%%%%");
+  ASSERT_TRUE(boost::filesystem::create_directory(dir));
+  auto cleanup = epee::misc_utils::create_scope_leave_handler([&dir](){
+      boost::system::error_code ignored;
+      boost::filesystem::remove_all(dir, ignored);
+    });
+
+  boost::asio::io_service io;
+  boost::asio::ip::tcp::acceptor reservation(io);
+  boost::system::error_code ec;
+  reservation.open(boost::asio::ip::tcp::v6(), ec);
+  if (ec)
+  {
+    // Rapd's bundled gtest has no GTEST_SKIP
+    std::cout << "IPv6 is unavailable, skipping: " << ec.message() << std::endl;
+    return;
+  }
+  reservation.bind({boost::asio::ip::address_v6::loopback(), 0}, ec);
+  if (ec)
+  {
+    // Rapd's bundled gtest has no GTEST_SKIP
+    std::cout << "IPv6 loopback is unavailable, skipping: " << ec.message() << std::endl;
+    return;
+  }
+  const auto port = reservation.local_endpoint().port();
+  reservation.close();
+
+  test_core pr_core;
+  cryptonote::t_cryptonote_protocol_handler<test_core> cprotocol(pr_core, NULL);
+  Server server(cprotocol);
+  cprotocol.set_p2p_endpoint(&server);
+
+  boost::program_options::options_description desc;
+  cryptonote::core::init_options(desc);
+  Server::init_options(desc);
+  const std::vector<std::string> args{
+    "--regtest",
+    "--data-dir",
+    dir.string(),
+    "--p2p-bind-ip=127.0.0.1",
+    "--p2p-bind-port=0",
+    "--out-peers=0",
+    "--in-peers=0",
+    "--p2p-use-ipv6",
+    "--p2p-bind-ipv6-address=[::1]",
+    "--p2p-bind-port-ipv6=" + std::to_string(port),
+  };
+  boost::program_options::variables_map vm;
+  boost::program_options::store(boost::program_options::command_line_parser(args).options(desc).run(), vm);
+  boost::program_options::notify(vm);
+  ASSERT_TRUE(server.init(vm));
+
+  boost::asio::ip::tcp::socket peer(io);
+  peer.connect({boost::asio::ip::address_v6::loopback(), port}, ec);
+  EXPECT_FALSE(ec) << ec.message();
+  EXPECT_TRUE(server.deinit());
+}
+
 namespace nodetool { template class node_server<cryptonote::t_cryptonote_protocol_handler<test_core>>; }
 namespace cryptonote { template class t_cryptonote_protocol_handler<test_core>; }

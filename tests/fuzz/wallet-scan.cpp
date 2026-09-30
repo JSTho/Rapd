@@ -27,7 +27,7 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Fuzzes wallet2::process_new_transaction() with daemon-supplied transactions.
-// The harness computes output keys/view tags/RingCT amounts the wallet can recognise;
+// The harness computes output keys/RingCT amounts the wallet can recognise;
 // every structural choice and value comes from the fuzz input.
 
 #include "include_base_utils.h"
@@ -108,8 +108,7 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
   tx.unlock_time = fdp.ConsumeBool() ? 0 : fdp.ConsumeIntegral<uint64_t>();
 
   const bool explicit_amounts = miner_tx || tx.version == 1;
-  const uint8_t rct_type = explicit_amounts ? rct::RCTTypeNull : fdp.ConsumeIntegralInRange<uint8_t>(0, rct::RCTTypeBulletproofPlus + 1);
-  const bool ecdh_v2 = rct_type == rct::RCTTypeBulletproof2 || rct_type == rct::RCTTypeCLSAG || rct_type == rct::RCTTypeBulletproofPlus;
+  const uint8_t rct_type = explicit_amounts ? rct::RCTTypeNull : fdp.ConsumeIntegralInRange<uint8_t>(0, rct::RCTTypeBulletproof + 1);
   tx.rct_signatures.type = rct_type;
   if (!explicit_amounts)
     tx.rct_signatures.txnFee = fdp.ConsumeIntegral<uint64_t>();
@@ -165,18 +164,7 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
       throw std::runtime_error("failed to derive output key");
 
     cryptonote::tx_out out;
-    if (fdp.ConsumeBool())
-    {
-      crypto::view_tag view_tag;
-      crypto::derive_view_tag(derivation, i, view_tag);
-      if (fdp.ConsumeIntegralInRange<int>(0, 7) == 0)
-        view_tag.data ^= 1;
-      out.target = cryptonote::txout_to_tagged_key(out_key, view_tag);
-    }
-    else
-    {
-      out.target = cryptonote::txout_to_key(out_key);
-    }
+    out.target = cryptonote::txout_to_key(out_key);
 
     const uint64_t amount = fdp.ConsumeIntegral<uint64_t>();
     if (explicit_amounts)
@@ -192,11 +180,11 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
       memcpy(shared_secret.bytes, shared_secret_scalar.data, sizeof(shared_secret.bytes));
       rct::ecdhTuple ecdh;
       ecdh.amount = rct::d2h(amount);
-      ecdh.mask = ecdh_v2 ? rct::genCommitmentMask(shared_secret) : rct::sk2rct(consume_scalar(fdp));
+      ecdh.mask = rct::sk2rct(consume_scalar(fdp));
       const rct::key commitment = fdp.ConsumeIntegralInRange<int>(0, 7) == 0
           ? rct::scalarmultBase(rct::sk2rct(consume_scalar(fdp)))
           : rct::commit(amount, ecdh.mask);
-      rct::ecdhEncode(ecdh, shared_secret, ecdh_v2);
+      rct::ecdhEncode(ecdh, shared_secret);
       tx.rct_signatures.ecdhInfo.push_back(ecdh);
       rct::ctkey out_pk;
       out_pk.dest = rct::pk2rct(out_key);

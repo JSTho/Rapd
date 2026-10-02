@@ -9609,6 +9609,7 @@ std::string wallet2::get_spend_proof(const crypto::hash &txid, const std::string
   crypto::hash tx_hash, tx_prefix_hash;
   THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(bd, tx, tx_hash, tx_prefix_hash), error::wallet_internal_error, "failed to parse tx from blob");
   THROW_WALLET_EXCEPTION_IF(tx_hash != txid, error::wallet_internal_error, "txid mismatch");
+  THROW_WALLET_EXCEPTION_IF(cryptonote::is_coinbase(tx), error::wallet_internal_error, "Cannot generate spend proof for a coinbase transaction");
 
   std::vector<std::vector<crypto::signature>> signatures;
 
@@ -9743,7 +9744,7 @@ bool wallet2::check_spend_proof(const crypto::hash &txid, const std::string &mes
   }
   std::vector<std::vector<crypto::signature>> signatures = { std::vector<crypto::signature>(1) };
   const size_t sig_len = tools::base58::encode(std::string((const char *)&signatures[0][0], sizeof(crypto::signature))).size();
-  if( sig_str.size() != header_len + num_sigs * sig_len ) {
+  if( num_sigs == 0 || sig_str.size() != header_len + num_sigs * sig_len ) {
     return false;
   }
 

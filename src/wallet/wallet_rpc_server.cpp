@@ -2838,7 +2838,7 @@ namespace tools
 
     if (req.pool)
     {
-      if (!m_restricted)
+      if (req.refresh_pool && !m_restricted)
         m_wallet->update_pool_state();
 
       std::list<std::pair<crypto::hash, tools::wallet2::pool_payment_details>> payments;

@@ -5306,30 +5306,36 @@ TEST(cryptonote_protocol_handler, a_peer_that_has_got_a_block_meanwhile_is_asked
     if (i == 0)
       first.block = blob;
   }
-  surplus_blocks_test_core core;
-  surplus_blocks_test_p2p p2p;
-  surplus_blocks_test_handler handler{core, &p2p, true};
-  ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
-  core.known = known;
-  core.remembers = true;
-  core.blocks_in_a_span = 1;
-  cryptonote::cryptonote_connection_context peer;
-  set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
-  p2p.connections = {&peer};
-  std::vector<crypto::hash> asked_for;
-  ASSERT_NO_FATAL_FAILURE(name_top_and_chain(handler, p2p, peer, {known, ids[0], ids[1], ids[2]}, asked_for));
-  ASSERT_EQ(asked_for, std::vector<crypto::hash>{ids[0]});
-  for (size_t i = 1; i < 3; ++i)
+  // (before proof of stake as well)
+  for (const bool started : {true, false})
   {
-    core.has.insert(ids[i]);
-    core.at_height[8 + i] = ids[i];
+    SCOPED_TRACE(testing::Message() << "proof of stake: " << started);
+    surplus_blocks_test_core core;
+    surplus_blocks_test_p2p p2p;
+    surplus_blocks_test_handler handler{core, &p2p, true};
+    ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+    core.known = known;
+    core.started = started;
+    core.remembers = true;
+    core.blocks_in_a_span = 1;
+    cryptonote::cryptonote_connection_context peer;
+    set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+    p2p.connections = {&peer};
+    std::vector<crypto::hash> asked_for;
+    ASSERT_NO_FATAL_FAILURE(name_top_and_chain(handler, p2p, peer, {known, ids[0], ids[1], ids[2]}, asked_for));
+    ASSERT_EQ(asked_for, std::vector<crypto::hash>{ids[0]});
+    for (size_t i = 1; i < 3; ++i)
+    {
+      core.has.insert(ids[i]);
+      core.at_height[8 + i] = ids[i];
+    }
+    p2p.asked.clear();
+    ASSERT_NO_FATAL_FAILURE(send_blocks(handler, peer, 12, {first}));
+    EXPECT_TRUE(p2p.dropped.empty());
+    ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+    ASSERT_NO_FATAL_FAILURE(name_chain(handler, p2p, peer, {known, ids[0], ids[1], ids[2], ids[3]}, asked_for));
+    EXPECT_EQ(asked_for, std::vector<crypto::hash>{ids[3]});
   }
-  p2p.asked.clear();
-  ASSERT_NO_FATAL_FAILURE(send_blocks(handler, peer, 12, {first}));
-  EXPECT_TRUE(p2p.dropped.empty());
-  ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
-  ASSERT_NO_FATAL_FAILURE(name_chain(handler, p2p, peer, {known, ids[0], ids[1], ids[2], ids[3]}, asked_for));
-  EXPECT_EQ(asked_for, std::vector<crypto::hash>{ids[3]});
 }
 
 // A node names the blocks of its chain in larger and larger steps, and a peer goes on from the first one of them that it has, with

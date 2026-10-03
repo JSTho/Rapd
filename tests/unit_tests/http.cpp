@@ -1822,6 +1822,69 @@ TEST(HTTP, Client_Rejects_Malformed_Response_Header)
   EXPECT_TRUE(client.disconnected);
 }
 
+TEST(HTTP, Client_Rejects_Oversized_Response_Header)
+{
+  test_http_client client;
+  std::string response = "HTTP/1.1 200 OK\r\nX-Test: ";
+  response.append(100000, 'a');
+  response += "\r\nContent-Length: 0\r\n\r\n";
+
+  EXPECT_FALSE(client.test(response, std::chrono::milliseconds(1000)));
+  EXPECT_EQ(0u, client.headers_seen);
+  EXPECT_TRUE(client.disconnected);
+}
+
+TEST(HTTP, Client_Accepts_Fragmented_Response_Header)
+{
+  test_http_client client;
+  std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Test: ";
+  response.append(16384 - response.size() - 2, 'a');
+  response += "\r\n\r\n";
+
+  EXPECT_TRUE(client.test(response, std::chrono::milliseconds(1000)));
+  EXPECT_EQ(1u, client.headers_seen);
+  EXPECT_FALSE(client.disconnected);
+}
+
+TEST(HTTP, Client_Accepts_Max_Response_Header)
+{
+  test_http_client client;
+  std::string response = "HTTP/1.1 200 OK\r\nX-Test: ";
+  const std::string suffix = "\r\nContent-Length: 0\r\n\r\n";
+  response.append(100000 - response.size() - suffix.size(), 'a');
+  response += suffix;
+  ASSERT_EQ(100000u, response.size());
+
+  EXPECT_TRUE(client.test(response, std::chrono::milliseconds(1000)));
+  EXPECT_EQ(1u, client.headers_seen);
+  EXPECT_FALSE(client.disconnected);
+}
+
+TEST(HTTP, Client_Rejects_Completed_Oversized_Response_Header)
+{
+  test_http_client client;
+  std::string response = "HTTP/1.1 200 OK\r\nX-Test: ";
+  const std::string suffix = "\r\nContent-Length: 0\r\n\r\n";
+  response.append(100001 - response.size() - suffix.size(), 'a');
+  response += suffix;
+  ASSERT_EQ(100001u, response.size());
+
+  EXPECT_FALSE(client.test(response, std::chrono::milliseconds(1000)));
+  EXPECT_EQ(0u, client.headers_seen);
+  EXPECT_TRUE(client.disconnected);
+}
+
+TEST(HTTP, Client_Accepts_Large_Response_Body)
+{
+  test_http_client client;
+  const std::string body(100001, 'a');
+  const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 100001\r\n\r\n" + body;
+
+  EXPECT_TRUE(client.test(response, std::chrono::milliseconds(1000)));
+  EXPECT_EQ(1u, client.headers_seen);
+  EXPECT_FALSE(client.disconnected);
+}
+
 TEST(HTTP, Add_Field)
 {
   std::string str{"leading text"};

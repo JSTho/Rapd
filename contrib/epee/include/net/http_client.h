@@ -500,6 +500,7 @@ namespace net_utils
 				else
                 {
                   LOG_PRINT_L3("Returning false because of wrong state machine. state: " << m_state);
+                  disconnect();
                   return false;
                 }
 			}

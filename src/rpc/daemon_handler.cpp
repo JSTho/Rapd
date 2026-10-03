@@ -26,6 +26,7 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <unordered_set>
 #include "daemon_handler.h"
 
 // likely included by daemon_handler.h's includes,
@@ -180,25 +181,24 @@ namespace rpc
     // if any missing from blockchain, check in tx pool
     if (!missed_vec.empty())
     {
-      std::vector<cryptonote::transaction> pool_txs;
-
-      m_core.get_pool_transactions(pool_txs);
-
-      for (const auto& tx : pool_txs)
+      // look up only the requested hashes rather than parsing the whole pool for each request
+      std::unordered_set<crypto::hash> missed_set(missed_vec.begin(), missed_vec.end());
+      std::vector<crypto::hash> still_missed;
+      for (const crypto::hash& h : missed_set)
       {
-        crypto::hash h = get_transaction_hash(tx);
-
-        auto itr = std::find(missed_vec.begin(), missed_vec.end(), h);
-
-        if (itr != missed_vec.end())
+        cryptonote::blobdata tx_blob;
+        cryptonote::transaction tx;
+        if (!m_core.get_pool_transaction(h, tx_blob) || !parse_and_validate_tx_from_blob(tx_blob, tx))
         {
-          found_hashes.push_back(h);
-          found_txs_vec.push_back(tx);
-          heights.push_back(std::numeric_limits<uint64_t>::max());
-          in_pool.push_back(true);
-          missed_vec.erase(itr);
+          still_missed.push_back(h);
+          continue;
         }
+        found_hashes.push_back(h);
+        found_txs_vec.push_back(std::move(tx));
+        heights.push_back(std::numeric_limits<uint64_t>::max());
+        in_pool.push_back(true);
       }
+      missed_vec = std::move(still_missed);
     }
 
     for (size_t i=0; i < found_hashes.size(); i++)

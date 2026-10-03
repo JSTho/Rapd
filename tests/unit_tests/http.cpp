@@ -1822,6 +1822,22 @@ TEST(HTTP, Client_Rejects_Malformed_Response_Header)
   EXPECT_TRUE(client.disconnected);
 }
 
+TEST(HTTP, Client_Rejects_Missing_Response_Status)
+{
+  test_http_client client;
+  const bool result = client.test(
+    "X-Test: abc\r\n"
+    "Content-Length: 3\r\n"
+    "\r\n"
+    "abc",
+    std::chrono::milliseconds(1000)
+  );
+
+  EXPECT_FALSE(result);
+  EXPECT_EQ(0u, client.headers_seen);
+  EXPECT_TRUE(client.disconnected);
+}
+
 TEST(HTTP, Client_Rejects_Oversized_Response_Header)
 {
   test_http_client client;

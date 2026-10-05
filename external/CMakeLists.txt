@@ -56,4 +56,7 @@ set(UPNP_LIBRARIES "libminiupnpc-static" PARENT_SCOPE)
 
 add_subdirectory(db_drivers)
 add_subdirectory(easylogging++)
+if(NOT WIN32)
+  add_subdirectory(linenoise)
+endif()
 add_subdirectory(qrcodegen)

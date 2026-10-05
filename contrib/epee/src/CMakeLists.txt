@@ -36,7 +36,7 @@ xcash_add_library(epee byte_slice.cpp hex.cpp http_auth.cpp mlog.cpp net_utils_b
     file_io_utils.cpp parserse_base_utils.cpp
     ${EPEE_HEADERS_PUBLIC}
     )
-if (USE_READLINE AND (GNU_READLINE_FOUND OR (DEPENDS AND NOT MINGW)))
+if (EPEE_READLINE)
   xcash_add_library(epee_readline readline_buffer.cpp)
 endif()
 
@@ -51,7 +51,7 @@ if (BUILD_GUI_DEPS)
     endif()
     install(TARGETS epee
         ARCHIVE DESTINATION ${lib_folder})
-    if (USE_READLINE AND GNU_READLINE_FOUND)
+    if (EPEE_READLINE)
       install(TARGETS epee_readline
           ARCHIVE DESTINATION ${lib_folder})
     endif()
@@ -69,13 +69,13 @@ target_link_libraries(epee
   PRIVATE
     ${EXTRA_LIBRARIES})
 
-if (USE_READLINE AND (GNU_READLINE_FOUND OR (DEPENDS AND NOT MINGW)))
+if (EPEE_READLINE)
   target_link_libraries(epee_readline
     PUBLIC
       easylogging
       ${Boost_SYSTEM_LIBRARY}
     PRIVATE
-    ${GNU_READLINE_LIBRARY})
+    linenoise)
 endif()
 
 target_include_directories(epee

@@ -662,6 +662,11 @@ endfunction ()
 
 add_subdirectory(external)
 
+# Final setup for linenoise
+if(NOT WIN32)
+  include_directories(${CMAKE_CURRENT_SOURCE_DIR}/external/linenoise)
+endif()
+
 # Final setup for libunbound
 include_directories(${UNBOUND_INCLUDE_DIR})
 
@@ -892,6 +897,12 @@ endif()
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_GNU_SOURCE ${MINGW_FLAG} ${WARNINGS} ${CXX_WARNINGS} ${PIC_FLAG} ${CXX_SECURITY_FLAGS}")
   set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${LD_SECURITY_FLAGS}")
 
+  # external/ is added before the hardening flags are computed
+  # apply them to its input-facing C libraries
+  if(TARGET linenoise)
+    set_property(TARGET linenoise APPEND_STRING PROPERTY COMPILE_FLAGS " ${C_SECURITY_FLAGS}")
+  endif()
+
   # With GCC 6.1.1 the compiled binary malfunctions due to aliasing. Until that
   # is fixed in the code (Issue #847), force compiler to be conservative.
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fno-strict-aliasing")
@@ -1039,25 +1050,7 @@ if ((CMAKE_CXX_COMPILER_ID STREQUAL "GNU") AND (CMAKE_CXX_COMPILER_VERSION VERSI
   list(APPEND EXTRA_LIBRARIES "stdc++fs")
 endif()
 
-if(NOT OPENBSD)
-  option(USE_READLINE "Build with GNU readline support." ON)
-endif()
-if(USE_READLINE AND NOT DEPENDS)
-  find_package(Readline)
-  if(READLINE_FOUND AND GNU_READLINE_FOUND)
-    add_definitions(-DHAVE_READLINE)
-    include_directories(${Readline_INCLUDE_DIR})
-    message(STATUS "Found readline library at: ${Readline_ROOT_DIR}")
-    set(EPEE_READLINE epee_readline)
-  else()
-    message(STATUS "Could not find GNU readline library so building without readline support")
-  endif()
-elseif(USE_READLINE AND DEPENDS AND NOT MINGW)
-  find_path(Readline_INCLUDE_PATH readline/readline.h)
-  find_library(Readline_LIBRARY readline)
-  find_library(Terminfo_LIBRARY tinfo)
-  set(Readline_LIBRARY "${Readline_LIBRARY};${Terminfo_LIBRARY}")
-  set(GNU_READLINE_LIBRARY ${Readline_LIBRARY})
+if(NOT WIN32 AND NOT OPENBSD)
   add_definitions(-DHAVE_READLINE)
   set(EPEE_READLINE epee_readline)
 endif()

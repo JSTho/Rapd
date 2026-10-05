@@ -27,7 +27,6 @@ RUN apt-get update && \
         libsodium-dev \
         libunwind-dev \
         liblzma-dev \
-        libreadline-dev \
         libldns-dev \
         libexpat1-dev \
         libpgm-dev \
@@ -101,7 +100,6 @@ RUN apt-get update && \
         libzmq5 \
         libsodium23 \
         libunbound8 \
-        libreadline8 \
         libhidapi-libusb0 \
         libusb-1.0-0 \
         # Boost runtime

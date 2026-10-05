@@ -965,11 +965,11 @@ namespace net_utils
       }
       catch(const std::exception& ex)
       {
-        _erro("Exception at server worker thread, what=" << ex.what());
+        MCERROR("global", "Exception at server worker thread, what=" << ex.what());
       }
       catch(...)
       {
-        _erro("Exception at server worker thread, unknown execption");
+        MCERROR("global", "Exception at server worker thread, unknown execption");
       }
     }
     //_info("Worker thread finished");

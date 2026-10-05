@@ -26,7 +26,7 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// Fuzzes wallet input that comes from third parties: monero: payment URIs (parse_uri/make_uri)
+// Fuzzes wallet input that comes from third parties: xcash: payment URIs (parse_uri/make_uri)
 // and transaction proofs (get_tx_proof/check_tx_proof on a given transaction, no daemon).
 
 #include <cstdio>
@@ -69,7 +69,7 @@ static crypto::public_key tx_pub_key_for(const crypto::secret_key &r, const cryp
 }
 
 //----------------------------------------------------------------------------------------------------------------------
-// monero: URIs
+// xcash: URIs
 //----------------------------------------------------------------------------------------------------------------------
 static std::string consume_uri_value(FuzzedDataProvider &fdp)
 {
@@ -80,9 +80,9 @@ static std::string consume_uri_value(FuzzedDataProvider &fdp)
 static std::string build_uri(FuzzedDataProvider &fdp)
 {
   if (fdp.ConsumeIntegralInRange<int>(0, 7) == 0)
-    return "monero:" + fdp.ConsumeRandomLengthString(512);
+    return "xcash:" + fdp.ConsumeRandomLengthString(512);
 
-  static const char *const schemes[] = {"monero:", "monero:", "monero:", "Monero:", "bitcoin:", ""};
+  static const char *const schemes[] = {"xcash:", "xcash:", "xcash:", "Xcash:", "bitcoin:", ""};
   std::string uri = fdp.PickValueInArray(schemes);
   uri += uri_addresses[fdp.ConsumeIntegralInRange<size_t>(0, uri_addresses.size() - 1)];
 
@@ -171,9 +171,9 @@ static std::string mutate_proof(FuzzedDataProvider &fdp, std::string sig)
   {
     case 0:
     {
-      const size_t pos = sig.find("V2");
+      const size_t pos = sig.find("V1");
       if (pos != std::string::npos)
-        sig[pos + 1] = '1';
+        sig[pos + 1] = '2';
       return sig;
     }
     case 1:
@@ -207,7 +207,7 @@ static void fuzz_tx_proof(FuzzedDataProvider &fdp)
   const int kind = fdp.ConsumeIntegralInRange<int>(0, 3);
   tx.version = kind == 0 ? 1 : 2;
   const bool explicit_amounts = kind <= 1;
-  tx.rct_signatures.type = kind == 2 ? rct::RCTTypeCLSAG : kind == 3 ? rct::RCTTypeBulletproofPlus : rct::RCTTypeNull;
+  tx.rct_signatures.type = kind == 2 ? rct::RCTTypeSimple : kind == 3 ? rct::RCTTypeBulletproof : rct::RCTTypeNull;
   if (!explicit_amounts)
     tx.rct_signatures.txnFee = fdp.ConsumeIntegral<uint64_t>();
 
@@ -238,16 +238,7 @@ static void fuzz_tx_proof(FuzzedDataProvider &fdp)
     FUZZ_CHECK(crypto::derive_public_key(derivation, i, to.m_spend_public_key, out_key));
 
     cryptonote::tx_out out;
-    if (fdp.ConsumeBool())
-    {
-      crypto::view_tag view_tag;
-      crypto::derive_view_tag(derivation, i, view_tag);
-      out.target = cryptonote::txout_to_tagged_key(out_key, view_tag);
-    }
-    else
-    {
-      out.target = cryptonote::txout_to_key(out_key);
-    }
+    out.target = cryptonote::txout_to_key(out_key);
 
     const uint64_t amount = fdp.ConsumeIntegral<uint64_t>();
     if (explicit_amounts)
@@ -261,11 +252,11 @@ static void fuzz_tx_proof(FuzzedDataProvider &fdp)
       crypto::derivation_to_scalar(derivation, i, reinterpret_cast<crypto::ec_scalar&>(shared_secret));
       rct::ecdhTuple ecdh;
       ecdh.amount = rct::d2h(amount);
-      ecdh.mask = rct::genCommitmentMask(shared_secret);
+      ecdh.mask = rct::sk2rct(consume_scalar(fdp));
       rct::ctkey out_pk;
       out_pk.dest = rct::pk2rct(out_key);
       out_pk.mask = rct::commit(amount, ecdh.mask);
-      rct::ecdhEncode(ecdh, shared_secret, true);
+      rct::ecdhEncode(ecdh, shared_secret);
       tx.rct_signatures.ecdhInfo.push_back(ecdh);
       tx.rct_signatures.outPk.push_back(out_pk);
     }
@@ -284,8 +275,7 @@ static void fuzz_tx_proof(FuzzedDataProvider &fdp)
     crypto::hash prunable_hash = crypto::null_hash;
     const std::string bytes = fdp.ConsumeBytesAsString(sizeof(prunable_hash));
     memcpy(&prunable_hash, bytes.data(), bytes.size());
-    crypto::hash txid;
-    FUZZ_CHECK(cryptonote::get_pruned_transaction_hash(tx, prunable_hash, txid));
+    tx.set_hash(cryptonote::get_pruned_transaction_hash(tx, prunable_hash));
   }
 
   const std::string message = fdp.ConsumeRandomLengthString(64);

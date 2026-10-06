@@ -99,8 +99,10 @@ static std::string snapshot;
 //----------------------------------------------------------------------------------------------------------------------
 struct daemon_tx
 {
+  // The whole transaction, as the daemon sends it in blocks and from /gettransactions.
+  cryptonote::blobdata blob;
+  // Its pruned form, sent as pool info when the wallet asks for pruned transactions.
   cryptonote::blobdata base_blob;
-  crypto::hash prunable_hash;
   crypto::hash txid;
   size_t n_outs;
   bool double_spend_seen;
@@ -187,7 +189,7 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
   if (fdp.ConsumeIntegralInRange<int>(0, 7) == 0)
     tx.unlock_time = fdp.ConsumeIntegral<uint64_t>();
 
-  static const uint8_t rct_types[] = {rct::RCTTypeNull, rct::RCTTypeBulletproof2, rct::RCTTypeCLSAG, rct::RCTTypeBulletproofPlus};
+  static const uint8_t rct_types[] = {rct::RCTTypeNull, rct::RCTTypeFull, rct::RCTTypeSimple, rct::RCTTypeBulletproof};
   const uint8_t rct_type = miner_tx || tx.version == 1 ? (uint8_t)rct::RCTTypeNull : fdp.PickValueInArray(rct_types);
   const bool explicit_amounts = rct_type == rct::RCTTypeNull;
   tx.rct_signatures.type = rct_type;
@@ -242,18 +244,7 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
     FUZZ_CHECK(crypto::derive_public_key(derivation, i, to.addr.m_spend_public_key, out_key));
 
     cryptonote::tx_out out;
-    if (fdp.ConsumeBool())
-    {
-      crypto::view_tag view_tag;
-      crypto::derive_view_tag(derivation, i, view_tag);
-      if (fdp.ConsumeIntegralInRange<int>(0, 15) == 0)
-        view_tag.data ^= 1;
-      out.target = cryptonote::txout_to_tagged_key(out_key, view_tag);
-    }
-    else
-    {
-      out.target = cryptonote::txout_to_key(out_key);
-    }
+    out.target = cryptonote::txout_to_key(out_key);
 
     const uint64_t amount = fdp.ConsumeIntegralInRange<uint64_t>(0, 1000000000000000);
     if (explicit_amounts)
@@ -269,11 +260,11 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
       memcpy(shared_secret.bytes, shared_secret_scalar.data, sizeof(shared_secret.bytes));
       rct::ecdhTuple ecdh;
       ecdh.amount = rct::d2h(amount);
-      ecdh.mask = rct::genCommitmentMask(shared_secret);
+      ecdh.mask = rct::sk2rct(consume_scalar(fdp));
       const rct::key commitment = fdp.ConsumeIntegralInRange<int>(0, 15) == 0
           ? rct::scalarmultBase(rct::sk2rct(consume_scalar(fdp)))
           : rct::commit(amount, ecdh.mask);
-      rct::ecdhEncode(ecdh, shared_secret, true);
+      rct::ecdhEncode(ecdh, shared_secret);
       tx.rct_signatures.ecdhInfo.push_back(ecdh);
       rct::ctkey out_pk;
       out_pk.dest = rct::pk2rct(out_key);
@@ -300,24 +291,69 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
   return tx;
 }
 
-// What a pruning daemon sends: the tx base, the hash of the prunable part, and the txid.
+// The wallet never verifies signatures or proofs. Give the transaction placeholders of the
+// right shape, so that it serializes in full the way a daemon stores it.
+static void add_placeholder_signatures(cryptonote::transaction &tx)
+{
+  if (tx.version == 1)
+  {
+    tx.signatures.resize(tx.vin.size());
+    for (size_t i = 0; i < tx.vin.size(); ++i)
+    {
+      const cryptonote::txin_to_key *in = boost::get<cryptonote::txin_to_key>(&tx.vin[i]);
+      if (in)
+        tx.signatures[i].resize(in->key_offsets.size());
+    }
+    return;
+  }
+
+  rct::rctSig &rv = tx.rct_signatures;
+  if (rv.type == rct::RCTTypeNull)
+    return;
+  const size_t inputs = tx.vin.size();
+  const size_t outputs = tx.vout.size();
+  const size_t ring_size = boost::get<cryptonote::txin_to_key>(tx.vin[0]).key_offsets.size();
+  const rct::key I = rct::identity();
+  if (rv.type == rct::RCTTypeBulletproof)
+  {
+    size_t log_m = 0;
+    while ((size_t(1) << log_m) < outputs)
+      ++log_m;
+    rct::Bulletproof proof{};
+    proof.A = proof.S = proof.T1 = proof.T2 = I;
+    proof.taux = proof.mu = proof.a = proof.b = proof.t = rct::zero();
+    proof.L.assign(6 + log_m, I);
+    proof.R.assign(6 + log_m, I);
+    rv.p.bulletproofs.assign(1, proof);
+    rv.p.pseudoOuts.assign(inputs, I);
+  }
+  else
+  {
+    rv.p.rangeSigs.assign(outputs, rct::rangeSig{});
+    if (rv.type == rct::RCTTypeSimple)
+      rv.pseudoOuts.assign(inputs, I);
+  }
+  rv.p.MGs.resize(rv.type == rct::RCTTypeFull ? 1 : inputs);
+  for (rct::mgSig &mg : rv.p.MGs)
+  {
+    mg.ss.assign(ring_size, rct::keyV(rv.type == rct::RCTTypeFull ? inputs + 1 : 2, rct::zero()));
+    mg.cc = rct::zero();
+  }
+}
+
+// What a daemon holds for a transaction: the whole blob, its pruned form, and the txid.
 static bool make_daemon_tx(FuzzedDataProvider &fdp, cryptonote::transaction tx, daemon_tx &out)
 {
+  add_placeholder_signatures(tx);
+  if (!cryptonote::t_serializable_object_to_blob(tx, out.blob))
+    return false;
   std::ostringstream ss;
   binary_archive<true> ar(ss);
   if (!tx.serialize_base(ar))
     return false;
   out.base_blob = ss.str();
-  out.prunable_hash = consume_hash(fdp);
-  if (tx.version > 1)
-  {
-    if (!cryptonote::get_pruned_transaction_hash(tx, out.prunable_hash, out.txid))
-      return false;
-  }
-  else
-  {
-    out.txid = cryptonote::get_transaction_prefix_hash(tx);
-  }
+  if (!cryptonote::get_transaction_hash(tx, out.txid))
+    return false;
   out.n_outs = tx.vout.size();
   out.double_spend_seen = fdp.ConsumeIntegralInRange<int>(0, 7) == 0;
   return true;
@@ -333,7 +369,7 @@ static get_blocks_t::tx_output_indices next_output_indices(size_t n_outs)
 
 static void append_block(FuzzedDataProvider &fdp)
 {
-  static const uint8_t versions[] = {1, 1, 2, HF_VERSION_VIEW_TAGS, HF_VERSION_VIEW_TAGS + 1};
+  static const uint8_t versions[] = {1, 1, 2, HF_VERSION_BULLETPROOFS, HF_VERSION_PROOF_OF_STAKE};
   const uint64_t height = node.chain.size();
 
   cryptonote::block b;
@@ -364,13 +400,11 @@ static void append_block(FuzzedDataProvider &fdp)
       continue;
     }
     b.tx_hashes.push_back(tx.txid);
-    db.entry.txs.emplace_back(tx.base_blob, tx.prunable_hash);
+    db.entry.txs.push_back(tx.blob);
     db.indices.indices.push_back(next_output_indices(tx.n_outs));
   }
 
-  db.entry.pruned = true;
   db.entry.block = cryptonote::block_to_blob(b);
-  db.entry.block_weight = db.entry.block.size();
   db.id = cryptonote::get_block_hash(b);
   node.chain.push_back(std::move(db));
 }
@@ -442,7 +476,7 @@ static void mutate_bytes(FuzzedDataProvider &fdp, std::string &blob)
     blob[fdp.ConsumeIntegralInRange<size_t>(0, blob.size() - 1)] ^= fdp.ConsumeIntegralInRange<uint8_t>(1, 255);
 }
 
-static void add_pool_info(FuzzedDataProvider &fdp, get_blocks_t::response &res)
+static void add_pool_info(FuzzedDataProvider &fdp, bool prune, get_blocks_t::response &res)
 {
   res.pool_info_extent = fdp.ConsumeIntegralInRange<uint8_t>(get_blocks_t::NONE, get_blocks_t::FULL);
   if (res.pool_info_extent == get_blocks_t::NONE)
@@ -457,7 +491,7 @@ static void add_pool_info(FuzzedDataProvider &fdp, get_blocks_t::response &res)
     }
     get_blocks_t::pool_tx_info info;
     info.tx_hash = tx.txid;
-    info.tx_blob = tx.base_blob;
+    info.tx_blob = prune ? tx.base_blob : tx.blob;
     info.double_spend_seen = tx.double_spend_seen;
     res.added_pool_txs.push_back(std::move(info));
   }
@@ -494,7 +528,7 @@ static bool serve_get_blocks(FuzzedDataProvider &fdp, const boost::string_ref bo
   res.top_block_hash = node.chain.back().id;
   res.daemon_time = fdp.ConsumeIntegral<uint32_t>();
   if (req.requested_info != get_blocks_t::BLOCKS_ONLY || lie == 2)
-    add_pool_info(fdp, res);
+    add_pool_info(fdp, req.prune, res);
 
   switch (lie)
   {
@@ -534,7 +568,7 @@ static bool serve_get_blocks(FuzzedDataProvider &fdp, const boost::string_ref bo
       {
         auto &txs = res.blocks[fdp.ConsumeIntegralInRange<size_t>(0, res.blocks.size() - 1)].txs;
         if (!txs.empty() && fdp.ConsumeBool())
-          mutate_bytes(fdp, txs[fdp.ConsumeIntegralInRange<size_t>(0, txs.size() - 1)].blob);
+          mutate_bytes(fdp, txs[fdp.ConsumeIntegralInRange<size_t>(0, txs.size() - 1)]);
         else if (!txs.empty())
           txs.pop_back();
       }
@@ -626,8 +660,7 @@ static bool serve_get_transactions(FuzzedDataProvider &fdp, const boost::string_
     }
     cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry e;
     e.tx_hash = hash;
-    e.pruned_as_hex = epee::string_tools::buff_to_hex_nodelimer(found->base_blob);
-    e.prunable_hash = epee::string_tools::pod_to_hex(found->prunable_hash);
+    e.as_hex = epee::string_tools::buff_to_hex_nodelimer(found->blob);
     e.in_pool = true;
     e.double_spend_seen = found->double_spend_seen;
     e.relayed = true;
@@ -638,13 +671,18 @@ static bool serve_get_transactions(FuzzedDataProvider &fdp, const boost::string_
     switch (fdp.ConsumeIntegralInRange<int>(0, 15))
     {
       case 0:
-        e.prunable_hash = epee::string_tools::pod_to_hex(consume_hash(fdp));
+      {
+        // Another transaction than the one asked for.
+        std::string other = found->blob;
+        mutate_bytes(fdp, other);
+        e.as_hex = epee::string_tools::buff_to_hex_nodelimer(other);
         break;
+      }
       case 1:
         e.in_pool = false;
         break;
       case 2:
-        e.pruned_as_hex.resize(fdp.ConsumeIntegralInRange<size_t>(0, e.pruned_as_hex.size()));
+        e.as_hex.resize(fdp.ConsumeIntegralInRange<size_t>(0, e.as_hex.size()));
         break;
       case 3:
         continue;
@@ -776,9 +814,7 @@ BEGIN_INIT_SIMPLE_FUZZER()
 
   cryptonote::block genesis_block;
   FUZZ_CHECK(cryptonote::generate_genesis_block(genesis_block, config::testnet::GENESIS_TX, config::testnet::GENESIS_NONCE));
-  genesis.entry.pruned = true;
   genesis.entry.block = cryptonote::block_to_blob(genesis_block);
-  genesis.entry.block_weight = genesis.entry.block.size();
   genesis.id = cryptonote::get_block_hash(genesis_block);
   get_blocks_t::tx_output_indices genesis_indices;
   for (size_t i = 0; i < genesis_block.miner_tx.vout.size(); ++i)
@@ -807,7 +843,6 @@ BEGIN_SIMPLE_FUZZER()
   static const tools::wallet2::RefreshType refresh_types[] = {tools::wallet2::RefreshFull, tools::wallet2::RefreshOptimizeCoinbase, tools::wallet2::RefreshNoCoinbase};
   wallet->set_refresh_type(fdp.PickValueInArray(refresh_types));
   wallet->track_uses(fdp.ConsumeBool());
-  wallet->allow_mismatched_daemon_version(fdp.ConsumeIntegralInRange<int>(0, 7) != 0);
   wallet->max_reorg_depth(fdp.ConsumeIntegralInRange<int>(0, 7) == 0 ? fdp.ConsumeIntegralInRange<uint64_t>(0, 3) : ORPHANED_BLOCKS_MAX_COUNT);
   wallet->set_refresh_from_block_height(fdp.ConsumeIntegralInRange<int>(0, 3) == 0 ? fdp.ConsumeIntegralInRange<uint64_t>(0, 8) : 0);
 

@@ -41,7 +41,6 @@
 #include "cryptonote_core/cryptonote_core.h"
 #include "p2p/net_node.h"
 #include "p2p/net_node.inl"
-#include "cryptonote_core/i_core_events.h"
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
 #include "cryptonote_protocol/cryptonote_protocol_handler.inl"
 #include "storages/portable_storage_template_helper.h"
@@ -59,14 +58,13 @@ namespace cryptonote {
   };
 }
 
-// Core stub, same as tests/unit_tests/node_server.cpp.
-class test_core : public cryptonote::i_core_events
+// Core stub, as in tests/unit_tests/node_server.cpp.
+class test_core
 {
 public:
-  virtual bool is_synchronized() const final { return true; }
   void on_synchronized(){}
   void safesyncmode(const bool){}
-  virtual uint64_t get_current_blockchain_height() const final {return 1;}
+  uint64_t get_current_blockchain_height() const {return 1;}
   void set_target_blockchain_height(uint64_t) {}
   bool init(const boost::program_options::variables_map& vm) {return true ;}
   bool deinit(){return true;}
@@ -83,39 +81,33 @@ public:
   bool have_block(const crypto::hash& id, int *where = NULL) const
   {
     if (where)
-      *where = HAVE_BLOCK_ALT_CHAIN;
-    return true;
-  }
-  bool have_block_unlocked(const crypto::hash& id, int *where = NULL) const
-  {
-    if (where)
-      *where = HAVE_BLOCK_ALT_CHAIN;
+      *where = cryptonote::HAVE_BLOCK_ALT_CHAIN;
     return true;
   }
   void get_blockchain_top(uint64_t& height, crypto::hash& top_id)const{height=0;top_id=crypto::null_hash;}
-  bool handle_incoming_tx(const cryptonote::blobdata& tx_blob, cryptonote::transaction& tx, crypto::hash& txid, cryptonote::tx_verification_context& tvc, cryptonote::relay_method tx_relay, bool relayed) { return true; }
-  bool handle_single_incoming_block(const cryptonote::blobdata& block_blob, const cryptonote::block *b, cryptonote::block_verification_context& bvc, cryptonote::pool_supplement& extra_block_txs, bool update_miner_blocktemplate = true) { return true; }
-  bool handle_incoming_block(const cryptonote::blobdata& block_blob, const cryptonote::block *block, cryptonote::block_verification_context& bvc, bool update_miner_blocktemplate = true) { return true; }
-  bool handle_incoming_block(const cryptonote::blobdata& block_blob, const cryptonote::block *block, cryptonote::block_verification_context& bvc, cryptonote::pool_supplement& extra_block_txs, bool update_miner_blocktemplate = true) { return true; }
+  bool handle_incoming_tx(const cryptonote::blobdata& tx_blob, cryptonote::tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay) { return true; }
+  bool handle_incoming_txs(const std::vector<cryptonote::blobdata>& tx_blob, std::vector<cryptonote::tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay) { return true; }
+  bool handle_incoming_block(const cryptonote::blobdata& block_blob, cryptonote::block_verification_context& bvc, bool update_miner_blocktemplate = true) { return true; }
   void pause_mine(){}
   void resume_mine(){}
   bool on_idle(){return true;}
-  bool find_blockchain_supplement(const std::list<crypto::hash>& qblock_ids, bool clip_pruned, cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request& resp){return true;}
+  bool find_blockchain_supplement(const std::list<crypto::hash>& qblock_ids, cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request& resp){return true;}
   bool handle_get_objects(cryptonote::NOTIFY_REQUEST_GET_OBJECTS::request& arg, cryptonote::NOTIFY_RESPONSE_GET_OBJECTS::request& rsp, cryptonote::cryptonote_connection_context& context){return true;}
   cryptonote::blockchain_storage &get_blockchain_storage() { throw std::runtime_error("Called invalid member function: please never call get_blockchain_storage on the TESTING class test_core."); }
-  bool prepare_handle_incoming_blocks(const std::vector<cryptonote::block_complete_entry>  &blocks_entry, std::vector<cryptonote::block> &blocks) { return true; }
+  bool get_test_drop_download() const {return true;}
+  bool get_test_drop_download_height() const {return true;}
+  bool prepare_handle_incoming_blocks(const std::vector<cryptonote::block_complete_entry>  &blocks) { return true; }
   bool cleanup_handle_incoming_blocks(bool force_sync = false) { return true; }
-  bool check_incoming_block_size(const cryptonote::blobdata& block_blob) const { return true; }
-  bool update_checkpoints(const bool skip_dns = false) { return true; }
   uint64_t get_target_blockchain_height() const { return 1; }
   size_t get_block_sync_size(uint64_t height, const uint64_t max_average_of_blocksize_in_queue = 0) const { return BLOCKS_SYNCHRONIZING_DEFAULT_COUNT; }
-  bool is_block_sync_size_adaptive() const { return false; }
-  virtual void on_transactions_relayed(epee::span<const cryptonote::blobdata> tx_blobs, cryptonote::relay_method tx_relay) {}
+  virtual void on_transaction_relayed(const cryptonote::blobdata& tx) {}
   cryptonote::network_type get_nettype() const { return cryptonote::MAINNET; }
-  bool get_pool_transaction(const crypto::hash& id, cryptonote::blobdata& tx_blob, cryptonote::relay_category tx_category) const { return false; }
-  bool pool_has_tx(const crypto::hash &txid, cryptonote::relay_category tx_category = cryptonote::relay_category::legacy) const { return false; }
+  bool get_pool_transaction(const crypto::hash& id, cryptonote::blobdata& tx_blob) const { return false; }
+  bool pool_has_tx(const crypto::hash &txid) const { return false; }
+  bool get_pool_transaction_hashes(std::vector<crypto::hash>& txs, bool include_unrelayed_txes = true) const { return false; }
+  bool get_txpool_complement(std::vector<crypto::hash> hashes, std::vector<cryptonote::blobdata> &txes) { return false; }
+  crypto::hash get_block_id_by_height(uint64_t height) const { return crypto::null_hash; }
   bool get_blocks(uint64_t start_offset, size_t count, std::vector<std::pair<cryptonote::blobdata, cryptonote::block>>& blocks, std::vector<cryptonote::blobdata>& txs) const { return false; }
-  bool get_transactions(const std::vector<crypto::hash>& txs_ids, std::vector<cryptonote::blobdata>& txs, std::vector<crypto::hash>& missed_txs, bool pruned = false) const { return false; }
   bool get_transactions(const std::vector<crypto::hash>& txs_ids, std::vector<cryptonote::transaction>& txs, std::vector<crypto::hash>& missed_txs) const { return false; }
   bool get_block_by_hash(const crypto::hash &h, cryptonote::block &blk, bool *orphan = NULL) const { return false; }
   uint8_t get_ideal_hard_fork_version() const { return 0; }
@@ -123,17 +115,13 @@ public:
   uint8_t get_hard_fork_version(uint64_t height) const { return 0; }
   uint64_t get_earliest_ideal_height_for_version(uint8_t version) const { return 0; }
   cryptonote::difficulty_type get_block_cumulative_difficulty(uint64_t height) const { return 0; }
-  uint64_t prevalidate_block_hashes(uint64_t height, const std::vector<crypto::hash> &hashes, const std::vector<uint64_t> &weights) { return hashes.size(); }
+  bool fluffy_blocks_enabled() const { return fluffy_blocks; }
+  uint64_t prevalidate_block_hashes(uint64_t height, const std::vector<crypto::hash> &hashes) { return hashes.size(); }
   bool pad_transactions() { return false; }
-  uint32_t get_blockchain_pruning_seed() const { return 0; }
-  bool prune_blockchain(uint32_t pruning_seed = 0) { return true; }
   bool is_within_compiled_block_hash_area(uint64_t height) const { return false; }
-  bool has_block_weights(uint64_t height, uint64_t nblocks) const { return false; }
-  bool check_block_weights(uint64_t height, const std::vector<cryptonote::block_complete_entry> &blocks) const { return false; }
-  bool get_txpool_complement(std::vector<crypto::hash> hashes, std::vector<crypto::hash> &inv_txes) { return false; }
-  bool get_pool_transaction_hashes(std::vector<crypto::hash>& txs, bool include_unrelayed_txes = true) const { return false; }
-  crypto::hash get_block_id_by_height(uint64_t height) const { return crypto::null_hash; }
   void stop() {}
+
+  bool fluffy_blocks = false;
 };
 
 using protocol_t = cryptonote::t_cryptonote_protocol_handler<test_core>;
@@ -179,10 +167,8 @@ static cryptonote::CORE_SYNC_DATA consume_sync_data(FuzzedDataProvider &fdp)
   cryptonote::CORE_SYNC_DATA sync{};
   sync.current_height = fdp.ConsumeBool() ? fdp.ConsumeIntegralInRange<uint64_t>(0, 4) : fdp.ConsumeIntegral<uint64_t>();
   sync.cumulative_difficulty = fdp.ConsumeIntegral<uint64_t>();
-  sync.cumulative_difficulty_top64 = fdp.ConsumeBool() ? 0 : fdp.ConsumeIntegral<uint64_t>();
   sync.top_id = consume_hash(fdp);
   sync.top_version = fdp.ConsumeIntegral<uint8_t>();
-  sync.pruning_seed = fdp.ConsumeBool() ? 0 : fdp.ConsumeIntegral<uint32_t>();
   return sync;
 }
 
@@ -219,7 +205,7 @@ static cryptonote::blobdata consume_block_blob(FuzzedDataProvider &fdp, uint64_t
   if (fdp.ConsumeIntegralInRange<int>(0, 3) == 0)
     return fdp.ConsumeRandomLengthString(256);
   cryptonote::block b;
-  b.major_version = fdp.ConsumeIntegralInRange<uint8_t>(1, 17);
+  b.major_version = fdp.ConsumeIntegralInRange<uint8_t>(1, HF_VERSION_PROOF_OF_STAKE + 1);
   b.minor_version = fdp.ConsumeIntegral<uint8_t>();
   b.timestamp = fdp.ConsumeIntegral<uint32_t>();
   b.prev_id = prev_id;
@@ -246,15 +232,10 @@ static cryptonote::block_complete_entry consume_block_entry(FuzzedDataProvider &
     const crypto::hash &prev_id)
 {
   cryptonote::block_complete_entry entry{};
-  entry.pruned = fdp.ConsumeBool();
   const size_t n_txs = fdp.ConsumeIntegralInRange<size_t>(0, 3);
   entry.block = consume_block_blob(fdp, height, n_txs, prev_id);
-  entry.block_weight = fdp.ConsumeBool() ? 0 : fdp.ConsumeIntegral<uint32_t>();
   for (size_t i = 0; i < n_txs; ++i)
-  {
-    const cryptonote::blobdata tx_blob = consume_tx_blob(fdp);
-    entry.txs.push_back(cryptonote::tx_blob_entry{tx_blob, consume_hash(fdp)});
-  }
+    entry.txs.push_back(consume_tx_blob(fdp));
   return entry;
 }
 
@@ -289,9 +270,9 @@ static message build_message(FuzzedDataProvider &fdp)
       {
         memcpy(&req.node_data.network_id, &::config::NETWORK_ID, sizeof(req.node_data.network_id));
       }
+      req.node_data.local_time = fdp.ConsumeIntegral<uint64_t>();
       req.node_data.my_port = fdp.ConsumeBool() ? 0 : fdp.ConsumeIntegral<uint16_t>();
       req.node_data.rpc_port = fdp.ConsumeIntegral<uint16_t>();
-      req.node_data.rpc_credits_per_hash = fdp.ConsumeIntegral<uint32_t>();
       req.node_data.peer_id = fdp.ConsumeIntegral<uint64_t>();
       req.node_data.support_flags = fdp.ConsumeIntegral<uint32_t>();
       req.payload_data = consume_sync_data(fdp);
@@ -320,14 +301,12 @@ static message build_message(FuzzedDataProvider &fdp)
       for (size_t i = 0; i < n; ++i)
         req.txs.push_back(consume_tx_blob(fdp));
       req._ = fdp.ConsumeRandomLengthString(32);
-      req.dandelionpp_fluff = fdp.ConsumeBool();
       return {cryptonote::NOTIFY_NEW_TRANSACTIONS::ID, true, to_blob(req)};
     }
     case 5:
     {
       cryptonote::NOTIFY_REQUEST_GET_OBJECTS::request req{};
       req.blocks = consume_hashes(fdp);
-      req.prune = fdp.ConsumeBool();
       return {cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID, true, to_blob(req)};
     }
     case 6:
@@ -338,12 +317,11 @@ static message build_message(FuzzedDataProvider &fdp)
       for (size_t i = 0; i < n; ++i) {
         cryptonote::block_complete_entry entry = consume_block_entry(fdp, i + 1, prev_id);
         cryptonote::block b;
-        crypto::hash block_hash;
         // The handler chains replies on the parse-side block hash (the
         // canonical calculate_block_hash result), not the raw blob hash.
-        if (!cryptonote::parse_and_validate_block_from_blob(entry.block, b, block_hash))
+        if (!cryptonote::parse_and_validate_block_from_blob(entry.block, b))
           break;
-        prev_id = block_hash;
+        prev_id = cryptonote::get_block_hash(b);
         req.blocks.push_back(std::move(entry));
       }
       req.missed_ids = consume_hashes(fdp);
@@ -355,7 +333,6 @@ static message build_message(FuzzedDataProvider &fdp)
       cryptonote::NOTIFY_REQUEST_CHAIN::request req{};
       for (const auto &h : consume_hashes(fdp))
         req.block_ids.push_back(h);
-      req.prune = fdp.ConsumeBool();
       return {cryptonote::NOTIFY_REQUEST_CHAIN::ID, true, to_blob(req)};
     }
     case 8:
@@ -364,11 +341,7 @@ static message build_message(FuzzedDataProvider &fdp)
       req.start_height = fdp.ConsumeBool() ? fdp.ConsumeIntegralInRange<uint64_t>(0, 4) : fdp.ConsumeIntegral<uint64_t>();
       req.total_height = fdp.ConsumeBool() ? fdp.ConsumeIntegralInRange<uint64_t>(0, 16) : fdp.ConsumeIntegral<uint64_t>();
       req.cumulative_difficulty = fdp.ConsumeIntegral<uint64_t>();
-      req.cumulative_difficulty_top64 = fdp.ConsumeBool() ? 0 : fdp.ConsumeIntegral<uint64_t>();
       req.m_block_ids = consume_hashes(fdp);
-      req.m_block_weights.resize(fdp.ConsumeIntegralInRange<size_t>(0, kMaxItems));
-      for (auto &w : req.m_block_weights)
-        w = fdp.ConsumeIntegral<uint32_t>();
       const crypto::hash first_prev = consume_hash(fdp);
       req.first_block = consume_block_blob(fdp, req.start_height, 0, first_prev);
       return {cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::ID, true, to_blob(req)};
@@ -469,14 +442,13 @@ BEGIN_INIT_SIMPLE_FUZZER()
   server_t::init_options(desc);
 
   // The data dir is never created: init only tries to read p2pstate.bin from it.
-  const std::string data_dir = (boost::filesystem::temp_directory_path() / "monero-p2p-commands-fuzz").string();
+  const std::string data_dir = (boost::filesystem::temp_directory_path() / "xcash-p2p-commands-fuzz").string();
   const std::vector<std::string> args{
     "--regtest",
     "--offline",
     "--out-peers=0",
     "--in-peers=0",
     "--data-dir", data_dir,
-    "--check-updates=disabled",
     "--disable-dns-checkpoints",
     "--add-peer", "1.2.3.4:18080",
     "--add-peer", "5.6.7.8:18081",
@@ -489,6 +461,7 @@ BEGIN_SIMPLE_FUZZER()
   FuzzedDataProvider fdp(buf, len);
 
   test_core core;
+  core.fluffy_blocks = fdp.ConsumeBool();
   // Some inputs construct the protocol already synchronized (offline), so both
   // the sync-pending and synchronized code paths of the handler get covered.
   const bool offline = fdp.ConsumeBool();
@@ -531,16 +504,15 @@ BEGIN_SIMPLE_FUZZER()
         if (epee::serialization::load_t_from_binary(req, in))
         {
           context.m_requested_objects.clear();
-          context.m_next_needed_offset = 0;
           context.m_expected_heights_start = 0;
           context.m_expected_heights.clear();
           bool first = true;
           for (const auto &entry : req.blocks)
           {
             cryptonote::block b;
-            crypto::hash block_hash;
-            if (!cryptonote::parse_and_validate_block_from_blob(entry.block, b, block_hash))
+            if (!cryptonote::parse_and_validate_block_from_blob(entry.block, b))
               break;
+            const crypto::hash block_hash = cryptonote::get_block_hash(b);
             if (first)
             {
               // Blocks at height >= 1 only: the handler requires the first
@@ -559,7 +531,7 @@ BEGIN_SIMPLE_FUZZER()
       }
       else if (msg.command == cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::ID)
       {
-        context.clear_needed_objects();
+        context.m_needed_objects.clear();
         context.m_last_known_hash = crypto::null_hash;
         std::list<crypto::hash> chain_history;
         core.get_short_chain_history(chain_history, context.m_expect_height);

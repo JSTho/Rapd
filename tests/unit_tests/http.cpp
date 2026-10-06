@@ -1901,6 +1901,52 @@ TEST(HTTP, Client_Accepts_Large_Response_Body)
   EXPECT_FALSE(client.disconnected);
 }
 
+TEST(HTTP, Client_Rejects_Body_Exceeding_Content_Length)
+{
+  test_http_client valid_client;
+  EXPECT_TRUE(valid_client.test(
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Length: 3\r\n"
+    "\r\n"
+    "abc",
+    std::chrono::milliseconds(1000)
+  ));
+  EXPECT_TRUE(valid_client.is_connected());
+
+  test_http_client empty_valid_client;
+  EXPECT_TRUE(empty_valid_client.test(
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Length: 0\r\n"
+    "\r\n",
+    std::chrono::milliseconds(1000)
+  ));
+  EXPECT_TRUE(empty_valid_client.is_connected());
+
+  test_http_client client;
+  const bool result = client.test(
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Length: 3\r\n"
+    "\r\n"
+    "abcd",
+    std::chrono::milliseconds(1000)
+  );
+
+  EXPECT_FALSE(result);
+  EXPECT_FALSE(client.is_connected());
+
+  test_http_client empty_client;
+  const bool empty_result = empty_client.test(
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Length: 0\r\n"
+    "\r\n"
+    "x",
+    std::chrono::milliseconds(1000)
+  );
+
+  EXPECT_FALSE(empty_result);
+  EXPECT_FALSE(empty_client.is_connected());
+}
+
 TEST(HTTP, Client_Recovers_From_Exception_During_Response_Processing)
 {
   test_http_client client;

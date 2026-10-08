@@ -68,6 +68,7 @@ using namespace epee;
 #define RESTRICTED_SPENT_KEY_IMAGES_COUNT 5000
 #define RESTRICTED_BLOCK_COUNT 1000
 #define RESTRICTED_OUTPUT_HISTOGRAM_AMOUNTS_COUNT 100
+#define RESTRICTED_BLOCKS_BY_HEIGHT_COUNT 500
 // The original XCash wallet asks for the decoys of a whole transaction in one request: 91 outputs per input at
 // ring size 21, so about 6,100 for a transaction filled to the wallet's size target (and about 9,200 at ring
 // size 11). XCash had lifted Monero's cap of 5000 for that reason. This cap admits those wallets and is still a
@@ -581,7 +582,7 @@ namespace cryptonote
   bool core_rpc_server::on_get_blocks_by_height(const COMMAND_RPC_GET_BLOCKS_BY_HEIGHT::request& req, COMMAND_RPC_GET_BLOCKS_BY_HEIGHT::response& res, const connection_context *ctx)
   {
     PERF_TIMER(on_get_blocks_by_height);
-    if (m_restricted && req.heights.size() > RESTRICTED_BLOCK_COUNT)
+    if (m_restricted && req.heights.size() > RESTRICTED_BLOCKS_BY_HEIGHT_COUNT)
     {
       res.status = "Too many blocks requested in restricted mode";
       return true;

@@ -58,7 +58,7 @@ DIFFICULTY = 1
 xcashd_base = [builddir + "/bin/xcashd", "--regtest", "--fixed-difficulty", str(DIFFICULTY), "--p2p-bind-port", "xcashd_p2p_port", "--rpc-bind-port", "xcashd_rpc_port", "--zmq-rpc-bind-port", "xcashd_zmq_port", "--zmq-pub", "xcashd_zmq_pub", "--non-interactive", "--disable-dns-checkpoints", "--rpc-ssl", "disabled", "--data-dir", "xcashd_data_dir", "--log-level", "1", "--rpc-max-connections-per-private-ip", "100", "--rpc-max-connections", "100"]
 
 xcashd_extra = [
-  ["--offline"],
+  ["--offline", "--rpc-restricted-bind-port", "18580"],
   ["--proxy", "127.0.0.1:1", "--no-sync"],
   ["--add-exclusive-node", "127.0.0.1:18283"],
   ["--add-exclusive-node", "127.0.0.1:18282"],

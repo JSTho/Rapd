@@ -1037,7 +1037,7 @@ namespace cryptonote
     blocks_ext_by_hash m_alternative_chains; // crypto::hash -> block_extended_info
 
     // some invalid blocks
-    blocks_ext_by_hash m_invalid_blocks;     // crypto::hash -> block_extended_info
+    std::unordered_set<crypto::hash> m_invalid_blocks; // hashes only: blocks are not kept in memory
 
 
     checkpoints m_checkpoints;

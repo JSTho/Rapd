@@ -142,6 +142,7 @@ namespace cryptonote
             MINFO(context << " kicking idle peer, last update " << (dt.total_microseconds() / 1.e6) << " seconds ago, expecting " << (int)context.m_expect_response);
             context.m_last_request_time = boost::date_time::not_a_date_time;
             context.m_expect_response = 0;
+            context.m_refresh_for_next_span = false;
             context.m_expect_height = 0;
             context.m_requested_objects.clear();
             context.m_state = cryptonote_connection_context::state_standby; // we'll go back to adding, then (if we can't), download
@@ -1886,6 +1887,72 @@ skip:
     });
     m_block_queue.flush_stale_spans(live_connections);
 
+    enum class span_match { matches, missing_history, different_chain };
+    const auto match_span = [&context](uint64_t start_height, const std::vector<crypto::hash>& hashes) {
+      // Object validation also needs the predecessor of the first requested block.
+      if (start_height == 0 || hashes.empty() || !context.get_expected_hash(start_height - 1)
+          || !context.get_expected_hash(start_height + hashes.size() - 1))
+        return span_match::missing_history;
+      for (size_t i = 0; i < hashes.size(); ++i)
+        if (context.get_expected_hash(start_height + i) != hashes[i])
+          return span_match::different_chain;
+      return span_match::matches;
+    };
+
+    const auto request_chain = [this, &context](bool refresh, bool from_current_chain) {
+      if (refresh)
+      {
+        // Refresh history from the committed chain.
+        context.m_needed_objects.clear();
+        context.m_last_known_hash = crypto::null_hash;
+      }
+
+      NOTIFY_REQUEST_CHAIN::request r = {};
+      m_core.get_short_chain_history(r.block_ids, context.m_expect_height);
+      CHECK_AND_ASSERT_MES(!r.block_ids.empty(), false, "Short chain history is empty");
+
+      // Continue from this peer's last known block, which may still be queued.
+      if (!from_current_chain && context.m_last_known_hash != crypto::null_hash && r.block_ids.front() != context.m_last_known_hash)
+      {
+        context.m_expect_height = std::numeric_limits<uint64_t>::max();
+        r.block_ids.push_front(context.m_last_known_hash);
+      }
+
+      handler_request_blocks_history( r.block_ids ); // change the limit(?), sleep(?)
+      context.m_refresh_for_next_span = refresh;
+      context.m_last_request_time = boost::posix_time::microsec_clock::universal_time();
+      context.m_expect_response = NOTIFY_RESPONSE_CHAIN_ENTRY::ID;
+      LOG_PRINT_CCONTEXT_L1("-->>NOTIFY_REQUEST_CHAIN: m_block_ids.size()=" << r.block_ids.size() << ", start_from_current_chain " << from_current_chain);
+      post_notify<NOTIFY_REQUEST_CHAIN>(r, context);
+      return true;
+    };
+
+    // a span scheduled for another peer can be asked from this one only if this peer's chain entry has it
+    // (and the block before it): its blocks are checked against that chain entry when they arrive
+    enum class borrow_result { request, wait, refresh };
+    const auto check_borrowed_span = [&context, &match_span](const std::pair<uint64_t, uint64_t> &span, const std::vector<crypto::hash> &hashes) {
+      const auto match = match_span(span.first, hashes);
+      if (match == span_match::missing_history)
+      {
+        if (context.m_remote_blockchain_height < span.first + span.second)
+        {
+          MDEBUG(context << "Peer cannot serve the full span " << span.first << " - "
+              << (span.first + span.second - 1) << ", going to standby");
+          context.m_state = cryptonote_connection_context::state_standby;
+          return borrow_result::wait;
+        }
+        MDEBUG(context << "Missing peer history for span " << span.first << " - " << (span.first + span.second - 1) << ", refreshing chain");
+        return borrow_result::refresh;
+      }
+      if (match == span_match::different_chain)
+      {
+        MDEBUG(context << "Span " << span.first << " - " << (span.first + span.second - 1) << " does not match peer history, going to standby");
+        context.m_state = cryptonote_connection_context::state_standby;
+        return borrow_result::wait;
+      }
+      return borrow_result::request;
+    };
+
     // if we don't need to get next span, and the block queue is full enough, wait a bit
     bool start_from_current_chain = false;
     if (!force_next_span)
@@ -1970,7 +2037,8 @@ skip:
           const uint64_t last_block_height_needed = span.first + std::min(span.second, (uint64_t)count_limit) - 1;
           MDEBUG(context << " gap found, span: " << span.first << " - " << span.first + span.second - 1 << " (" << last_block_height_needed << ")");
           MDEBUG(context << " current known hashes from " << first_block_height_known << " to " << last_block_height_known);
-          if (first_block_height_needed < first_block_height_known || last_block_height_needed > last_block_height_known)
+          if (first_block_height_needed < first_block_height_known || last_block_height_needed > last_block_height_known
+              || first_block_height_needed == 0 || !context.get_expected_hash(first_block_height_needed - 1))
           {
             MDEBUG(context << " we are missing some of the necessary hashes for this gap, requesting chain again");
             context.m_needed_objects.clear();
@@ -1991,6 +2059,11 @@ skip:
           span = m_block_queue.get_next_span_if_scheduled(hashes, span_connection_id, time);
           if (span.second > 0)
           {
+            const borrow_result borrow = check_borrowed_span(span, hashes);
+            if (borrow == borrow_result::wait)
+              return true;
+            if (borrow == borrow_result::refresh)
+              return request_chain(true, false);
             is_next = true;
             req.blocks.reserve(hashes.size());
             for (const auto &hash: hashes)
@@ -2053,6 +2126,11 @@ skip:
         span = m_block_queue.get_next_span_if_scheduled(hashes, span_connection_id, time);
         if (span.second > 0)
         {
+          const borrow_result borrow = check_borrowed_span(span, hashes);
+          if (borrow == borrow_result::wait)
+            return true;
+          if (borrow == borrow_result::refresh)
+            return request_chain(true, false);
           is_next = true;
           req.blocks.reserve(hashes.size());
           for (const auto &hash: hashes)
@@ -2114,32 +2192,7 @@ skip:
     context.m_needed_objects.clear();
     if(context.m_last_response_height < context.m_remote_blockchain_height-1)
     {//we have to fetch more objects ids, request blockchain entry
-
-      NOTIFY_REQUEST_CHAIN::request r = {};
-      m_core.get_short_chain_history(r.block_ids, context.m_expect_height);
-      CHECK_AND_ASSERT_MES(!r.block_ids.empty(), false, "Short chain history is empty");
-
-      if (!start_from_current_chain)
-      {
-        // we'll want to start off from where we are on that peer, which may not be added yet
-        if (context.m_last_known_hash != crypto::null_hash && r.block_ids.front() != context.m_last_known_hash)
-        {
-          context.m_expect_height = std::numeric_limits<uint64_t>::max();
-          r.block_ids.push_front(context.m_last_known_hash);
-        }
-      }
-
-      handler_request_blocks_history( r.block_ids ); // change the limit(?), sleep(?)
-
-      //std::string blob; // for calculate size of request
-      //epee::serialization::store_t_to_binary(r, blob);
-      //epee::net_utils::network_throttle_manager::get_global_throttle_inreq().logger_handle_net("log/dr-xcash/net/req-all.data", sec, get_avg_block_size());
-      //LOG_PRINT_CCONTEXT_L1("r = " << 200);
-
-      context.m_last_request_time = boost::posix_time::microsec_clock::universal_time();
-      context.m_expect_response = NOTIFY_RESPONSE_CHAIN_ENTRY::ID;
-      LOG_PRINT_CCONTEXT_L1("-->>NOTIFY_REQUEST_CHAIN: m_block_ids.size()=" << r.block_ids.size() << ", start_from_current_chain " << start_from_current_chain);
-      post_notify<NOTIFY_REQUEST_CHAIN>(r, context);
+      return request_chain(false, start_from_current_chain);
     }else
     {
       CHECK_AND_ASSERT_MES(context.m_last_response_height == context.m_remote_blockchain_height-1
@@ -2241,6 +2294,8 @@ skip:
       return 1;
     }
     context.m_expect_response = 0;
+    const bool refresh_for_next_span = context.m_refresh_for_next_span;
+    context.m_refresh_for_next_span = false;
     if (arg.start_height + 1 > context.m_expect_height) // we expect an overlapping block
     {
       LOG_ERROR_CCONTEXT("Got NOTIFY_RESPONSE_CHAIN_ENTRY past expected height, dropping connection");
@@ -2372,7 +2427,19 @@ skip:
     }
     context.m_last_response_height -= arg.m_block_ids.size() - n_use_blocks;
 
-    if (!request_missing_objects(context, false))
+    bool force_next_span = false;
+    if (refresh_for_next_span && should_download_next_span(context))
+    {
+      std::vector<crypto::hash> hashes;
+      boost::uuids::uuid span_connection_id;
+      boost::posix_time::ptime time;
+      const auto span = m_block_queue.get_next_span_if_scheduled(hashes, span_connection_id, time);
+      // Avoid a refresh loop when the reply still does not cover the span.
+      force_next_span = span.first > 0 && !hashes.empty()
+          && context.get_expected_hash(span.first - 1)
+          && context.get_expected_hash(span.first + hashes.size() - 1);
+    }
+    if (!request_missing_objects(context, false, force_next_span))
     {
       LOG_ERROR_CCONTEXT("Failed to request missing objects, dropping connection");
       drop_connection(context, false, false);

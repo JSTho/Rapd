@@ -4841,10 +4841,10 @@ boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const epee:
 //----------------------------------------------------------------------------------------------------
 boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const crypto::chacha_key& key, bool watch_only, bool background_keys_file)
 {
-  return get_keys_file_data(key, key, watch_only, background_keys_file);
+  return get_keys_file_data(key, key, watch_only, background_keys_file, false);
 }
 //----------------------------------------------------------------------------------------------------
-boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const crypto::chacha_key& key, const crypto::chacha_key& original_key, bool watch_only, bool background_keys_file)
+boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const crypto::chacha_key& key, const crypto::chacha_key& original_key, bool watch_only, bool background_keys_file, bool sanitize_watch_only_export)
 {
   std::string account_data;
   std::string multisig_signers;
@@ -4995,7 +4995,7 @@ boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const crypt
   value2.SetInt(m_track_uses ? 1 : 0);
   json.AddMember("track_uses", value2, json.GetAllocator());
 
-  value2.SetInt(m_background_sync_type);
+  value2.SetInt(sanitize_watch_only_export ? BackgroundSyncOff : m_background_sync_type);
   json.AddMember("background_sync_type", value2, json.GetAllocator());
 
   value2.SetInt(m_show_wallet_name_when_locked ? 1 : 0);
@@ -5037,7 +5037,7 @@ boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const crypt
     value.SetString(original_view_secret_key.c_str(), original_view_secret_key.length());
     json.AddMember("original_view_secret_key", value, json.GetAllocator());
   }
-  if (m_background_sync_type == BackgroundSyncCustomPassword && !background_keys_file && m_custom_background_key)
+  if (!sanitize_watch_only_export && m_background_sync_type == BackgroundSyncCustomPassword && !background_keys_file && m_custom_background_key)
   {
     value.SetString(reinterpret_cast<const char*>(m_custom_background_key.get().data()), m_custom_background_key.get().size());
     json.AddMember("custom_background_key", value, json.GetAllocator());
@@ -6537,7 +6537,7 @@ void wallet2::write_watch_only_wallet(const std::string& wallet_name, const epee
   new_keys_filename = m_wallet_file + "-watchonly.keys";
   bool watch_only_keys_file_exists = boost::filesystem::exists(new_keys_filename, ignored_ec);
   THROW_WALLET_EXCEPTION_IF(watch_only_keys_file_exists, error::file_save_error, new_keys_filename);
-  boost::optional<wallet2::keys_file_data> keys_file_data = get_keys_file_data(watch_only_key, original_key, true, false);
+  boost::optional<wallet2::keys_file_data> keys_file_data = get_keys_file_data(watch_only_key, original_key, true, false, true);
   THROW_WALLET_EXCEPTION_IF(!keys_file_data, error::file_save_error, new_keys_filename);
   bool r = store_keys_file_data(new_keys_filename, keys_file_data.get());
   THROW_WALLET_EXCEPTION_IF(!r, error::file_save_error, new_keys_filename);

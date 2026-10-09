@@ -75,6 +75,28 @@ TEST(wallet_restore_date, validates_calendar_date)
 class wallet_accessor_test
 {
 public:
+    static bool has_custom_background_key(const tools::wallet2 &wallet)
+    {
+        return !!wallet.m_custom_background_key;
+    }
+
+    static bool watch_only_keys_contain_custom_background_key(tools::wallet2 &wallet,
+        const epee::wipeable_string &original_password, const epee::wipeable_string &watch_only_password)
+    {
+        crypto::chacha_key original_key, watch_only_key;
+        wallet.generate_chacha_key_from_password(original_password, original_key);
+        wallet.generate_chacha_key_from_password(watch_only_password, watch_only_key);
+        const auto keys_file_data = wallet.get_keys_file_data(watch_only_key, original_key, true, false, true);
+        if (!keys_file_data)
+            return false;
+        std::string json(keys_file_data->account_data.size(), '\0');
+        crypto::chacha20(keys_file_data->account_data.data(), keys_file_data->account_data.size(),
+            watch_only_key, keys_file_data->iv, &json[0]);
+        const bool contains_key = json.find("\"custom_background_key\"") != std::string::npos;
+        memwipe(&json[0], json.size());
+        return contains_key;
+    }
+
     static void set_balance_test_data(tools::wallet2 &wallet)
     {
         while (wallet.m_blockchain.size() <= CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE)
@@ -304,6 +326,38 @@ TEST(wallet_storage, upgrade_legacy_unencrypted_keys)
             }
         }
     }
+}
+
+TEST(wallet_storage, watch_only_wallet_drops_custom_background_key)
+{
+    const path wallet_file = unit_test::data_dir / "wallet_watch_only_custom_background";
+    const std::string watch_only_file = wallet_file.string() + "-watchonly";
+    const epee::wipeable_string original_password("source password");
+    const epee::wipeable_string background_password("background password");
+    const epee::wipeable_string watch_only_password("watch-only password");
+    remove(watch_only_file + ".keys");
+
+    std::string new_keys_filename;
+    {
+        tools::wallet2 w;
+        w.generate("", original_password);
+        w.setup_background_sync(tools::wallet2::BackgroundSyncCustomPassword, original_password, background_password);
+        ASSERT_EQ(tools::wallet2::BackgroundSyncCustomPassword, w.background_sync_type());
+        ASSERT_TRUE(wallet_accessor_test::has_custom_background_key(w));
+        EXPECT_FALSE(wallet_accessor_test::watch_only_keys_contain_custom_background_key(w, original_password, watch_only_password));
+        w.write_watch_only_wallet(wallet_file.string(), original_password, watch_only_password, new_keys_filename);
+        EXPECT_EQ(watch_only_file + ".keys", new_keys_filename);
+        EXPECT_EQ(tools::wallet2::BackgroundSyncCustomPassword, w.background_sync_type());
+        EXPECT_TRUE(wallet_accessor_test::has_custom_background_key(w));
+    }
+    {
+        tools::wallet2 w;
+        w.load(watch_only_file, watch_only_password);
+        EXPECT_TRUE(w.watch_only());
+        EXPECT_EQ(tools::wallet2::BackgroundSyncOff, w.background_sync_type());
+        EXPECT_FALSE(wallet_accessor_test::has_custom_background_key(w));
+    }
+    remove(watch_only_file + ".keys");
 }
 
 TEST(wallet_manual_encrypt, encrypt_with_wrong_password)

@@ -4085,11 +4085,6 @@ void wallet2::clear_soft(bool keep_key_images)
  */
 bool wallet2::store_keys(const std::string& keys_file_name, const epee::wipeable_string& password, bool watch_only)
 {
-  std::string account_data;
-  std::string multisig_signers;
-  std::string multisig_derivations;
-  cryptonote::account_base account = m_account;
-
   crypto::chacha_key key;
   crypto::generate_chacha_key(password.data(), password.size(), key, m_kdf_rounds);
 
@@ -4097,10 +4092,20 @@ bool wallet2::store_keys(const std::string& keys_file_name, const epee::wipeable
   const crypto::chacha_key cache_key = derive_cache_key(key);
   THROW_WALLET_EXCEPTION_IF(cache_key != m_cache_key, error::invalid_password);
 
+  return store_keys(keys_file_name, key, key, watch_only);
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::store_keys(const std::string& keys_file_name, const crypto::chacha_key& key, const crypto::chacha_key& original_key, bool watch_only)
+{
+  std::string account_data;
+  std::string multisig_signers;
+  std::string multisig_derivations;
+  cryptonote::account_base account = m_account;
+
   if (m_ask_password == AskPasswordToDecrypt && !m_unattended && !m_watch_only)
   {
-    account.encrypt_viewkey(key);
-    account.decrypt_keys(key);
+    account.encrypt_viewkey(original_key);
+    account.decrypt_keys(original_key);
   }
 
   if (watch_only)
@@ -5738,12 +5743,29 @@ void wallet2::rewrite(const std::string& wallet_name, const epee::wipeable_strin
  */
 void wallet2::write_watch_only_wallet(const std::string& wallet_name, const epee::wipeable_string& password, std::string &new_keys_filename)
 {
+  write_watch_only_wallet(wallet_name, password, password, new_keys_filename);
+}
+//----------------------------------------------------------------------------------------------------
+/*!
+ * \brief Writes a watch-only keys file encrypted with its own password
+ * \param wallet_name         Base name of wallet file
+ * \param original_password   Password for the current wallet
+ * \param watch_only_password Password for the new watch-only wallet
+ * \param new_keys_filename   [OUT] Name of new keys file
+ */
+void wallet2::write_watch_only_wallet(const std::string& wallet_name, const epee::wipeable_string& original_password, const epee::wipeable_string& watch_only_password, std::string &new_keys_filename)
+{
+  crypto::chacha_key original_key, watch_only_key;
+  crypto::generate_chacha_key(original_password.data(), original_password.size(), original_key, m_kdf_rounds);
+  THROW_WALLET_EXCEPTION_IF(derive_cache_key(original_key) != m_cache_key, error::invalid_password);
+  crypto::generate_chacha_key(watch_only_password.data(), watch_only_password.size(), watch_only_key, m_kdf_rounds);
+
   prepare_file_names(wallet_name);
   boost::system::error_code ignored_ec;
   new_keys_filename = m_wallet_file + "-watchonly.keys";
   bool watch_only_keys_file_exists = boost::filesystem::exists(new_keys_filename, ignored_ec);
   THROW_WALLET_EXCEPTION_IF(watch_only_keys_file_exists, error::file_save_error, new_keys_filename);
-  bool r = store_keys(new_keys_filename, password, true);
+  bool r = store_keys(new_keys_filename, watch_only_key, original_key, true);
   THROW_WALLET_EXCEPTION_IF(!r, error::file_save_error, new_keys_filename);
 }
 //----------------------------------------------------------------------------------------------------

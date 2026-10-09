@@ -688,6 +688,73 @@ TEST(wallet_storage, change_password_same_file)
     }
 }
 
+TEST(wallet_storage, watch_only_wallet_with_distinct_password)
+{
+    const path source_wallet_file = unit_test::data_dir / "wallet_00fd416a";
+    const path wallet_file = unit_test::data_dir / "wallet_watch_only_distinct_password";
+    const std::string watch_only_file = wallet_file.string() + "-watchonly";
+    const epee::wipeable_string original_password("beepbeep");
+    const epee::wipeable_string watch_only_password("different password");
+    const epee::wipeable_string wrong_password("wrong password");
+
+    ASSERT_TRUE(is_file_exist(source_wallet_file.string()));
+    ASSERT_TRUE(is_file_exist(source_wallet_file.string() + ".keys"));
+    remove(wallet_file);
+    remove(wallet_file.string() + ".keys");
+    remove(watch_only_file);
+    remove(watch_only_file + ".keys");
+    tools::copy_file(source_wallet_file.string(), wallet_file.string());
+    tools::copy_file(source_wallet_file.string() + ".keys", wallet_file.string() + ".keys");
+
+    std::string new_keys_filename;
+    {
+        tools::wallet2 w;
+        w.load(wallet_file.string(), original_password);
+        ASSERT_EQ(tools::wallet2::AskPasswordToDecrypt, w.ask_password());
+        ASSERT_EQ(WALLET_00fd416a_PRIMARY_ADDRESS, w.get_address_as_str());
+        EXPECT_THROW(w.write_watch_only_wallet(wallet_file.string(), wrong_password, watch_only_password, new_keys_filename), tools::error::invalid_password);
+        EXPECT_FALSE(is_file_exist(watch_only_file + ".keys"));
+        w.write_watch_only_wallet(wallet_file.string(), original_password, watch_only_password, new_keys_filename);
+        EXPECT_EQ(watch_only_file + ".keys", new_keys_filename);
+        EXPECT_TRUE(is_file_exist(new_keys_filename));
+    }
+
+    {
+        tools::wallet2 w;
+        w.load(watch_only_file, watch_only_password);
+        EXPECT_TRUE(w.watch_only());
+        EXPECT_EQ(crypto::null_skey, w.get_account().get_keys().m_spend_secret_key);
+        EXPECT_EQ(WALLET_00fd416a_PRIMARY_ADDRESS, w.get_address_as_str());
+    }
+    {
+        tools::wallet2 w;
+        EXPECT_ANY_THROW(w.load(watch_only_file, original_password));
+    }
+    {
+        tools::wallet2 w;
+        w.load(wallet_file.string(), original_password);
+        EXPECT_FALSE(w.watch_only());
+        EXPECT_EQ(WALLET_00fd416a_PRIMARY_ADDRESS, w.get_address_as_str());
+    }
+
+    remove(watch_only_file + ".keys");
+    {
+        tools::wallet2 w;
+        w.load(wallet_file.string(), original_password);
+        w.write_watch_only_wallet(wallet_file.string(), original_password, new_keys_filename);
+    }
+    {
+        tools::wallet2 w;
+        w.load(watch_only_file, original_password);
+        EXPECT_TRUE(w.watch_only());
+        EXPECT_EQ(crypto::null_skey, w.get_account().get_keys().m_spend_secret_key);
+        EXPECT_EQ(WALLET_00fd416a_PRIMARY_ADDRESS, w.get_address_as_str());
+    }
+    remove(watch_only_file + ".keys");
+    remove(wallet_file.string() + ".keys");
+    remove(wallet_file);
+}
+
 TEST(wallet_storage, upgrade_legacy_unencrypted_keys)
 {
     const path test_dir = temp_directory_path() / unique_path("xcash-legacy-keys-%%%%-%%%%");

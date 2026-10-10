@@ -37,7 +37,8 @@ namespace net
     enum class error : int
     {
         // 0 reserved for success (as per expect<T>)
-        expected_tld = 1,   //!< Expected a tld
+        dns_query_failure = 1, //!< Failed to retrieve desired DNS record
+        expected_tld,       //!< Expected a tld
         invalid_encoding,   //!< Invalid percent encoding
         invalid_host,       //!< Hostname is not valid
         invalid_i2p_address,

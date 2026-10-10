@@ -47,6 +47,8 @@ namespace
         {
             switch (net::error(value))
             {
+            case net::error::dns_query_failure:
+                return "Failed to retrieve desired DNS record";
             case net::error::expected_tld:
                 return "Expected top-level domain";
             case net::error::invalid_encoding:

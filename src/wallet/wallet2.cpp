@@ -4407,6 +4407,20 @@ void wallet2::setup_keys(const epee::wipeable_string &password)
   get_ringdb_key();
 }
 //----------------------------------------------------------------------------------------------------
+void wallet2::verify_password_with_cached_key(const epee::wipeable_string &password)
+{
+  crypto::chacha_key key;
+  crypto::generate_chacha_key(password.data(), password.size(), key, m_kdf_rounds);
+  verify_password_with_cached_key(key);
+}
+//----------------------------------------------------------------------------------------------------
+void wallet2::verify_password_with_cached_key(const crypto::chacha_key &key)
+{
+  // We use m_cache_key as a deterministic test to see if given key corresponds to original password
+  const crypto::chacha_key cache_key = derive_cache_key(key);
+  THROW_WALLET_EXCEPTION_IF(cache_key != m_cache_key, error::invalid_password);
+}
+//----------------------------------------------------------------------------------------------------
 void wallet2::update_deterministic_state()
 {
   m_deterministic = !m_watch_only && !m_multisig &&
@@ -5286,6 +5300,7 @@ std::string wallet2::make_multisig(const epee::wipeable_string &password,
 {
   THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
     "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
+  verify_password_with_cached_key(password);
   CHECK_AND_ASSERT_THROW_MES(!view_keys.empty(), "empty view keys");
   CHECK_AND_ASSERT_THROW_MES(view_keys.size() == spend_keys.size(), "Mismatched view/spend key sizes");
   CHECK_AND_ASSERT_THROW_MES(threshold > 1 && threshold <= spend_keys.size() + 1, "Invalid threshold");
@@ -5438,6 +5453,7 @@ std::string wallet2::exchange_multisig_keys(const epee::wipeable_string &passwor
 {
   THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
     "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
+  verify_password_with_cached_key(password);
   CHECK_AND_ASSERT_THROW_MES(!derivations.empty(), "empty pkeys");
   CHECK_AND_ASSERT_THROW_MES(!signers.empty(), "empty signers");
 

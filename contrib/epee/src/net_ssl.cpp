@@ -28,6 +28,7 @@
 
 #include <string.h>
 #include <thread>
+#include <boost/asio/ip/address_v6.hpp>
 #include <boost/asio/ssl.hpp>
 #include <boost/lambda/lambda.hpp>
 #include <openssl/ssl.h>
@@ -488,12 +489,22 @@ bool ssl_options_t::handshake(
     if (type == boost::asio::ssl::stream_base::client && !host.empty() && ssl_ctx)
       SSL_set_tlsext_host_name(ssl_ctx, host.c_str());
 
-    socket.set_verify_callback([&](const bool preverified, boost::asio::ssl::verify_context &ctx)
+    std::string verification_host = host;
+    boost::system::error_code ec;
+    auto address = boost::asio::ip::make_address_v6(host, ec);
+    if (!ec)
+    {
+      // IPv6 scope identifiers select an interface, not a certificate identity.
+      address.scope_id(0);
+      verification_host = address.to_string();
+    }
+
+    socket.set_verify_callback([this, verification_host](const bool preverified, boost::asio::ssl::verify_context &ctx)
     {
       // preverified means it passed system or user CA check. System CA is never loaded
       // when fingerprints are whitelisted.
       const bool verified = preverified &&
-        (verification != ssl_verification_t::system_ca || host.empty() || boost::asio::ssl::rfc2818_verification(host)(preverified, ctx));
+        (verification_host.empty() || boost::asio::ssl::rfc2818_verification(verification_host)(preverified, ctx));
 
       if (!verified && !has_fingerprint(ctx))
       {

@@ -77,15 +77,6 @@
 
 using namespace crypto;
 using boost::asio::ip::tcp;
-
-//#include "serialization/json_archive.h"
-
-/* TODO:
- *  Clean up code:
- *    Possibly change how outputs are referred to/indexed in blockchain and wallets
- *
- */
-
 using namespace cryptonote;
 using epee::string_tools::pod_to_hex;
 extern "C" void slow_hash_allocate_state();

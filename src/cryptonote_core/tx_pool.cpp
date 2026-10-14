@@ -87,7 +87,6 @@ namespace cryptonote
     }
   }
   //---------------------------------------------------------------------------------
-  //---------------------------------------------------------------------------------
   tx_memory_pool::tx_memory_pool(Blockchain& bchs): m_blockchain(bchs), m_txpool_max_weight(DEFAULT_TXPOOL_MAX_WEIGHT), m_txpool_weight(0), m_cookie(0)
   {
     m_added_txs_start_time = (time_t)0;

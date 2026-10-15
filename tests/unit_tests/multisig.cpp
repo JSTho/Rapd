@@ -28,6 +28,7 @@
 
 #include "gtest/gtest.h"
 
+#include <boost/filesystem.hpp>
 #include <cstdint>
 
 #include "wallet/wallet2.h"
@@ -158,6 +159,77 @@ TEST(multisig, make_2_3)
 {
   std::vector<tools::wallet2> wallets(3);
   make_wallets(wallets, 2);
+}
+
+TEST(multisig, reload_after_intermediate_exchange)
+{
+  const boost::filesystem::path test_dir = boost::filesystem::temp_directory_path() /
+    boost::filesystem::unique_path("xcash-multisig-%%%%-%%%%");
+  ASSERT_TRUE(boost::filesystem::create_directory(test_dir));
+  struct test_dir_cleanup
+  {
+    const boost::filesystem::path path;
+    ~test_dir_cleanup()
+    {
+      boost::system::error_code ec;
+      boost::filesystem::remove_all(path, ec);
+    }
+  } cleanup{test_dir};
+  const boost::filesystem::path wallet_path = test_dir / "wallet";
+
+  // 2/4 is the smallest scheme with an intermediate exchange round in this key exchange
+  const epee::wipeable_string password("test-password");
+  std::vector<tools::wallet2> wallets(4);
+  crypto::secret_key spendkey;
+  ASSERT_TRUE(epee::string_tools::hex_to_pod(test_addresses[0].spendkey, spendkey));
+
+  wallets[0].init("");
+  wallets[0].set_subaddress_lookahead(1, 1);
+  wallets[0].generate(wallet_path.string(), password, spendkey, true, false);
+  wallets[0].enable_multisig(true);
+  for (size_t i = 1; i < wallets.size(); ++i)
+    make_wallet(i, wallets[i]);
+
+  std::vector<std::string> infos(wallets.size());
+  for (size_t i = 0; i < wallets.size(); ++i)
+  {
+    const epee::wipeable_string wallet_password = i == 0 ? password : epee::wipeable_string("");
+    wallets[i].decrypt_keys(wallet_password);
+    infos[i] = wallets[i].get_multisig_info();
+    wallets[i].encrypt_keys(wallet_password);
+  }
+
+  std::vector<std::string> intermediate_infos;
+  for (size_t i = 0; i < wallets.size(); ++i)
+    intermediate_infos.push_back(wallets[i].make_multisig(i == 0 ? password : "", infos, 2));
+
+  std::vector<std::string> next_infos;
+  for (size_t i = 0; i < wallets.size(); ++i)
+    next_infos.push_back(wallets[i].exchange_multisig_keys(i == 0 ? password : "", intermediate_infos));
+
+  bool ready = true;
+  ASSERT_TRUE(wallets[0].multisig(&ready));
+  ASSERT_FALSE(ready);
+  wallets[0].store();
+  wallets[0].deinit();
+
+  tools::wallet2 reopened;
+  reopened.init("");
+  ASSERT_NO_THROW(reopened.load(wallet_path.string(), password));
+  ready = true;
+  EXPECT_TRUE(reopened.multisig(&ready));
+  EXPECT_FALSE(ready);
+  EXPECT_NO_THROW(reopened.exchange_multisig_keys(password, next_infos));
+  ready = false;
+  EXPECT_TRUE(reopened.multisig(&ready));
+  EXPECT_TRUE(ready);
+  for (size_t i = 1; i < wallets.size(); ++i)
+  {
+    EXPECT_NO_THROW(wallets[i].exchange_multisig_keys("", next_infos));
+    EXPECT_EQ(wallets[i].get_account().get_public_address_str(cryptonote::TESTNET),
+      reopened.get_account().get_public_address_str(cryptonote::TESTNET));
+  }
+  reopened.deinit();
 }
 
 TEST(multisig, make_2_4)

@@ -5555,6 +5555,9 @@ std::string wallet2::exchange_multisig_keys(const epee::wipeable_string &passwor
   ++m_multisig_rounds_passed;
   m_deterministic = false;
 
+  // release the local key unlocker before writing the wallet keys file
+  unlocker.reset();
+
   create_keys_file(m_wallet_file, false, password, boost::filesystem::exists(m_wallet_file + ".address.txt"));
   return extra_multisig_info;
 }

@@ -1452,6 +1452,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
   if (!miner_tx && !pool)
     process_unconfirmed(txid, tx, height);
   std::unordered_map<cryptonote::subaddress_index, uint64_t> tx_money_got_in_outs;  // per receiving subaddress index
+  bool received_with_main_tx_pub_key = false; // an encrypted payment ID is bound to the main tx key
   crypto::public_key tx_pub_key = null_pkey;
   bool notify = false;
 
@@ -1578,8 +1579,11 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
           THROW_WALLET_EXCEPTION_IF(tx_scan_info[i].error, error::acc_outs_lookup_error, tx, tx_pub_key, m_account.get_keys());
           if (tx_scan_info[i].received)
           {
+            const bool received_with_main_derivation = !memcmp(&tx_scan_info[i].received->derivation, &derivation, sizeof(derivation));
             hwdev.conceal_derivation(tx_scan_info[i].received->derivation, tx_pub_key, additional_tx_pub_keys.data, derivation, additional_derivations);
             scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs);
+            if (!tx_scan_info[i].error)
+              received_with_main_tx_pub_key |= received_with_main_derivation;
           }
         }
       }
@@ -1601,8 +1605,11 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
         THROW_WALLET_EXCEPTION_IF(tx_scan_info[i].error, error::acc_outs_lookup_error, tx, tx_pub_key, m_account.get_keys());
         if (tx_scan_info[i].received)
         {
+          const bool received_with_main_derivation = !memcmp(&tx_scan_info[i].received->derivation, &derivation, sizeof(derivation));
           hwdev.conceal_derivation(tx_scan_info[i].received->derivation, tx_pub_key, additional_tx_pub_keys.data, derivation, additional_derivations);
           scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs);
+          if (!tx_scan_info[i].error)
+            received_with_main_tx_pub_key |= received_with_main_derivation;
         }
       }
     }
@@ -1617,8 +1624,11 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
           hw::device &hwdev = m_account.get_device();
           boost::unique_lock<hw::device> hwdev_lock (hwdev);
           hwdev.set_mode(hw::device::NONE);
+          const bool received_with_main_derivation = !memcmp(&tx_scan_info[i].received->derivation, &derivation, sizeof(derivation));
           hwdev.conceal_derivation(tx_scan_info[i].received->derivation, tx_pub_key, additional_tx_pub_keys.data, derivation, additional_derivations);
           scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs);
+          if (!tx_scan_info[i].error)
+            received_with_main_tx_pub_key |= received_with_main_derivation;
         }
       }
     }
@@ -1859,7 +1869,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
     if (find_tx_extra_field_by_type(tx_extra_fields, extra_nonce))
     {
       crypto::hash8 payment_id8 = null_hash8;
-      if(get_encrypted_payment_id_from_tx_extra_nonce(extra_nonce.nonce, payment_id8))
+      if(!miner_tx && received_with_main_tx_pub_key && get_encrypted_payment_id_from_tx_extra_nonce(extra_nonce.nonce, payment_id8))
       {
         // We got a payment ID to go with this tx
         LOG_PRINT_L2("Found encrypted payment ID: " << payment_id8);

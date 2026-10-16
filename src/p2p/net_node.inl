@@ -2705,7 +2705,9 @@ namespace nodetool
       return 1;
     }
 
-    if (zone.m_current_number_of_in_peers >= zone.m_config.m_net_config.max_in_connection_count) // in peers limit
+    // the live count, not the counter refreshed once a second: a burst of handshakes could pass the limit;
+    // this connection is already counted
+    if (zone.m_net_server.get_config_object().get_in_connections_count() > zone.m_config.m_net_config.max_in_connection_count) // in peers limit
     {
       LOG_WARNING_CC(context, "COMMAND_HANDSHAKE came, but already have max incoming connections, so dropping this one.");
       drop_connection(context);

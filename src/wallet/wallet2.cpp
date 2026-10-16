@@ -10006,9 +10006,43 @@ std::string wallet2::get_tx_proof(const crypto::hash &txid, const cryptonote::ac
     shared_secret.resize(num_sigs);
     sig.resize(num_sigs);
 
+    // A tx built by someone else would otherwise make this wallet reveal its view key times any
+    // key placed in the tx: a shared secret is revealed (and signed) only for a key that derives
+    // an output paying the address. The others get a random point and no signature.
+    const auto has_received = [&](const crypto::public_key &candidate_shared_secret, size_t begin, size_t end) {
+      crypto::key_derivation candidate_derivation;
+      THROW_WALLET_EXCEPTION_IF(!crypto::generate_key_derivation(candidate_shared_secret, rct::rct2sk(rct::I), candidate_derivation),
+        error::wallet_internal_error, "Failed to generate key derivation");
+      for (size_t n = begin; n < end && n < tx.vout.size(); ++n)
+      {
+        if (tx.vout[n].target.type() != typeid(cryptonote::txout_to_key))
+          continue;
+        crypto::public_key derived_spend_key;
+        if (crypto::derive_subaddress_public_key(boost::get<cryptonote::txout_to_key>(tx.vout[n].target).key, candidate_derivation, n, derived_spend_key)
+            && derived_spend_key == address.m_spend_public_key)
+          return true;
+      }
+      return false;
+    };
+
+    // a tx this wallet sent pays others: refuse to prove receipt for it
+    THROW_WALLET_EXCEPTION_IF(m_tx_keys.find(txid) != m_tx_keys.end(), error::wallet_internal_error,
+      "InProofs are not allowed for transactions sent by this wallet.");
+    for (const auto &in : tx.vin)
+    {
+      if (in.type() != typeid(cryptonote::txin_to_key))
+        continue;
+      THROW_WALLET_EXCEPTION_IF(m_key_images.find(boost::get<cryptonote::txin_to_key>(in).k_image) != m_key_images.end(), error::wallet_internal_error,
+        "InProofs are not allowed for transactions sent by this wallet.");
+    }
+
     const crypto::secret_key& a = m_account.get_keys().m_view_secret_key;
     shared_secret[0] = rct::rct2pk(rct::scalarmultKey(rct::pk2rct(tx_pub_key), rct::sk2rct(a)));
-    if (is_subaddress)
+    if (!has_received(shared_secret[0], 0, tx.vout.size()))
+    {
+      shared_secret[0] = rct::rct2pk(rct::pkGen());
+    }
+    else if (is_subaddress)
     {
       crypto::generate_tx_proof(prefix_hash, address.m_view_public_key, tx_pub_key, address.m_spend_public_key, shared_secret[0], a, sig[0]);
     }
@@ -10019,6 +10053,11 @@ std::string wallet2::get_tx_proof(const crypto::hash &txid, const cryptonote::ac
     for (size_t i = 1; i < num_sigs; ++i)
     {
       shared_secret[i] = rct::rct2pk(rct::scalarmultKey(rct::pk2rct(additional_tx_pub_keys[i - 1]), rct::sk2rct(a)));
+      if (i > tx.vout.size() || !has_received(shared_secret[i], i - 1, i))
+      {
+        shared_secret[i] = rct::rct2pk(rct::pkGen());
+        continue;
+      }
       if (is_subaddress)
       {
         crypto::generate_tx_proof(prefix_hash, address.m_view_public_key, additional_tx_pub_keys[i - 1], address.m_spend_public_key, shared_secret[i], a, sig[i]);
@@ -10153,7 +10192,7 @@ bool wallet2::check_tx_proof(const crypto::hash &txid, const cryptonote::account
   if (std::any_of(good_signature.begin(), good_signature.end(), [](int i) { return i > 0; }))
   {
     // obtain key derivation by multiplying scalar 1 to the shared secret
-    crypto::key_derivation derivation;
+    crypto::key_derivation derivation = AUTO_VAL_INIT(derivation);
     if (good_signature[0])
       THROW_WALLET_EXCEPTION_IF(!crypto::generate_key_derivation(shared_secret[0], rct::rct2sk(rct::I), derivation), error::wallet_internal_error, "Failed to generate key derivation");
 

@@ -876,9 +876,10 @@ namespace rct {
         try
         {
           if (semantics) {
+            // results must outlive the waiter, whose destructor waits for the jobs writing to it
+            std::deque<bool> results(rv.outPk.size(), false);
             tools::threadpool& tpool = tools::threadpool::getInstance();
             tools::threadpool::waiter waiter;
-            std::deque<bool> results(rv.outPk.size(), false);
             DP("range proofs verified?");
             for (size_t i = 0; i < rv.outPk.size(); i++)
               tpool.submit(&waiter, [&, i] { results[i] = verRange(rv.outPk[i].mask, rv.p.rangeSigs[i]); });
@@ -925,9 +926,11 @@ namespace rct {
       {
         PERF_TIMER(verRctSemanticsSimple);
 
+        // results must outlive the waiter: the early returns below (sum check, aggregate
+        // bulletproof) happen while range proof jobs may still be writing to it
+        std::deque<bool> results;
         tools::threadpool& tpool = tools::threadpool::getInstance();
         tools::threadpool::waiter waiter;
-        std::deque<bool> results;
         std::vector<const Bulletproof*> proofs;
         size_t max_non_bp_proofs = 0, offset = 0;
 

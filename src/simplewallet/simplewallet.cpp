@@ -5083,7 +5083,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
               return false;
             if (m_electrum_seed.empty())
             {
-              fail_msg_writer() << tr("specify a recovery parameter with the --seed=\"multisig seed here\"");
+              fail_msg_writer() << tr("seed cannot be empty");
               return false;
             }
         }
@@ -5098,7 +5098,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
               return false;
             if (electrum_seed.empty())
             {
-              fail_msg_writer() << tr("specify a recovery parameter with the --seed=\"words list here\"");
+              fail_msg_writer() << tr("seed cannot be empty");
               return false;
             }
             m_electrum_seed += electrum_seed;

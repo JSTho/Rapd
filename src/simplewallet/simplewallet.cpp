@@ -38,6 +38,7 @@
 #include <ctime>
 #include <time.h>
 #include <unistd.h>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 #include <fstream>
@@ -134,7 +135,7 @@ namespace
   const command_line::arg_descriptor<std::string> arg_generate_from_multisig_keys = {"generate-from-multisig-keys", sw::tr("Generate a master wallet from multisig wallet keys"), ""};
   const auto arg_generate_from_json = wallet_args::arg_generate_from_json();
   const command_line::arg_descriptor<std::string> arg_mnemonic_language = {"mnemonic-language", sw::tr("Language for mnemonic"), ""};
-  const command_line::arg_descriptor<std::string> arg_electrum_seed = {"electrum-seed", sw::tr("Specify Electrum seed for wallet recovery/creation"), ""};
+  const command_line::arg_descriptor<std::string> arg_electrum_seed = {"electrum-seed", sw::tr("Specify Electrum seed for wallet recovery/creation (may appear in process listings or shell history)"), ""};
   const command_line::arg_descriptor<bool> arg_restore_deterministic_wallet = {"restore-deterministic-wallet", sw::tr("Recover wallet using Electrum-style mnemonic seed"), false};
   const command_line::arg_descriptor<bool> arg_restore_multisig_wallet = {"restore-multisig-wallet", sw::tr("Recover multisig wallet using Electrum-style mnemonic seed"), false};
   const command_line::arg_descriptor<bool> arg_non_deterministic = {"non-deterministic", sw::tr("Generate non-deterministic view and spend keys"), false};
@@ -146,6 +147,41 @@ namespace
   const command_line::arg_descriptor<bool> arg_use_english_language_names = {"use-english-language-names", sw::tr("Display English language names"), false};
 
   const command_line::arg_descriptor< std::vector<std::string> > arg_command = {"command", ""};
+
+  // overwrite the seed given on the command line, so it does not stay readable in the process's arguments
+  void wipe_seed_from_argv(int argc, char *argv[], const po::options_description& options)
+  {
+    for (int i = 1; i < argc; ++i)
+    {
+      char *arg = argv[i];
+      // boost may consume "--" as the preceding option's value.
+      if (std::strcmp(arg, "--") == 0)
+        continue;
+      if (arg[0] != '-' || arg[1] != '-')
+        continue;
+
+      char *name = arg + 2;
+      char *separator = std::strchr(name, '=');
+      const std::string option_name(name, separator ? separator - name : std::strlen(name));
+      const po::option_description *option = nullptr;
+      try
+      {
+        option = options.find_nothrow(option_name, true);
+      }
+      catch (const po::ambiguous_option&)
+      {
+        continue;
+      }
+      if (!option || option->long_name() != arg_electrum_seed.name)
+        continue;
+
+      char *value = separator ? separator + 1 : nullptr;
+      if (!separator && i + 1 < argc && argv[i + 1][0] != '-')
+        value = argv[++i];
+      if (value)
+        memwipe(value, std::strlen(value));
+    }
+  }
 
   std::string input_line(const std::string& prompt)
   {
@@ -9146,6 +9182,8 @@ int main(int argc, char* argv[])
     [](const std::string &s, bool emphasis){ tools::scoped_message_writer(emphasis ? epee::console_color_white : epee::console_color_default, true) << s; },
     "xcash-wallet-cli.log"
   );
+
+  wipe_seed_from_argv(argc, argv, desc_params);
 
   if (!vm)
   {

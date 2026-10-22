@@ -2636,20 +2636,56 @@ namespace tools
         crypto::secret_key recovery_key;
         std::string language;
 
-        if (!crypto::ElectrumWords::words_to_bytes(req.seed, recovery_key, language))
+        bool decoded = crypto::ElectrumWords::words_to_bytes(req.seed, recovery_key, language);
+        bool matching_key = false;
+        if (decoded)
+        {
+          if (!req.seed_offset.empty())
+            recovery_key = cryptonote::decrypt_key(recovery_key, req.seed_offset);
+
+          cryptonote::account_base account;
+          account.generate(recovery_key, true, false);
+          spend_secret_key = account.get_keys().m_spend_secret_key;
+          matching_key = account.get_keys().m_account_address.m_spend_public_key ==
+            m_wallet->get_account().get_keys().m_account_address.m_spend_public_key;
+        }
+
+        // An existing wallet's spend public key can resolve a 25-word seed
+        // even when automatic decoding failed or the wallet has no seed language.
+        if (!matching_key && !crypto::ElectrumWords::get_is_old_style_seed(req.seed))
+        {
+          std::vector<std::string> languages;
+          if (!m_wallet->get_seed_language().empty())
+            languages.push_back(m_wallet->get_seed_language());
+          crypto::ElectrumWords::get_language_list(languages, true);
+
+          for (const std::string &hint: languages)
+          {
+            crypto::secret_key hinted_recovery_key;
+            std::string hinted_language;
+            if (!crypto::ElectrumWords::words_to_bytes_ex(req.seed, hinted_recovery_key, hinted_language, hint))
+              continue;
+
+            if (!req.seed_offset.empty())
+              hinted_recovery_key = cryptonote::decrypt_key(hinted_recovery_key, req.seed_offset);
+            cryptonote::account_base hinted_account;
+            hinted_account.generate(hinted_recovery_key, true, false);
+            if (hinted_account.get_keys().m_account_address.m_spend_public_key ==
+                m_wallet->get_account().get_keys().m_account_address.m_spend_public_key)
+            {
+              spend_secret_key = hinted_account.get_keys().m_spend_secret_key;
+              matching_key = true;
+              break;
+            }
+          }
+        }
+
+        if (!decoded && !matching_key)
         {
           er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
           er.message = "Mnemonic seed failed verification";
           return false;
         }
-
-        if (!req.seed_offset.empty())
-          recovery_key = cryptonote::decrypt_key(recovery_key, req.seed_offset);
-
-        // generate spend key
-        cryptonote::account_base account;
-        account.generate(recovery_key, true, false);
-        spend_secret_key = account.get_keys().m_spend_secret_key;
       }
 
       m_wallet->stop_background_sync(req.wallet_password, spend_secret_key);
@@ -4311,7 +4347,7 @@ namespace tools
 
     // check the given seed
     if (!req.enable_multisig_experimental) {
-      if (!crypto::ElectrumWords::words_to_bytes(req.seed, recovery_key, old_language))
+      if (!crypto::ElectrumWords::words_to_bytes_ex(req.seed, recovery_key, old_language, req.language))
       {
         er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
         er.message = "Mnemonic seed failed verification";

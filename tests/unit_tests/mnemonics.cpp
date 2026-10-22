@@ -50,6 +50,7 @@
 #include "mnemonics/lojban.h"
 #include "mnemonics/english_old.h"
 #include "mnemonics/singleton.h"
+#include "string_tools.h"
 
 namespace
 {
@@ -205,6 +206,147 @@ TEST(mnemonics, language_detection_with_bad_checksum)
     res = crypto::ElectrumWords::words_to_bytes(base_seed + " " + real_checksum, key, language_name);
     ASSERT_EQ(true, res);
     ASSERT_STREQ(language_name.c_str(), "Português");
+}
+
+TEST(mnemonics, explicit_language_decoding)
+{
+    crypto::secret_key key;
+    std::string language_name;
+    bool res;
+
+    const std::string seed = "pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma pluma";
+
+    res = crypto::ElectrumWords::words_to_bytes(seed, key, language_name);
+    ASSERT_EQ(true, res);
+    ASSERT_STREQ(language_name.c_str(), "English");
+    ASSERT_EQ("3b0400003b0400003b0400003b0400003b0400003b0400003b0400003b040000",
+      epee::string_tools::pod_to_hex(unwrap(unwrap(key))));
+
+    res = crypto::ElectrumWords::words_to_bytes(seed, key, language_name, "Spanish");
+    ASSERT_EQ(true, res);
+    ASSERT_STREQ(language_name.c_str(), "Español");
+    ASSERT_EQ("b4050000b4050000b4050000b4050000b4050000b4050000b4050000b4050000",
+      epee::string_tools::pod_to_hex(unwrap(unwrap(key))));
+
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(seed, key, language_name, "Spanish"));
+    ASSERT_EQ("Español", language_name);
+    ASSERT_EQ("b4050000b4050000b4050000b4050000b4050000b4050000b4050000b4050000",
+      epee::string_tools::pod_to_hex(unwrap(unwrap(key))));
+
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(seed, key, language_name, "not a language"));
+    ASSERT_EQ("English", language_name);
+    ASSERT_EQ("3b0400003b0400003b0400003b0400003b0400003b0400003b0400003b040000",
+      epee::string_tools::pod_to_hex(unwrap(unwrap(key))));
+
+    // no hint: the automatic decoding
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(seed, key, language_name, ""));
+    ASSERT_EQ("English", language_name);
+    ASSERT_EQ("3b0400003b0400003b0400003b0400003b0400003b0400003b0400003b040000",
+      epee::string_tools::pod_to_hex(unwrap(unwrap(key))));
+}
+
+TEST(mnemonics, explicit_language_after_failed_inference)
+{
+    const std::string seed = "jungle rapport rang koala pire demain soupe queue sondage essai rustre palace truite ficher neveu vent sorte puma membre affirmer borner notice papier pincer ficher";
+    crypto::secret_key key;
+    crypto::secret_key expected_key;
+    std::string language_name;
+    ASSERT_FALSE(crypto::ElectrumWords::words_to_bytes(seed, key, language_name));
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes(seed, expected_key, language_name, "French"));
+    ASSERT_EQ("Français", language_name);
+
+    for (const std::string &hint: {"French", "french", "FRENCH", "français", "Français", "FRANÇAIS"})
+    {
+        ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(seed, key, language_name, hint));
+        ASSERT_EQ("Français", language_name);
+        ASSERT_EQ(expected_key, key);
+    }
+
+    // another language's hint does not decode it either
+    ASSERT_FALSE(crypto::ElectrumWords::words_to_bytes_ex(seed, key, language_name, "German"));
+    ASSERT_FALSE(crypto::ElectrumWords::words_to_bytes(seed, key, language_name, "German"));
+}
+
+TEST(mnemonics, explicit_language_falls_back_to_automatic)
+{
+    crypto::secret_key key;
+    crypto::secret_key expected_key;
+    std::string language_name;
+
+    const std::string short_seed = "plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus plus";
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes(short_seed, expected_key, language_name));
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(short_seed, key, language_name, "French"));
+    ASSERT_EQ("English", language_name);
+    ASSERT_EQ(expected_key, key);
+
+    const std::string english_seed = "velvet lymph giddy number token physics poetry unquoted nibs useful sabotage limits benches lifestyle eden nitrogen anvil fewest avoid batch vials washing fences goat unquoted";
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes(english_seed, expected_key, language_name));
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(english_seed, key, language_name, "German"));
+    ASSERT_EQ("English", language_name);
+    ASSERT_EQ(expected_key, key);
+}
+
+TEST(mnemonics, native_language_hint_casefold)
+{
+    crypto::secret_key original{};
+    original.data[0] = 1;
+    epee::wipeable_string seed;
+    ASSERT_TRUE(crypto::ElectrumWords::bytes_to_words(original, seed, "Русский"));
+
+    crypto::secret_key restored;
+    std::string language_name;
+    for (const std::string &hint: {"русский", "РУССКИЙ", "Русский", "russian"})
+    {
+        ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes(seed, restored, language_name, hint));
+        ASSERT_EQ("Русский", language_name);
+        ASSERT_EQ(original, restored);
+    }
+
+    // every language is found by its own name and its English name, in any case
+    std::vector<std::string> native_names, english_names;
+    crypto::ElectrumWords::get_language_list(native_names, false);
+    crypto::ElectrumWords::get_language_list(english_names, true);
+    ASSERT_EQ(native_names.size(), english_names.size());
+    for (size_t i = 0; i < native_names.size(); ++i)
+    {
+        seed = epee::wipeable_string();
+        ASSERT_TRUE(crypto::ElectrumWords::bytes_to_words(original, seed, native_names[i]));
+        std::string upper = english_names[i], lower = english_names[i];
+        for (char &c: upper) c = std::toupper(static_cast<unsigned char>(c));
+        for (char &c: lower) c = std::tolower(static_cast<unsigned char>(c));
+        for (const std::string &hint: {native_names[i], english_names[i], upper, lower})
+        {
+            ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes(seed, restored, language_name, hint)) << hint;
+            ASSERT_EQ(native_names[i], language_name);
+            ASSERT_EQ(original, restored);
+        }
+    }
+
+    // not valid UTF-8, and a name that is no language: nothing is tried
+    seed = epee::wipeable_string();
+    ASSERT_TRUE(crypto::ElectrumWords::bytes_to_words(original, seed, "English"));
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes(seed, restored, language_name));
+    ASSERT_FALSE(crypto::ElectrumWords::words_to_bytes(seed, restored, language_name, "\xff\xfe"));
+    ASSERT_FALSE(crypto::ElectrumWords::words_to_bytes(seed, restored, language_name, "Klingon"));
+}
+
+TEST(mnemonics, language_hint_preserves_deprecated)
+{
+    std::string old_words;
+    for (size_t i = 0; i < 25; ++i)
+      old_words += i == 0 ? "eye" : " eye";
+
+    crypto::secret_key restored;
+    std::string language_name;
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(old_words, restored, language_name, "Spanish"));
+    ASSERT_EQ("EnglishOld", language_name);
+    const std::string expected_key = epee::string_tools::pod_to_hex(unwrap(unwrap(restored)));
+
+    std::string no_checksum(old_words);
+    no_checksum.erase(no_checksum.find_last_of(' '));
+    ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(no_checksum, restored, language_name, "Spanish"));
+    ASSERT_EQ("EnglishOld", language_name);
+    ASSERT_EQ(expected_key, epee::string_tools::pod_to_hex(unwrap(unwrap(restored))));
 }
 
 TEST(mnemonics, utf8prefix)

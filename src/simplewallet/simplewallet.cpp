@@ -5119,7 +5119,8 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
       }
       else
       {
-        if (!crypto::ElectrumWords::words_to_bytes(m_electrum_seed, m_recovery_key, old_language))
+        if (!crypto::ElectrumWords::words_to_bytes_ex(m_electrum_seed, m_recovery_key, old_language,
+              m_mnemonic_language))
         {
           fail_msg_writer() << tr("Mnemonic seed failed verification");
           return false;

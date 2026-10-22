@@ -13144,42 +13144,41 @@ size_t wallet2::import_outputs_from_str(const std::string &outputs_st)
           loaded = true;
     }
     catch (...) {}
-    if (!loaded)
-      std::get<2>(new_outputs).clear();
-
-    std::tuple<uint64_t, uint64_t, std::vector<tools::wallet2::transfer_details>> outputs;
-    if (!loaded) try
+    if (loaded)
+      imported_outputs = import_outputs(new_outputs);
+    else
     {
-      std::stringstream iss;
-      iss << body;
-      binary_archive<false> ar(iss);
-      if (::serialization::serialize(ar, outputs))
-        if (::serialization::check_stream_state(ar))
-          loaded = true;
-    }
-    catch (...) {}
-
-    if (!loaded && m_load_deprecated_formats)
-    {
+      std::tuple<uint64_t, uint64_t, std::vector<tools::wallet2::transfer_details>> outputs;
       try
       {
         std::stringstream iss;
         iss << body;
-        boost::archive::portable_binary_iarchive ar(iss);
-        ar >> outputs;
-        loaded = true;
+        binary_archive<false> ar(iss);
+        if (::serialization::serialize(ar, outputs))
+          if (::serialization::check_stream_state(ar))
+            loaded = true;
       }
       catch (...) {}
-    }
 
-    if (!loaded)
-    {
-      std::get<0>(outputs) = 0;
-      std::get<1>(outputs) = 0;
-      std::get<2>(outputs) = {};
-    }
+      if (!loaded && m_load_deprecated_formats)
+      {
+        try
+        {
+          std::get<0>(outputs) = 0;
+          std::get<1>(outputs) = 0;
+          std::get<2>(outputs) = {};
+          std::stringstream iss;
+          iss << body;
+          boost::archive::portable_binary_iarchive ar(iss);
+          ar >> outputs;
+          loaded = true;
+        }
+        catch (...) {}
+      }
 
-    imported_outputs = !std::get<2>(new_outputs).empty() ? import_outputs(new_outputs) : !std::get<2>(outputs).empty() ? import_outputs(outputs) : 0;
+      if (loaded)
+        imported_outputs = import_outputs(outputs);
+    }
   }
   catch (const std::exception &e)
   {

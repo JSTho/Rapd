@@ -356,7 +356,7 @@ namespace cryptonote
  
     int where;
     bool have_top = m_core.have_block(hshd.top_id, &where);
-    if (have_top)
+    if (have_top && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
     {
       if (where == HAVE_BLOCK_INVALID)
       {

@@ -3392,6 +3392,8 @@ void wallet2::update_pool_state(std::vector<std::tuple<cryptonote::transaction, 
               const transfer_details &td = m_transfers[i];
               if (td.m_key_image == tx_in_to_key.k_image)
               {
+                 if (td.m_spent_height > 0)
+                   break; // spent by a confirmed tx, which this tx failing does not release
                  LOG_PRINT_L1("Resetting spent status for output " << vini << ": " << td.m_key_image);
                  set_unspent(i);
                  break;

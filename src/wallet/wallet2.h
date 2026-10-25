@@ -1820,6 +1820,7 @@ private:
     std::shared_ptr<std::map<std::pair<uint64_t, uint64_t>, size_t>> create_output_tracker_cache() const;
 
     void init_type(hw::device::device_type device_type);
+    void prepare_generate(const std::string& wallet_);
     void setup_new_blockchain();
     void remove_address_files(const std::string &wallet_file) const;
     void create_keys_file(const std::string &wallet_, bool watch_only, const epee::wipeable_string &password, bool create_address_file);

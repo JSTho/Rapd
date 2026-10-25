@@ -93,6 +93,10 @@
 #include <boost/locale.hpp>
 #include <boost/filesystem.hpp>
 #include <fcntl.h>
+#include <io.h>
+#include <climits>
+#else
+#include <unistd.h>
 #endif
 
 #ifdef HAVE_READLINE
@@ -701,16 +705,38 @@ namespace
     return true;
   }
 
+  // Write secrets directly to stdout, so they never enter stdio's buffer.
+  void write_secret(const char *data, size_t size)
+  {
+    fflush(stdout);
+    while (size > 0)
+    {
+#ifdef WIN32
+      const int n = _write(_fileno(stdout), data, size > INT_MAX ? INT_MAX : (unsigned int)size);
+#else
+      const ssize_t n = ::write(STDOUT_FILENO, data, size);
+#endif
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        break;
+      data += n;
+      size -= n;
+    }
+  }
+
   void print_secret_key(const crypto::secret_key &k)
   {
     static constexpr const char hex[] = u8"0123456789abcdef";
+    char buf[sizeof(k) * 2];
     const uint8_t *ptr = (const uint8_t*)k.data;
-    for (size_t i = 0, sz = sizeof(k); i < sz; ++i)
+    for (size_t i = 0; i < sizeof(k); ++i)
     {
-      putchar(hex[*ptr >> 4]);
-      putchar(hex[*ptr & 15]);
-      ++ptr;
+      buf[2 * i] = hex[ptr[i] >> 4];
+      buf[2 * i + 1] = hex[ptr[i] & 15];
     }
+    write_secret(buf, sizeof(buf));
+    memwipe(buf, sizeof(buf));
   }
 
   static constexpr std::string_view SFFD_ARG_NAME{"subtractfeefrom="};
@@ -4761,24 +4787,27 @@ void simple_wallet::print_seed(const epee::wipeable_string &seed)
   success_msg_writer(true) << "\n" << boost::format(tr("NOTE: the following %s can be used to recover access to your wallet. "
     "Write them down and store them somewhere safe and secure. Please do not store them in "
     "your email or on file storage services outside of your immediate control.\n")) % (m_wallet->multisig() ? tr("string") : tr("25 words"));
-  // don't log
+  // don't log, and bypass std::cout and stdio so the seed enters neither buffer
+  PAUSE_READLINE();
+  // the seed is shown on three lines: the 8th and the 16th space become line breaks
   int space_index = 0;
-  size_t len  = seed.size();
-  for (const char *ptr = seed.data(); len--; ++ptr)
+  const char *line = seed.data();
+  const char * const end = seed.data() + seed.size();
+  for (const char *ptr = seed.data(); ptr != end; ++ptr)
   {
     if (*ptr == ' ')
     {
       if (space_index == 15 || space_index == 7)
-        putchar('\n');
-      else
-        putchar(*ptr);
+      {
+        write_secret(line, ptr - line);
+        write_secret("\n", 1);
+        line = ptr + 1;
+      }
       ++space_index;
     }
-    else
-      putchar(*ptr);
   }
-  putchar('\n');
-  fflush(stdout);
+  write_secret(line, end - line);
+  write_secret("\n", 1);
 }
 //----------------------------------------------------------------------------------------------------
 static bool might_be_partial_seed(const epee::wipeable_string &words)

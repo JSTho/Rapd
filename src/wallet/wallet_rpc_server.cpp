@@ -2197,7 +2197,7 @@ namespace tools
     {
       if (!filter || available != td.m_spent)
       {
-        if (req.account_index != td.m_subaddr_index.major || (!req.subaddr_indices.empty() && req.subaddr_indices.count(td.m_subaddr_index.minor) == 0))
+        if (!req.all_accounts && (req.account_index != td.m_subaddr_index.major || (!req.subaddr_indices.empty() && req.subaddr_indices.count(td.m_subaddr_index.minor) == 0)))
           continue;
 
         // wallet2::is_transfer_unlocked() needs a daemon connection to work. if it fails, assume locked

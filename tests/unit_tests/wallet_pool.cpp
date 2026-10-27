@@ -491,6 +491,102 @@ TEST(wallet_pool, retries_pool_after_stopped_refresh)
     EXPECT_EQ(2, wallet_pool_test::pool_query_time(w));
 }
 
+TEST(wallet_pool, restores_hashchain_after_incomplete_rebuild)
+{
+    const auto path = boost::filesystem::temp_directory_path() /
+        boost::filesystem::unique_path("monero-hashchain-%%%%-%%%%");
+    const epee::scope_guard cleanup([&] {
+        boost::filesystem::remove(path);
+        boost::filesystem::remove(path.string() + ".keys");
+    });
+    tools::hashchain original;
+    tools::wallet2 *wallet = nullptr;
+    size_t hash_pulls = 0;
+    const auto reply = [&](const cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::request &,
+        cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::response &response)
+    {
+        response.current_height = 5;
+        const auto block = make_refresh_block(4, crypto::null_hash,
+            wallet->get_account().get_keys().m_account_address);
+        add_refresh_block(response, block);
+    };
+    const auto hash_reply = [&](const cryptonote::COMMAND_RPC_GET_HASHES_FAST::request &request,
+        cryptonote::COMMAND_RPC_GET_HASHES_FAST::response &)
+    {
+        EXPECT_EQ(0, request.start_height);
+        ++hash_pulls;
+        wallet->stop();
+    };
+    {
+        tools::wallet2 w(cryptonote::MAINNET, 1, true,
+            std::unique_ptr<epee::net_utils::http::http_client_factory>(
+                new pool_http_client_factory(reply, {}, hash_reply)));
+        wallet = &w;
+        wallet_pool_test::prepare_refresh(w);
+        wallet_pool_test::append_block(w);
+        wallet_pool_test::append_block(w);
+        wallet_pool_test::append_block(w);
+        wallet_pool_test::trim_hashchain(w, 2);
+        original = wallet_pool_test::hashchain(w);
+        ASSERT_EQ(2, original.offset());
+        ASSERT_EQ(4, original.size());
+
+        uint64_t fetched = 0;
+        bool received = false;
+        w.refresh(true, 0, fetched, received, false);
+        EXPECT_EQ(1, hash_pulls);
+        w.store_to(path.string(), epee::wipeable_string(""));
+    }
+    tools::wallet2 restored(cryptonote::MAINNET);
+    restored.load(path.string(), epee::wipeable_string(""));
+    const auto &chain = wallet_pool_test::hashchain(restored);
+    ASSERT_EQ(original.offset(), chain.offset());
+    ASSERT_EQ(original.size(), chain.size());
+    EXPECT_EQ(original.genesis(), chain.genesis());
+    for (size_t i = original.offset(); i < original.size(); ++i)
+        EXPECT_EQ(original[i], chain[i]) << i;
+}
+
+TEST(wallet_pool, does_not_duplicate_genesis_after_zero_offset_rebuild)
+{
+    size_t block_pulls = 0;
+    tools::wallet2 *wallet = nullptr;
+    const auto reply = [&](const cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::request &,
+        cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::response &response)
+    {
+        response.current_height = 5;
+        if (block_pulls++ == 0)
+        {
+            const auto block = make_refresh_block(4, crypto::null_hash,
+                wallet->get_account().get_keys().m_account_address);
+            add_refresh_block(response, block);
+        }
+        else
+            response.start_height = response.current_height;
+    };
+    tools::wallet2 w(cryptonote::MAINNET, 1, true,
+        std::unique_ptr<epee::net_utils::http::http_client_factory>(
+            new pool_http_client_factory(reply)));
+    wallet = &w;
+    wallet_pool_test::prepare_refresh(w);
+    wallet_pool_test::append_block(w);
+    wallet_pool_test::append_block(w);
+    wallet_pool_test::append_block(w);
+    const auto original = wallet_pool_test::hashchain(w);
+    ASSERT_EQ(0, original.offset());
+    ASSERT_EQ(4, original.size());
+
+    uint64_t fetched = 0;
+    bool received = false;
+    w.refresh(true, 0, fetched, received, false);
+
+    const auto &chain = wallet_pool_test::hashchain(w);
+    ASSERT_EQ(original.offset(), chain.offset());
+    ASSERT_EQ(original.size(), chain.size());
+    for (size_t i = 0; i < original.size(); ++i)
+        EXPECT_EQ(original[i], chain[i]) << i;
+}
+
 TEST(wallet_pool, retries_pool_after_password_failure)
 {
     size_t queries = 0;

@@ -183,7 +183,7 @@ namespace
   const command_line::arg_descriptor<uint64_t> arg_restore_height = {"restore-height", sw::tr("Restore from specific blockchain height"), 0};
   const command_line::arg_descriptor<std::string> arg_restore_date = {"restore-date", sw::tr("Restore from estimated blockchain height on specified date"), ""};
   const command_line::arg_descriptor<bool> arg_do_not_relay = {"do-not-relay", sw::tr("The newly created transaction will not be relayed to the xcash network"), false};
-  const command_line::arg_descriptor<bool> arg_create_address_file = {"create-address-file", sw::tr("Create a main address file for new wallets"), false};
+  const command_line::arg_descriptor<bool> arg_create_address_file = {"create-address-file", sw::tr("Create a main address file for new wallets (does not work with multisig wallets)"), false};
   const command_line::arg_descriptor<std::string> arg_subaddress_lookahead = {"subaddress-lookahead", tools::wallet2::tr("Set subaddress lookahead sizes to <major>:<minor>"), ""};
   const command_line::arg_descriptor<bool> arg_use_english_language_names = {"use-english-language-names", sw::tr("Display English language names"), false};
 
@@ -2201,6 +2201,9 @@ bool simple_wallet::on_cancelled_command()
 
 bool simple_wallet::show_qr_code(const std::vector<std::string> &args)
 {
+  if (!check_multisig_ready())
+    return true;
+
   uint32_t subaddress_index = 0;
   if (args.size() >= 1)
   {
@@ -5914,8 +5917,9 @@ bool simple_wallet::open_wallet(const boost::program_options::variables_map& vm)
       prefix = (boost::format(tr("Opened %u/%u multisig wallet%s")) % ms_status.threshold % ms_status.total % (ms_status.is_ready ? "" : " (not yet finalized)")).str();
     else
       prefix = tr("Opened wallet");
-    message_writer(console_color_white, true) <<
-      prefix << ": " << m_wallet->get_account().get_public_address_str(m_wallet->nettype());
+    if (!ms_status.multisig_is_active || ms_status.is_ready)
+      prefix += ": " + m_wallet->get_account().get_public_address_str(m_wallet->nettype());
+    message_writer(console_color_white, true) << prefix;
     if (m_wallet->get_account().get_device()) {
        message_writer(console_color_white, true) << "Wallet is on device: " << m_wallet->get_account().get_device().get_name();
     }
@@ -9791,8 +9795,10 @@ std::string simple_wallet::get_prompt() const
 {
   if (m_locked)
     return std::string("[") + tr("locked due to inactivity") + "]";
-  std::string addr_start = m_wallet->get_subaddress_as_str({m_current_subaddress_account, 0}).substr(0, 6);
-  std::string prompt = std::string("[") + tr("wallet") + " " + addr_start;
+  const auto ms_status = m_wallet->get_multisig_status();
+  std::string prompt = std::string("[") + tr("wallet");
+  if (!ms_status.multisig_is_active || ms_status.is_ready)
+    prompt += " " + m_wallet->get_subaddress_as_str({m_current_subaddress_account, 0}).substr(0, 6);
   if (!m_wallet->check_connection(NULL))
     prompt += tr(" (no daemon)");
   else if (!m_wallet->is_synced())
@@ -9831,6 +9837,9 @@ bool simple_wallet::account(const std::vector<std::string> &args/* = std::vector
   //   account tag <tag_name> <account_index_1> [<account_index_2> ...]
   //   account untag <account_index_1> [<account_index_2> ...]
   //   account tag_description <tag_name> <description>
+
+  if (!check_multisig_ready())
+    return true;
 
   if (args.empty())
   {
@@ -9974,6 +9983,9 @@ bool simple_wallet::account(const std::vector<std::string> &args/* = std::vector
 //----------------------------------------------------------------------------------------------------
 void simple_wallet::print_accounts()
 {
+  if (!check_multisig_ready())
+    return;
+
   const std::pair<std::map<std::string, std::string>, std::vector<std::string>>& account_tags = m_wallet->get_account_tags();
   std::vector<uint32_t> account_indices;
   account_indices.reserve(m_wallet->get_num_subaddress_accounts());
@@ -10007,6 +10019,9 @@ void simple_wallet::print_accounts()
 //----------------------------------------------------------------------------------------------------
 void simple_wallet::print_accounts(const std::string& tag)
 {
+  if (!check_multisig_ready())
+    return;
+
   const std::pair<std::map<std::string, std::string>, std::vector<std::string>>& account_tags = m_wallet->get_account_tags();
   if (!tag.empty() && account_tags.first.count(tag) == 0)
   {
@@ -10054,6 +10069,17 @@ void simple_wallet::print_accounts(const std::string& tag,
   success_msg_writer() << boost::format(tr("%15s   %21s %21s")) % "Total" % print_money(total_balance) % print_money(total_unlocked_balance);
 }
 //----------------------------------------------------------------------------------------------------
+bool simple_wallet::check_multisig_ready() const
+{
+  const multisig::multisig_account_status ms_status{m_wallet->get_multisig_status()};
+  if (ms_status.multisig_is_active && !ms_status.is_ready)
+  {
+    fail_msg_writer() << tr("This multisig wallet is not yet finalized");
+    return false;
+  }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
 bool simple_wallet::print_address(const std::vector<std::string> &args/* = std::vector<std::string>()*/)
 {
   // Usage:
@@ -10064,6 +10090,9 @@ bool simple_wallet::print_address(const std::vector<std::string> &args/* = std::
   //  address label <index> <label text with white spaces allowed>
 
   LOCK_IDLE_SCOPE();
+  if (!check_multisig_ready())
+    return true;
+
   std::vector<std::string> local_args = args;
   tools::wallet2::transfer_container transfers;
   m_wallet->get_transfers(transfers);
@@ -10208,6 +10237,9 @@ bool simple_wallet::print_integrated_address(const std::vector<std::string> &arg
   }
   if (args.size() == 0)
   {
+    if (!check_multisig_ready())
+      return true;
+
     if (m_current_subaddress_account != 0)
     {
       fail_msg_writer() << tr("Integrated addresses can only be created for account 0");
@@ -10220,6 +10252,9 @@ bool simple_wallet::print_integrated_address(const std::vector<std::string> &arg
   }
   if(tools::wallet2::parse_short_payment_id(args.back(), payment_id))
   {
+    if (!check_multisig_ready())
+      return true;
+
     if (m_current_subaddress_account != 0)
     {
       fail_msg_writer() << tr("Integrated addresses can only be created for account 0");
@@ -10430,7 +10465,8 @@ bool simple_wallet::wallet_info(const std::vector<std::string> &args)
   }
   message_writer() << tr("Filename: ") << m_wallet->get_wallet_file();
   message_writer() << tr("Description: ") << description;
-  message_writer() << tr("Address: ") << m_wallet->get_account().get_public_address_str(m_wallet->nettype());
+  if (!ms_status.multisig_is_active || ms_status.is_ready)
+    message_writer() << tr("Address: ") << m_wallet->get_account().get_public_address_str(m_wallet->nettype());
   std::string type;
   if (m_wallet->watch_only())
     type = tr("Watch only");

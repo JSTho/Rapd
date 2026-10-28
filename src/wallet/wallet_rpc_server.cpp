@@ -579,7 +579,7 @@ namespace tools
     if (!m_wallet) return not_open(er);
     res.filename = m_wallet->get_wallet_file();
     res.description = m_wallet->get_description();
-    res.address = m_wallet->get_subaddress_as_str({0,0});
+    res.address = get_address_if_ready({0,0});
     const auto ms_status{m_wallet->get_multisig_status()};
     if (m_wallet->watch_only())
       res.wallet_type = "Watch only";

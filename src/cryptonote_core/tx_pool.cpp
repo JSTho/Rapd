@@ -227,7 +227,7 @@ namespace cryptonote
         meta.last_relayed_time = time(NULL);
         meta.relayed = relayed;
         meta.do_not_relay = do_not_relay;
-        meta.double_spend_seen = have_tx_keyimges_as_spent(tx);
+        meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx);
         meta.bf_padding = 0;
         memset(meta.padding, 0, sizeof(meta.padding));
         try

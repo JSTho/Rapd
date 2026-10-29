@@ -63,7 +63,7 @@ namespace cryptonote
     static void init_options(boost::program_options::options_description& desc);
 
     //! \return Arguments specified by user, or `boost::none` if error
-    static boost::optional<rpc_args> process(const boost::program_options::variables_map& vm);
+    static boost::optional<rpc_args> process(const boost::program_options::variables_map& vm, const bool parse_login = true);
 
     std::string bind_ip;
     std::string restricted_bind_ip;

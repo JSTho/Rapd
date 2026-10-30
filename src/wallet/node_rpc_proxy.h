@@ -46,6 +46,8 @@ public:
   void set_offline(bool offline) { m_offline = offline; }
 
   boost::optional<std::string> get_rpc_version(uint32_t &version) const;
+  cryptonote::network_type get_daemon_nettype() const { return m_offline ? cryptonote::UNDEFINED : m_daemon_nettype; }
+  void set_daemon_nettype(cryptonote::network_type nettype) { m_daemon_nettype = nettype; }
   boost::optional<std::string> get_height(uint64_t &height) const;
   void set_height(uint64_t h);
   boost::optional<std::string> get_target_height(uint64_t &height) const;
@@ -73,6 +75,7 @@ private:
   mutable uint64_t m_block_weight_limit;
   mutable time_t m_get_info_time;
   mutable time_t m_height_time;
+  mutable cryptonote::network_type m_daemon_nettype;
 };
 
 }

@@ -976,6 +976,9 @@ private:
     RefreshType get_refresh_type() const { return m_refresh_type; }
 
     cryptonote::network_type nettype() const { return m_nettype; }
+    // Network type reported by the daemon's get_version. Populated by check_connection();
+    // UNDEFINED until then, after a daemon change or reconnect, or when offline.
+    cryptonote::network_type get_daemon_nettype() const { return m_node_rpc_proxy.get_daemon_nettype(); }
     bool watch_only() const { return m_watch_only; }
     bool multisig(bool *ready = NULL, uint32_t *threshold = NULL, uint32_t *total = NULL) const;
     bool has_multisig_partial_key_images() const;

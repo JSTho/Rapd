@@ -5980,6 +5980,7 @@ bool wallet2::check_connection(uint32_t *version, uint32_t timeout)
       return false;
     }
     m_rpc_version = resp_t.version;
+    m_node_rpc_proxy.set_daemon_nettype(cryptonote::get_network_type_from_name(resp_t.nettype));
   }
   if (version)
     *version = m_rpc_version;

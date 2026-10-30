@@ -26,6 +26,7 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "node_rpc_proxy.h"
 #include "rpc/core_rpc_server_commands_defs.h"
 #include "common/json_util.h"
@@ -60,6 +61,7 @@ void NodeRPCProxy::invalidate()
   m_block_weight_limit = 0;
   m_get_info_time = 0;
   m_height_time = 0;
+  m_daemon_nettype = cryptonote::UNDEFINED;
 }
 
 boost::optional<std::string> NodeRPCProxy::get_rpc_version(uint32_t &rpc_version) const
@@ -77,6 +79,7 @@ boost::optional<std::string> NodeRPCProxy::get_rpc_version(uint32_t &rpc_version
     CHECK_AND_ASSERT_MES(resp_t.status != CORE_RPC_STATUS_BUSY, resp_t.status, "Failed to connect to daemon");
     CHECK_AND_ASSERT_MES(resp_t.status == CORE_RPC_STATUS_OK, resp_t.status, "Failed to get daemon RPC version");
     m_rpc_version = resp_t.version;
+    m_daemon_nettype = cryptonote::get_network_type_from_name(resp_t.nettype);
   }
   rpc_version = m_rpc_version;
   return boost::optional<std::string>();

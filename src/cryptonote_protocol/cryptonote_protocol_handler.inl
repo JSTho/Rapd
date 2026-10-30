@@ -161,6 +161,7 @@ namespace cryptonote
     {
       NOTIFY_REQUEST_CHAIN::request r = {};
       context.m_needed_objects.clear();
+      context.m_last_known_hash = crypto::null_hash;
       m_core.get_short_chain_history(r.block_ids, context.m_expect_height);
       context.m_last_request_time = boost::posix_time::microsec_clock::universal_time();
       context.m_expect_response = NOTIFY_RESPONSE_CHAIN_ENTRY::ID;
@@ -583,6 +584,7 @@ namespace cryptonote
     }else if(bvc.m_marked_as_orphaned)
     {
       context.m_needed_objects.clear();
+      context.m_last_known_hash = crypto::null_hash;
       context.m_state = cryptonote_connection_context::state_synchronizing;
       NOTIFY_REQUEST_CHAIN::request r = {};
       m_core.get_short_chain_history(r.block_ids, context.m_expect_height);
@@ -856,6 +858,7 @@ namespace cryptonote
         else if( bvc.m_marked_as_orphaned )
         {
           context.m_needed_objects.clear();
+          context.m_last_known_hash = crypto::null_hash;
           context.m_state = cryptonote_connection_context::state_synchronizing;
           NOTIFY_REQUEST_CHAIN::request r = {};
           m_core.get_short_chain_history(r.block_ids, context.m_expect_height);
@@ -1912,6 +1915,10 @@ skip:
       CHECK_AND_ASSERT_MES(!r.block_ids.empty(), false, "Short chain history is empty");
 
       // Continue from this peer's last known block, which may still be queued.
+      // One in our main chain is already covered by the chain history.
+      int where;
+      if (context.m_last_known_hash != crypto::null_hash && m_core.have_block(context.m_last_known_hash, &where) && where == HAVE_BLOCK_MAIN_CHAIN)
+        context.m_last_known_hash = crypto::null_hash;
       if (!from_current_chain && context.m_last_known_hash != crypto::null_hash && r.block_ids.front() != context.m_last_known_hash)
       {
         context.m_expect_height = std::numeric_limits<uint64_t>::max();
@@ -1951,6 +1958,31 @@ skip:
         return borrow_result::wait;
       }
       return borrow_result::request;
+    };
+
+    // a span this peer reserved but did not deliver, as after an idle kick
+    const auto holds_span = [this, &context]() {
+      bool holds = false;
+      m_block_queue.foreach([&context, &holds](const block_queue::span &s) {
+        holds = s.connection_id == context.m_connection_id && s.blocks.empty();
+        return !holds;
+      });
+      return holds;
+    };
+
+    // other connections may have queued or added this peer's whole chain entry
+    const auto chain_entry_known = [this, &context, &holds_span]() {
+      const uint64_t first_height = context.m_expected_heights_start;
+      const uint64_t last_height = context.m_last_response_height;
+      const auto known_at_height = [this](const crypto::hash &hash, uint64_t height) {
+        return m_block_queue.have_height(hash) == height || m_core.get_block_id_by_height(height) == hash;
+      };
+      // a full entry from where we asked (see handle_response_chain_entry), with both ends at the given heights
+      return context.m_chain_entry_from_requested_hash
+        && !context.m_expected_heights.empty()
+        && known_at_height(context.m_expected_heights.front(), first_height)
+        && known_at_height(context.m_last_known_hash, last_height)
+        && !holds_span();
     };
 
     // if we don't need to get next span, and the block queue is full enough, wait a bit
@@ -2102,6 +2134,12 @@ skip:
           boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
           if (context.m_remote_blockchain_height > m_block_queue.get_next_needed_height(m_core.get_current_blockchain_height()))
           {
+            if (chain_entry_known())
+            {
+              MDEBUG(context << " all hashes up to " << context.m_last_response_height << " are known, asking for the next chain entry");
+              check_span_lock.unlock();
+              return request_chain(false, false);
+            }
             MERROR(context << " nothing we can request from this peer, and we did not request anything previously");
             return false;
           }
@@ -2349,6 +2387,13 @@ skip:
     }
 
     context.m_expected_heights_start = arg.start_height;
+    // we asked from the last known hash, or from our top block when there is none, and the entry is full.
+    // Rapd's entries (BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT) are shorter than a hash of hashes step, which
+    // can cut a full entry to any size, so this checks the size as sent
+    context.m_chain_entry_from_requested_hash = arg.m_block_ids.size() >= BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT
+      && (context.m_last_known_hash == crypto::null_hash
+        ? arg.start_height + 1 == context.m_expect_height
+        : arg.m_block_ids.front() == context.m_last_known_hash);
 
     context.m_expected_heights.clear();
     context.m_expected_heights.reserve(arg.m_block_ids.size());

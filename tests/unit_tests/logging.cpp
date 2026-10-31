@@ -314,32 +314,26 @@ TEST(logging, empty_configuration)
 
 TEST(logging, deadlock)
 {
-  std::mutex inner_mutex;
+  mlog_set_categories("global:INFO");
 
-  // 1. Thread 1 starts logger
-  // 2. Thread 2 grabs inner mutex shared across threads
-  // 3. Thread 2 logs
-  // 4. Thread 1 grabs inner mutex shared across threads
-  // 5. Thread 1 finishes logging
-  // The two flags are only read and written under state_mutex, so a notification
-  // cannot be lost between a flag check and the wait that follows it.
-  std::mutex state_mutex;
-  std::condition_variable cv;
-  bool t1_started_logger = false;
-  bool t2_finished_logging = false;
+  std::mutex inner_mutex;
+  std::mutex stage_mutex;
+  std::condition_variable stage_cv;
+  bool t1_in_formatter = false;
+  bool t2_holds_inner = false;
 
   const auto thread1_func = [&]
   {
     const auto thread1_inner_func = [&]() -> std::string
     {
       {
-        std::lock_guard<std::mutex> lock(state_mutex);
-        t1_started_logger = true;
+        std::lock_guard<std::mutex> guard(stage_mutex);
+        t1_in_formatter = true;
       }
-      cv.notify_all();
+      stage_cv.notify_all();
       {
-        std::unique_lock<std::mutex> lock(state_mutex);
-        cv.wait(lock, [&]{return t2_finished_logging;});
+        std::unique_lock<std::mutex> lock(stage_mutex);
+        stage_cv.wait(lock, [&]{ return t2_holds_inner; });
       }
 
       std::lock_guard<std::mutex> guard(inner_mutex);
@@ -351,20 +345,19 @@ TEST(logging, deadlock)
   const auto thread2_func = [&]
   {
     {
-      std::unique_lock<std::mutex> lock(state_mutex);
-      cv.wait(lock, [&]{return t1_started_logger;});
+      std::unique_lock<std::mutex> lock(stage_mutex);
+      stage_cv.wait(lock, [&]{ return t1_in_formatter; });
     }
 
     {
       std::lock_guard<std::mutex> guard(inner_mutex);
+      {
+        std::lock_guard<std::mutex> stage_guard(stage_mutex);
+        t2_holds_inner = true;
+      }
+      stage_cv.notify_all();
       MGINFO("Hello, world! - Sincerely, thread 2");
     }
-
-    {
-      std::lock_guard<std::mutex> lock(state_mutex);
-      t2_finished_logging = true;
-    }
-    cv.notify_all();
   };
 
   std::thread t1(thread1_func);

@@ -113,7 +113,7 @@ static const struct {
   { 9, 106000, 0, 1539550195 },
 
   // version 10 starts from block 136000, which is on or around Nov 6, 2018. This version includes bullet proofs, public transactions, fixed ring size of 21 and a few other items.
-  { 10, 136000, 0, 1540145330 },
+  { 10, HF_BLOCK_HEIGHT_MIN_MIXIN_20, 0, 1540145330 },
 
   // version 11 starts from block 137000, which is on or around Nov 7, 2018. This version makes sure that all non bullet proof transactions are confirmed before bullet proofs transactions are required.
   { 11, 137000, 0, 1540146330 },

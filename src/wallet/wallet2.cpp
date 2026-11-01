@@ -9574,14 +9574,35 @@ int wallet2::get_fee_algorithm() const
   return 0;
 }
 //------------------------------------------------------------------------------------------------------------------------------
+bool wallet2::locally_requires_ring_size_21() const
+{
+  // From the fork HF_VERSION_MIN_MIXIN_20 on, every ring has 21 members (proof of stake blocks are of a later version).
+  // Once the wallet's own chain has reached that height, a daemon that claims an older version cannot make the wallet
+  // build smaller rings.
+  uint64_t fork_height;
+  switch (m_nettype)
+  {
+    case MAINNET: fork_height = HF_BLOCK_HEIGHT_MIN_MIXIN_20; break;
+    // a test chain goes from version 1 to proof of stake, at the height that its settings name (0: not named)
+    case TESTNET:
+    case STAGENET: fork_height = get_config(m_nettype).POS_START_HEIGHT; break;
+    default: return false;
+  }
+  return fork_height != 0 && m_blockchain.size() >= fork_height;
+}
+//------------------------------------------------------------------------------------------------------------------------------
 uint64_t wallet2::get_min_ring_size() const
 {
-return use_fork_rules(HF_VERSION_MIN_MIXIN_20,10) == true ? 21 : 2;
+  if (locally_requires_ring_size_21())
+    return 21;
+  return use_fork_rules(HF_VERSION_MIN_MIXIN_20,10) == true ? 21 : 2;
 }
 //------------------------------------------------------------------------------------------------------------------------------
 uint64_t wallet2::get_max_ring_size() const
 {
-return use_fork_rules(HF_VERSION_MIN_MIXIN_20,10) == true ? 21 : 11;
+  if (locally_requires_ring_size_21())
+    return 21;
+  return use_fork_rules(HF_VERSION_MIN_MIXIN_20,10) == true ? 21 : 11;
 }
 //------------------------------------------------------------------------------------------------------------------------------
 uint64_t wallet2::adjust_mixin(uint64_t mixin) const

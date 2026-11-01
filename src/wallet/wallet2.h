@@ -1528,6 +1528,7 @@ private:
     uint64_t get_fee_quantization_mask() const;
     uint64_t get_min_ring_size() const;
     uint64_t get_max_ring_size() const;
+    bool locally_requires_ring_size_21() const;
     uint64_t adjust_mixin(uint64_t mixin) const;
     uint32_t adjust_priority(uint32_t priority);
 

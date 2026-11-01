@@ -230,6 +230,33 @@ TEST(wallet_pool, spends_only_outputs_of_final_blocks)
     }
 }
 
+TEST(wallet_pool, keeps_rings_of_21_once_its_own_chain_has_passed_the_fork)
+{
+    for (const auto nettype : {cryptonote::MAINNET, cryptonote::TESTNET})
+    {
+        tools::wallet2 w(nettype, 1, true);
+        w.set_offline(true);
+        // before the fork the wallet asks its daemon, which it cannot reach here
+        EXPECT_ANY_THROW(w.get_min_ring_size());
+        while (w.get_blockchain_current_height() < HF_BLOCK_HEIGHT_MIN_MIXIN_20)
+            wallet_pool_test::append_block(w);
+        if (nettype == cryptonote::MAINNET)
+        {
+            // from the fork on it does not ask
+            EXPECT_EQ(21u, w.get_min_ring_size());
+            EXPECT_EQ(21u, w.get_max_ring_size());
+            EXPECT_EQ(20u, w.adjust_mixin(1));
+            EXPECT_EQ(20u, w.adjust_mixin(50));
+        }
+        else
+        {
+            // a test network whose settings name no start of proof of stake knows no height of its own
+            EXPECT_EQ(0u, cryptonote::get_config(nettype).POS_START_HEIGHT);
+            EXPECT_ANY_THROW(w.get_min_ring_size());
+        }
+    }
+}
+
 TEST(wallet_pool, reconciles_partial_outgoing_on_confirmation)
 {
     tools::wallet2 w;

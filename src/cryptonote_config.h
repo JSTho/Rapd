@@ -222,6 +222,7 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 #define HF_VERSION_ENFORCE_RCT                  6
 #define HF_VERSION_BULLETPROOFS                 10
 #define HF_VERSION_MIN_MIXIN_20                 10
+#define HF_BLOCK_HEIGHT_MIN_MIXIN_20            136000 // the main network's height of that fork: every ring has 21 members from it on
 #define HF_VERSION_PER_BYTE_FEE                 10
 #define HF_VERSION_TWO_MINUTE_BLOCK_TIME        12
 #define HF_BLOCK_HEIGHT_TWO_MINUTE_BLOCK_TIME   281000

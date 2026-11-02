@@ -7095,7 +7095,7 @@ bool wallet2::is_keys_file_locked() const
 {
   if (m_wallet_file.empty())
     return false;
-  return m_keys_file_locker->locked();
+  return m_keys_file_locker && m_keys_file_locker->locked();
 }
 
 bool wallet2::tx_add_fake_output(std::vector<std::vector<tools::wallet2::get_outs_entry>> &outs, uint64_t global_index, const crypto::public_key& output_public_key, const rct::key& mask, uint64_t real_index, bool unlocked) const

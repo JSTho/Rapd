@@ -232,6 +232,30 @@ TEST(wallet_balance, batched_account_balances_match_individual_balances)
     }
 }
 
+TEST(wallet_sign, requires_the_selected_private_key)
+{
+    const epee::wipeable_string password("test-password");
+    const std::string message("message to sign");
+    const cryptonote::subaddress_index subaddress{0, 1};
+
+    tools::wallet2 full(cryptonote::MAINNET, 1, true);
+    full.generate("", password);
+    tools::wallet2 view_only(cryptonote::MAINNET, 1, true);
+    view_only.generate("", password, full.get_address(), full.get_account().get_keys().m_view_secret_key);
+    ASSERT_TRUE(view_only.watch_only());
+
+    // Rapd signs messages with the spend key only (it keeps the signature format xcash-dpops verifies),
+    // so upstream's view key cases have no counterpart here
+    for (const auto index : {cryptonote::subaddress_index{0, 0}, subaddress})
+    {
+        const std::string signature = full.sign(message, index);
+        EXPECT_TRUE(full.verify(message, full.get_subaddress(index), signature));
+    }
+
+    EXPECT_THROW(view_only.sign(message), std::runtime_error);
+    EXPECT_THROW(view_only.sign(message, subaddress), std::runtime_error);
+}
+
 // Adapted from upstream like the test above: a generated wallet, no ignore-outputs limits.
 TEST(wallet_balance, batched_subaddress_balances_match_individual_balances)
 {

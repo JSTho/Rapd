@@ -1850,7 +1850,16 @@ bool WalletImpl::checkReserveProof(const std::string &address, const std::string
 
 std::string WalletImpl::signMessage(const std::string &message)
 {
-  return m_wallet->sign(message);
+  try
+  {
+    clearStatus();
+    return m_wallet->sign(message);
+  }
+  catch (const std::exception &e)
+  {
+    setStatusError(e.what());
+    return "";
+  }
 }
 
 bool WalletImpl::verifySignedMessage(const std::string &message, const std::string &address, const std::string &signature) const

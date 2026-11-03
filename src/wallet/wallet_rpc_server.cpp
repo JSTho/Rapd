@@ -1732,7 +1732,15 @@ namespace tools
       return false;
     }
 
-    res.signature = m_wallet->sign(req.data);
+    try
+    {
+      res.signature = m_wallet->sign(req.data);
+    }
+    catch (...)
+    {
+      handle_rpc_exception(std::current_exception(), er, WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR);
+      return false;
+    }
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------

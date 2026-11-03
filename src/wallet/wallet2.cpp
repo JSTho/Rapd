@@ -10632,6 +10632,11 @@ std::string wallet2::sign(const std::string &data) const
   crypto::hash hash;
   crypto::cn_fast_hash(data.data(), data.size(), hash);
   const cryptonote::account_keys &keys = m_account.get_keys();
+  // a watch-only, multisig or hardware wallet does not hold the secret key for its spend public key:
+  // refuse instead of producing a signature that does not verify against the wallet's address
+  crypto::public_key derived_key;
+  CHECK_AND_ASSERT_THROW_MES(crypto::secret_key_to_public_key(keys.m_spend_secret_key, derived_key) && derived_key == keys.m_account_address.m_spend_public_key,
+      "Wallet does not have the requested message signing key");
   crypto::signature signature;
   crypto::generate_signature(hash, keys.m_account_address.m_spend_public_key, keys.m_spend_secret_key, signature);
   return std::string(XCASH_SIGN_DATA_PREFIX) + tools::base58::encode(std::string((const char *)&signature, sizeof(signature)));

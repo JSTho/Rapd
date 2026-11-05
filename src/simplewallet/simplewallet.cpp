@@ -875,7 +875,7 @@ bool simple_wallet::prepare_multisig(const std::vector<std::string> &args)
   SCOPED_WALLET_UNLOCK();
 
   std::string multisig_info = m_wallet->get_multisig_info();
-  success_msg_writer() << multisig_info;
+  tools::unlogged_success_msg_writer(false) << multisig_info;
   success_msg_writer() << tr("Send this multisig info to all other participants, then use make_multisig <threshold> <info1> [<info2>...] with others' multisig info");
   success_msg_writer() << tr("This includes the PRIVATE view key, so needs to be disclosed only to that multisig wallet's participants ");
   return true;
@@ -7126,7 +7126,7 @@ bool simple_wallet::get_tx_key(const std::vector<std::string> &args_)
     oss << epee::string_tools::pod_to_hex(tx_key);
     for (size_t i = 0; i < additional_tx_keys.size(); ++i)
       oss << epee::string_tools::pod_to_hex(additional_tx_keys[i]);
-    success_msg_writer() << tr("Tx key: ") << oss.str();
+    tools::unlogged_success_msg_writer(false) << tr("Tx key: ") << oss.str();
     return true;
   }
   else

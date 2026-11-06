@@ -255,7 +255,7 @@ TEST(mnemonics, explicit_language_after_failed_inference)
     ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes(seed, expected_key, language_name, "French"));
     ASSERT_EQ("Français", language_name);
 
-    for (const std::string &hint: {"French", "french", "FRENCH", "français", "Français", "FRANÇAIS"})
+    for (const std::string hint: {"French", "french", "FRENCH", "français", "Français", "FRANÇAIS"})
     {
         ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes_ex(seed, key, language_name, hint));
         ASSERT_EQ("Français", language_name);
@@ -295,7 +295,7 @@ TEST(mnemonics, native_language_hint_casefold)
 
     crypto::secret_key restored;
     std::string language_name;
-    for (const std::string &hint: {"русский", "РУССКИЙ", "Русский", "russian"})
+    for (const std::string hint: {"русский", "РУССКИЙ", "Русский", "russian"})
     {
         ASSERT_TRUE(crypto::ElectrumWords::words_to_bytes(seed, restored, language_name, hint));
         ASSERT_EQ("Русский", language_name);

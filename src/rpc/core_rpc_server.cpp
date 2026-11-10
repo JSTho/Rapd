@@ -61,6 +61,7 @@ using namespace epee;
 #define RESTRICTED_TRANSACTIONS_COUNT 100
 #define RESTRICTED_SPENT_KEY_IMAGES_COUNT 5000
 #define RESTRICTED_BLOCK_COUNT 1000
+#define RESTRICTED_OUTPUT_HISTOGRAM_AMOUNTS_COUNT 100
 #define MAX_RESTRICTED_GLOBAL_FAKE_OUTS_COUNT 5000
 
 #define OUTPUT_HISTOGRAM_RECENT_CUTOFF_RESTRICTION (3 * 86400) // 3 days max, the wallet requests 1.8 days
@@ -1709,6 +1710,18 @@ namespace cryptonote
       return r;
 
     const bool restricted = m_restricted;
+    const size_t amounts = req.amounts.size();
+    if (restricted && amounts == 0)
+    {
+      res.status = "Restricted RPC will not serve histograms on the whole blockchain. Use your own node.";
+      return true;
+    }
+    if (restricted && amounts > RESTRICTED_OUTPUT_HISTOGRAM_AMOUNTS_COUNT)
+    {
+      res.status = "Too many amounts requested in restricted mode";
+      return true;
+    }
+
     if (restricted && req.recent_cutoff > 0 && req.recent_cutoff < (uint64_t)time(NULL) - OUTPUT_HISTOGRAM_RECENT_CUTOFF_RESTRICTION)
     {
       res.status = "Recent cutoff is too old";

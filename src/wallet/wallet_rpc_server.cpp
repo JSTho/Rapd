@@ -2716,14 +2716,11 @@ namespace tools
 
     namespace po = boost::program_options;
     po::variables_map vm2;
-    const char *ptr = strchr(req.filename.c_str(), '/');
+    bool invalid = req.filename == "." || req.filename == ".." || req.filename.find('\0') != std::string::npos || req.filename.find('/') != std::string::npos;
 #ifdef _WIN32
-    if (!ptr)
-      ptr = strchr(req.filename.c_str(), '\\');
-    if (!ptr)
-      ptr = strchr(req.filename.c_str(), ':');
+    invalid = invalid || req.filename.find_first_of("\\:") != std::string::npos;
 #endif
-    if (ptr)
+    if (invalid)
     {
       er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
       er.message = "Invalid filename";
@@ -2821,14 +2818,11 @@ namespace tools
 
     namespace po = boost::program_options;
     po::variables_map vm2;
-    const char *ptr = strchr(req.filename.c_str(), '/');
+    bool invalid = req.filename == "." || req.filename == ".." || req.filename.find('\0') != std::string::npos || req.filename.find('/') != std::string::npos;
 #ifdef _WIN32
-    if (!ptr)
-      ptr = strchr(req.filename.c_str(), '\\');
-    if (!ptr)
-      ptr = strchr(req.filename.c_str(), ':');
+    invalid = invalid || req.filename.find_first_of("\\:") != std::string::npos;
 #endif
-    if (ptr)
+    if (invalid)
     {
       er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
       er.message = "Invalid filename";

@@ -1535,14 +1535,13 @@ bool Blockchain::complete_timestamps_vector(uint64_t start_top_height, std::vect
     return true;
 
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
-  size_t need_elements = BLOCKCHAIN_TIMESTAMP_CHECK_WINDOW - timestamps.size();
+  const size_t need_elements = BLOCKCHAIN_TIMESTAMP_CHECK_WINDOW - timestamps.size();
   CHECK_AND_ASSERT_MES(start_top_height < m_db->height(), false, "internal error: passed start_height not < " << " m_db->height() -- " << start_top_height << " >= " << m_db->height());
-  size_t stop_offset = start_top_height > need_elements ? start_top_height - need_elements : 0;
-  timestamps.reserve(timestamps.size() + start_top_height - stop_offset);
-  while (start_top_height != stop_offset)
+  const size_t count = std::min<uint64_t>(need_elements, start_top_height + 1);
+  timestamps.reserve(timestamps.size() + count);
+  for (size_t i = 0; i < count; ++i)
   {
-    timestamps.push_back(m_db->get_block_timestamp(start_top_height));
-    --start_top_height;
+    timestamps.push_back(m_db->get_block_timestamp(start_top_height - i));
   }
   return true;
 }
@@ -1606,7 +1605,9 @@ bool Blockchain::handle_alternative_block(const block& b, const crypto::hash& id
     while(alt_it != m_alternative_chains.end())
     {
       alt_chain.push_front(alt_it);
-      timestamps.push_back(alt_it->second.bl.timestamp);
+      // Ancestors are visited newest first: the timestamp check uses the same window as the main chain.
+      if (timestamps.size() < BLOCKCHAIN_TIMESTAMP_CHECK_WINDOW)
+        timestamps.push_back(alt_it->second.bl.timestamp);
       alt_it = m_alternative_chains.find(alt_it->second.bl.prev_id);
     }
 

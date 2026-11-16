@@ -603,6 +603,24 @@ namespace tools
       }
       tools::wallet2::transfer_container transfers;
       m_wallet->get_transfers(transfers);
+
+      std::vector<bool> used_subaddresses;
+      if (req.address_index.empty() && req_address_index.size() > 1)
+      {
+        used_subaddresses.resize(req_address_index.size());
+        size_t remaining = req_address_index.size();
+        for (const auto& td : transfers)
+        {
+          const auto minor = td.m_subaddr_index.minor;
+          if (td.m_subaddr_index.major == req.account_index && minor < used_subaddresses.size() && !used_subaddresses[minor])
+          {
+            used_subaddresses[minor] = true;
+            if (--remaining == 0)
+              break;
+          }
+        }
+      }
+
       for (uint32_t i : req_address_index)
       {
         THROW_WALLET_EXCEPTION_IF(i >= m_wallet->get_num_subaddresses(req.account_index), error::address_index_outofbound);
@@ -612,7 +630,10 @@ namespace tools
         info.address = m_wallet->get_subaddress_as_str(index);
         info.label = m_wallet->get_subaddress_label(index);
         info.address_index = index.minor;
-        info.used = std::find_if(transfers.begin(), transfers.end(), [&](const tools::wallet2::transfer_details& td) { return td.m_subaddr_index == index; }) != transfers.end();
+        if (!used_subaddresses.empty())
+          info.used = used_subaddresses[i];
+        else
+          info.used = std::find_if(transfers.begin(), transfers.end(), [&](const tools::wallet2::transfer_details& td) { return td.m_subaddr_index == index; }) != transfers.end();
       }
       res.address = m_wallet->get_subaddress_as_str({req.account_index, 0});
     }

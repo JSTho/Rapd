@@ -52,8 +52,11 @@ namespace
   constexpr const std::chrono::seconds linger_timeout{2}; // wait period for pending out messages
   constexpr const int ipv6_option = 1;
 
-  bool is_local_endpoint(void* socket)
+  bool is_local_endpoint(void* socket, boost::string_ref address)
   {
+    if (address.starts_with("ipc://") || address.starts_with("inproc://"))
+      return true;
+
     // Ask libzmq which IP it bound, including for interface names and wildcards.
     char endpoint[256] = {};
     std::size_t size = sizeof(endpoint) - 1;
@@ -116,6 +119,11 @@ namespace
         return nullptr;
       }
       MINFO("ZMQ now listening at " << address);
+      if (!is_local_endpoint(out.get(), address))
+      {
+        MWARNING("[ZMQ " << (type == ZMQ_REP ? "RPC" : "PUB") << " at " << address << "] "
+          "Exposing this ZMQ endpoint to untrusted clients is unsafe.");
+      }
     }
 
     return out;
@@ -263,15 +271,7 @@ void* ZmqServer::init_rpc(boost::string_ref address, boost::string_ref port)
   bind_address.append(port.data(), port.size());
 
   rep_socket = init_socket(context.get(), ZMQ_REP, {std::addressof(bind_address), 1});
-  if (!rep_socket)
-    return nullptr;
-
-  if (!is_local_endpoint(rep_socket.get()))
-  {
-    MWARNING("[ZMQ RPC at " << bind_address << "] "
-      "Exposing this ZMQ endpoint to untrusted clients is unsafe.");
-  }
-  return context.get();
+  return bool(rep_socket) ? context.get() : nullptr;
 }
 
 std::shared_ptr<listener::zmq_pub> ZmqServer::init_pub(epee::span<const std::string> addresses)

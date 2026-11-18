@@ -27,7 +27,41 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "zmq_server.h"
+#include <boost/asio/ip/address.hpp>
 #include <boost/chrono/chrono.hpp>
+
+namespace
+{
+  bool is_local_endpoint(zmq::socket_t& socket)
+  {
+    // Ask libzmq which IP it bound, including for interface names and wildcards.
+    char endpoint[256] = {};
+    std::size_t size = sizeof(endpoint) - 1;
+    try
+    {
+      socket.getsockopt(ZMQ_LAST_ENDPOINT, endpoint, &size);
+    }
+    catch (const zmq::error_t&)
+    {
+      return false;
+    }
+
+    const std::string bound{endpoint};
+    static const std::string tcp_scheme{"tcp://"};
+    if (bound.compare(0, tcp_scheme.size(), tcp_scheme) != 0)
+      return false;
+    const std::size_t port_sep = bound.rfind(':');
+    if (port_sep == std::string::npos || port_sep < tcp_scheme.size())
+      return false;
+    std::string host = bound.substr(tcp_scheme.size(), port_sep - tcp_scheme.size());
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+      host = host.substr(1, host.size() - 2);
+
+    boost::system::error_code ec{};
+    const auto ip = boost::asio::ip::make_address(host, ec);
+    return !ec && ip.is_loopback();
+  }
+}
 
 namespace cryptonote
 {
@@ -117,6 +151,11 @@ bool ZmqServer::addTCPSocket(std::string address, std::string port)
       port = "*";
     std::string bind_address = addr_prefix + address + std::string(":") + port;
     rep_socket->bind(bind_address.c_str());
+    if (!is_local_endpoint(*rep_socket))
+    {
+      MWARNING("[ZMQ RPC at " << bind_address << "] "
+        "Exposing this ZMQ endpoint to untrusted clients is unsafe.");
+    }
   }
   catch (const std::exception& e)
   {

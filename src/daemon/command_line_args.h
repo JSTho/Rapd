@@ -95,7 +95,7 @@ namespace daemon_args
 
   const command_line::arg_descriptor<std::string> arg_zmq_rpc_bind_ip   = {
     "zmq-rpc-bind-ip"
-      , "IP for ZMQ RPC server to listen on"
+      , "IP for ZMQ RPC server to listen on. Only allow access from trusted clients"
       , "127.0.0.1"
   };
 

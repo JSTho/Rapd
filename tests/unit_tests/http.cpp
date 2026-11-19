@@ -1327,11 +1327,11 @@ TEST(HTTP, Parse_Url_Port)
 TEST(HTTP, Client_Default_Port)
 {
   epee::net_utils::http::http_simple_client client;
-  EXPECT_TRUE(client.set_server("http://127.0.0.1", boost::none));
+  EXPECT_TRUE(client.set_server("http://127.0.0.1", std::nullopt));
   EXPECT_EQ("80", client.get_port());
-  EXPECT_TRUE(client.set_server("https://127.0.0.1", boost::none));
+  EXPECT_TRUE(client.set_server("https://127.0.0.1", std::nullopt));
   EXPECT_EQ("443", client.get_port());
-  EXPECT_TRUE(client.set_server("http://127.0.0.1:8080", boost::none));
+  EXPECT_TRUE(client.set_server("http://127.0.0.1:8080", std::nullopt));
   EXPECT_EQ("8080", client.get_port());
-  EXPECT_FALSE(client.set_server("http://127.0.0.1:70000", boost::none));
+  EXPECT_FALSE(client.set_server("http://127.0.0.1:70000", std::nullopt));
 }

@@ -30,7 +30,7 @@
 #ifndef _HTTP_SERVER_H_
 #define _HTTP_SERVER_H_
 
-#include <boost/optional/optional.hpp>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include "net_utils_base.h"
@@ -56,7 +56,7 @@ namespace net_utils
 		{
 			std::string m_folder;
 			std::vector<std::string> m_access_control_origins;
-			boost::optional<login> m_user;
+			std::optional<login> m_user;
                         std::string m_required_user_agent;
 			size_t m_max_content_length{std::numeric_limits<size_t>::max()};
 			critical_section m_lock;

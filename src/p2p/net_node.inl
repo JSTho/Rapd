@@ -1754,7 +1754,7 @@ namespace nodetool
 
     // Local helper method to get the host string, i.e. the pure IP address without port
     const auto get_host_string = [](const epee::net_utils::network_address &address) {
-      const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(address);
+      const std::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(address);
       if (mapped)
         return epee::net_utils::ipv4_network_address(mapped->ip(), 0).host_str();
       return address.host_str();
@@ -1815,7 +1815,7 @@ namespace nodetool
           }
           else
           {
-            const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(cntxt.m_remote_address);
+            const std::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(cntxt.m_remote_address);
             if (mapped)
               connected_subnets.insert(mapped->ip() & subnet_mask);
             else
@@ -1872,7 +1872,7 @@ namespace nodetool
             }
             else
             {
-              const boost::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(peer.adr);
+              const std::optional<epee::net_utils::ipv4_network_address> mapped = epee::net_utils::get_ipv4_mapped_address(peer.adr);
               if (mapped)
               {
                 const uint32_t subnet = mapped->ip() & subnet_mask;

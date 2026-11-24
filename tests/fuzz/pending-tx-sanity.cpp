@@ -42,8 +42,8 @@
 // construct_tx_and_get_tx_key() and do the validators' re-derivations match,
 // so the checks actually run instead of rejecting the fixture up front.
 // Mutations of the fuzz input drive the option profile, the amounts, the
-// destination count and the wire format knobs; the input amount is fixed and
-// change is computed from it, so every configuration stays balanced.
+// destination count and the public or private form; the input amount is fixed
+// and change is computed from it, so every configuration stays balanced.
 
 #include <cstring>
 #include <string>
@@ -101,7 +101,7 @@ BEGIN_SIMPLE_FUZZER()
   const std::size_t extra_len = fdp.ConsumeIntegralInRange<std::size_t>(0, 48);
   const bool redacted = fdp.ConsumeBool();
   const bool allow_read_only = fdp.ConsumeBool();
-  const bool use_view_tags = !fdp.ConsumeBool();
+  const bool public_tx = !fdp.ConsumeBool();
   const cryptonote::network_type nettype = (cryptonote::network_type)
       fdp.ConsumeIntegralInRange<unsigned>(0, 3);
 
@@ -166,7 +166,7 @@ BEGIN_SIMPLE_FUZZER()
     // The transfer carries the wallet-owned output it refers to.
     transfer.m_tx.version = 2;
     transfer.m_tx.vout.push_back(cryptonote::tx_out{
-        0, cryptonote::txout_to_tagged_key{real_output_key, crypto::view_tag{}}});
+        0, cryptonote::txout_to_key{real_output_key}});
 
     // Transaction sources: a ring of two valid output keys, with the
     // wallet-owned output as the real member and its commitment built from
@@ -227,8 +227,9 @@ BEGIN_SIMPLE_FUZZER()
   const boost::optional<cryptonote::account_public_address> change_addr(
       account_keys.m_account_address);
   if (!cryptonote::construct_tx_and_get_tx_key(account_keys, subaddresses,
-          sources, splitted_dsts, change_addr, tx_extra, tx, tx_key,
-          additional_tx_keys, true, {rct::RangeProofPaddedBulletproof, 4}, use_view_tags))
+          sources, splitted_dsts, change_addr, tx_extra, tx, 0,
+          public_tx ? "public" : "private", (uint8_t)nettype, tx_key,
+          additional_tx_keys, true, rct::RangeProofPaddedBulletproof, NULL))
     return 0;
 
   // Sources and inputs end up sorted by key image; record the key image each
@@ -265,8 +266,7 @@ BEGIN_SIMPLE_FUZZER()
   // construction_data mirroring the tx above.
   tools::wallet2::tx_construction_data &cd = ptx.construction_data;
   cd.use_rct = true;
-  cd.rct_config = {rct::RangeProofPaddedBulletproof, 4};
-  cd.use_view_tags = use_view_tags;
+  cd.use_bulletproofs = true;
   cd.unlock_time = 0;
   cd.extra = ptx.tx.extra;
   cd.subaddr_account = 0;

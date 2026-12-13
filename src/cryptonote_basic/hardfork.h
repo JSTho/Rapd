@@ -53,7 +53,9 @@ namespace cryptonote
     /**
      * @brief creates a new HardFork object
      *
+     * @param db the blockchain database to read block versions from
      * @param original_version the block version for blocks 0 through to the first fork
+     * @param original_version_till_height height up to which blocks are assumed to be original_version (currently unused)
      * @param forked_time the time in seconds before thinking we're forked
      * @param update_time the time in seconds before thinking we need to update
      * @param window_size the size of the window in blocks to consider for version voting
@@ -212,7 +214,7 @@ namespace cryptonote
     /**
      * @brief returns the next version
      *
-     * This is the version which will we fork to next
+     * This is the version which we will fork to next
      */
     uint8_t get_next_version() const;
 
@@ -247,10 +249,6 @@ namespace cryptonote
      * @param earliest_height earliest height at which the version can take effect
      */
     bool get_voting_info(uint8_t version, uint32_t &window, uint32_t &votes, uint32_t &threshold, uint64_t &earliest_height, uint8_t &voting) const;
-
-    /**
-     * @brief returns the size of the voting window in blocks
-     */
 
     struct Params {
       uint8_t version;

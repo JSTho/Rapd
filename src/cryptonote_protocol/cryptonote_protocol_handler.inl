@@ -972,7 +972,6 @@ namespace cryptonote
     {
       LOG_ERROR_CCONTEXT("sent wrong NOTIFY_HAVE_OBJECTS: no blocks");
       drop_connection(context, true, false);
-      ++m_sync_bad_spans_downloaded;
       return 1;
     }
     if(context.m_last_response_height > arg.current_blockchain_height)

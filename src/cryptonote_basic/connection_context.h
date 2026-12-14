@@ -42,6 +42,8 @@ namespace cryptonote
     cryptonote_connection_context(): m_state(state_before_handshake), m_remote_blockchain_height(0), m_last_response_height(0),
         m_last_request_time(boost::posix_time::microsec_clock::universal_time()), m_callback_request_count(0), m_last_known_hash(crypto::null_hash) {}
 
+    bool handshake_complete() const noexcept { return m_state != state_before_handshake; }
+
     static std::size_t get_max_bytes(int command)
     {
       switch (command)

@@ -92,8 +92,12 @@ void tree_hash(const char (*hashes)[HASH_SIZE], size_t count, char *root_hash) {
 
     size_t cnt = tree_hash_cnt( count );
 
+    if (cnt < 2 || cnt >= count)
+      abort();  // cannot happen for count >= 3; also tells the compiler the copy below fits
+
     char *ints = calloc(cnt, HASH_SIZE);  // zero out as extra protection for using uninitialized mem
-    assert(ints);
+    if (!ints)
+      abort();
 
     memcpy(ints, hashes, (2 * cnt - count) * HASH_SIZE);
 

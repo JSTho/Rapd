@@ -5852,11 +5852,6 @@ std::string wallet2::save_multisig_tx(multisig_tx_set txs)
 {
   LOG_PRINT_L0("saving " << txs.m_ptx.size() << " multisig transactions");
 
-  // txes generated, get rid of used k values
-  for (size_t n = 0; n < txs.m_ptx.size(); ++n)
-    for (size_t idx: txs.m_ptx[n].construction_data.selected_transfers)
-      m_transfers[idx].m_multisig_k.clear();
-
   // zero out some data we don't want to share
   for (auto &ptx: txs.m_ptx)
   {
@@ -5883,6 +5878,11 @@ std::string wallet2::save_multisig_tx(multisig_tx_set txs)
   }
   LOG_PRINT_L2("Saving multisig unsigned tx data: " << oss.str());
   std::string ciphertext = encrypt_with_view_secret_key(oss.str());
+
+  // the creator has already signed, so do not expose the txset until the
+  // corresponding one-time nonce erasure is stored
+  clear_multisig_k_and_store(txs);
+
   return std::string(MULTISIG_UNSIGNED_TX_PREFIX) + ciphertext;
 }
 //----------------------------------------------------------------------------------------------------
@@ -6015,8 +6015,60 @@ bool wallet2::load_multisig_tx_from_file(const std::string &filename, multisig_t
   return true;
 }
 //----------------------------------------------------------------------------------------------------
-bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs, std::vector<crypto::hash> &txids)
+//----------------------------------------------------------------------------------------------------
+// A co-signer signs RingCT data produced by the transaction's creator. Check that data against
+// the transaction this wallet rebuilt from the construction data it is shown, so the signature
+// can only authorise those outputs, amounts and that fee.
+static bool check_multisig_rct_data(const rct::rctSig &theirs, const rct::rctSig &ours, const std::vector<rct::key> &amount_keys, std::string &error)
 {
+  if (theirs.type != ours.type) { error = "RingCT type differs"; return false; }
+  if (!(theirs.message == ours.message)) { error = "signed message differs from the transaction prefix"; return false; }
+  if (theirs.txnFee != ours.txnFee) { error = "fee differs"; return false; }
+  if (theirs.outPk.size() != ours.outPk.size() || theirs.ecdhInfo.size() != ours.ecdhInfo.size() || ours.outPk.size() != amount_keys.size())
+  {
+    error = "number of outputs differs";
+    return false;
+  }
+  for (size_t i = 0; i < ours.outPk.size(); ++i)
+  {
+    if (!(theirs.outPk[i].dest == ours.outPk[i].dest)) { error = "output key differs"; return false; }
+    rct::ecdhTuple their_ecdh = theirs.ecdhInfo[i];
+    rct::ecdhTuple our_ecdh = ours.ecdhInfo[i];
+    rct::ecdhDecode(their_ecdh, amount_keys[i]);
+    rct::ecdhDecode(our_ecdh, amount_keys[i]);
+    if (!(their_ecdh.amount == our_ecdh.amount)) { error = "output amount differs"; return false; }
+    if (!(rct::commit(rct::h2d(their_ecdh.amount), their_ecdh.mask) == theirs.outPk[i].mask)) { error = "output commitment does not match its amount"; return false; }
+  }
+  if (rct::is_rct_simple(theirs.type) && !rct::verRctSemanticsSimple(theirs)) { error = "range proofs or balance do not verify"; return false; }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+void wallet2::clear_multisig_k_and_store(const multisig_tx_set &txs)
+{
+  // must succeed before any txset produced with these nonces is exposed
+  bool changed = false;
+  for (const auto &ptx: txs.m_ptx)
+  {
+    for (size_t idx: ptx.construction_data.selected_transfers)
+    {
+      std::vector<rct::key> &multisig_k = m_transfers[idx].m_multisig_k;
+      if (multisig_k.empty())
+        continue;
+      memwipe(multisig_k.data(), multisig_k.size() * sizeof(multisig_k[0]));
+      multisig_k.clear();
+      changed = true;
+    }
+  }
+  if (changed)
+    store();
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<crypto::hash> &txids)
+{
+  // work on a copy: nothing is handed back until the nonces used here are erased and stored
+  multisig_tx_set exported_txs = exported_txs_inout;
+  std::vector<crypto::hash> signed_txids;
+  std::vector<std::pair<crypto::hash, size_t>> signed_tx_key_indices;
   THROW_WALLET_EXCEPTION_IF(!m_enable_multisig, tools::error::wallet_internal_error,
     "Multisig is disabled: this code has known critical vulnerabilities. To use it anyway, run 'set enable-multisig-experimental 1' in the CLI wallet.");
   THROW_WALLET_EXCEPTION_IF(exported_txs.m_ptx.empty(), error::wallet_internal_error, "No tx found");
@@ -6030,7 +6082,13 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs, std::vector<crypto
   THROW_WALLET_EXCEPTION_IF(exported_txs.m_signers.size() == m_multisig_threshold,
       error::wallet_internal_error, "Transaction is already fully signed");
 
-  txids.clear();
+  // an input spent by two transactions of one set would be signed twice with the same nonce
+  std::unordered_set<size_t> seen_transfers;
+  for (const auto &ptx: exported_txs.m_ptx)
+    for (size_t idx: ptx.construction_data.selected_transfers)
+      THROW_WALLET_EXCEPTION_IF(!seen_transfers.insert(idx).second, error::wallet_internal_error,
+          "The same input is spent by more than one transaction in this set: refusing to sign");
+  std::unordered_set<rct::key> used_k;
 
   // sign the transactions
   for (size_t n = 0; n < exported_txs.m_ptx.size(); ++n)
@@ -6051,11 +6109,21 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs, std::vector<crypto
         if (proof.V.size() > 1)
           range_proof_type = rct::RangeProofPaddedBulletproof;
     }
-    bool r = cryptonote::construct_tx_with_tx_key(m_account.get_keys(), m_subaddresses, sources, sd.splitted_dsts, ptx.change_dts.addr, sd.extra, tx, sd.unlock_time, "private", 0, ptx.tx_key, ptx.additional_tx_keys, sd.use_rct, range_proof_type, &msout, false);
+    std::vector<rct::key> amount_keys;
+    bool r = cryptonote::construct_tx_with_tx_key(m_account.get_keys(), m_subaddresses, sources, sd.splitted_dsts, ptx.change_dts.addr, sd.extra, tx, sd.unlock_time, "private", 0, ptx.tx_key, ptx.additional_tx_keys, sd.use_rct, range_proof_type, &msout, false, &amount_keys);
     THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sd.sources, sd.splitted_dsts, sd.unlock_time, m_nettype);
 
     THROW_WALLET_EXCEPTION_IF(get_transaction_prefix_hash (tx) != get_transaction_prefix_hash(ptx.tx),
         error::wallet_internal_error, "Transaction prefix does not match data");
+
+    // the RingCT data we are about to sign comes from the transaction's creator: it must match
+    // the outputs, amounts and fee rebuilt from the construction data shown to this signer
+    for (const auto &sig: ptx.multisig_sigs)
+    {
+      std::string rct_error;
+      THROW_WALLET_EXCEPTION_IF(!check_multisig_rct_data(sig.sigs, tx.rct_signatures, amount_keys, rct_error),
+          error::wallet_internal_error, "Multisig transaction does not match its construction data: " + rct_error);
+    }
 
     // Tests passed, sign
     std::vector<unsigned int> indices;
@@ -6070,7 +6138,12 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs, std::vector<crypto
 
         rct::keyV k;
         for (size_t idx: sd.selected_transfers)
+        {
           k.push_back(get_multisig_k(idx, sig.used_L));
+          // a nonce used for two different challenges reveals the signer's key share
+          THROW_WALLET_EXCEPTION_IF(!used_k.insert(k.back()).second, error::wallet_internal_error,
+              "A multisig nonce would be used twice: refusing to sign");
+        }
 
         rct::key skey = rct::zero();
         for (const auto &msk: get_account().get_multisig_keys())
@@ -6109,21 +6182,25 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs, std::vector<crypto
           "Final signed transaction not found: this transaction was likely made without our export data, so we cannot sign it");
       const crypto::hash txid = get_transaction_hash(ptx.tx);
       if (store_tx_info())
-      {
-        m_tx_keys.insert(std::make_pair(txid, ptx.tx_key));
-        m_additional_tx_keys.insert(std::make_pair(txid, ptx.additional_tx_keys));
-      }
-      txids.push_back(txid);
+        signed_tx_key_indices.emplace_back(txid, n);
+      signed_txids.push_back(txid);
     }
   }
 
-  // txes generated, get rid of used k values
-  for (size_t n = 0; n < exported_txs.m_ptx.size(); ++n)
-    for (size_t idx: exported_txs.m_ptx[n].construction_data.selected_transfers)
-      m_transfers[idx].m_multisig_k.clear();
-
   exported_txs.m_signers.insert(get_multisig_signer_public_key());
 
+  // do not expose the signatures until the nonces used for them are erased and stored
+  clear_multisig_k_and_store(exported_txs);
+
+  for (const auto &entry: signed_tx_key_indices)
+  {
+    const auto &ptx = exported_txs.m_ptx[entry.second];
+    m_tx_keys[entry.first] = ptx.tx_key;
+    m_additional_tx_keys[entry.first] = ptx.additional_tx_keys;
+  }
+
+  exported_txs_inout = std::move(exported_txs);
+  txids = std::move(signed_txids);
   return true;
 }
 //----------------------------------------------------------------------------------------------------

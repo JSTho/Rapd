@@ -517,6 +517,10 @@ public:
             else
               m_config.m_pcommands_handler->notify(m_current_head.m_command, buff_to_invoke, m_connection_context);
           }
+          // a handler dropped this connection (e.g. a peer sent bad data): do not dispatch the
+          // rest of what it sent in the same read
+          if(boost::interprocess::ipcdetail::atomic_read32(&m_close_called))
+            return false;
         }
         m_state = stream_state_head;
         break;

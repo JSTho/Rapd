@@ -627,17 +627,30 @@ PRAGMA_WARNING_DISABLE_VS(4355)
   unsigned int connection<t_protocol_handler>::host_count(const std::string &host, int delta)
   {
     static boost::mutex hosts_mutex;
-    CRITICAL_REGION_LOCAL(hosts_mutex);
     static std::map<std::string, unsigned int> hosts;
-    unsigned int &val = hosts[host];
-    if (delta > 0)
-      MTRACE("New connection from host " << host << ": " << val);
-    else if (delta < 0)
-      MTRACE("Closed connection from host " << host << ": " << val);
-    CHECK_AND_ASSERT_THROW_MES(delta >= 0 || val >= (unsigned)-delta, "Count would go negative");
-    CHECK_AND_ASSERT_THROW_MES(delta <= 0 || val <= std::numeric_limits<unsigned int>::max() - (unsigned)delta, "Count would wrap");
-    val += delta;
-    return val;
+    unsigned int result;
+    bool underflow = false;
+    {
+      // nothing in here may log or throw: logging takes the logger lock, and a
+      // thread holding the logger lock can be waiting for this mutex
+      boost::lock_guard<boost::mutex> lock(hosts_mutex);
+      unsigned int &val = hosts[host];
+      if (delta < 0 && val < (unsigned)-delta)
+      {
+        underflow = true;
+        val = 0;
+      }
+      else if (delta > 0 && val > std::numeric_limits<unsigned int>::max() - (unsigned)delta)
+        val = std::numeric_limits<unsigned int>::max();
+      else
+        val += delta;
+      result = val;
+      if (result == 0)
+        hosts.erase(host);
+    }
+    if (underflow)
+      MWARNING("Connection count for host " << host << " would go negative");
+    return result;
   }
   //---------------------------------------------------------------------------------
   template<class t_protocol_handler>

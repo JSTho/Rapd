@@ -709,7 +709,7 @@ namespace cryptonote
   {
     tvc = boost::value_initialized<tx_verification_context>();
 
-    if(tx_blob.size() > get_max_tx_size())
+    if(tx_blob.size() > get_max_tx_size() || (!keeped_by_block && tx_blob.size() > CRYPTONOTE_MAX_RELAYED_TX_SIZE))
     {
       LOG_PRINT_L1("WRONG TRANSACTION BLOB, too big size " << tx_blob.size() << ", rejected");
       tvc.m_verifivation_failed = true;

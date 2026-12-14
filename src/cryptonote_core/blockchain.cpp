@@ -3783,11 +3783,23 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
   CRITICAL_REGION_LOCAL(m_tx_pool);//to avoid deadlock lets lock tx_pool for whole add/reorganize process
   CRITICAL_REGION_LOCAL1(m_blockchain_lock);
   m_db->block_txn_start(true);
+  // If anything below throws, release the read txn (otherwise it stays open in this thread and
+  // pins an old DB snapshot) and drop the block template tx check cache, as the error returns
+  // below do. The exception itself still reaches the caller unchanged.
+  struct add_new_block_rtxn_guard
+  {
+    BlockchainDB *db;
+    std::vector<crypto::hash> &txs_check;
+    bool active;
+    add_new_block_rtxn_guard(BlockchainDB *d, std::vector<crypto::hash> &c): db(d), txs_check(c), active(true) {}
+    ~add_new_block_rtxn_guard() { if (active) { try { db->block_txn_stop(); } catch (...) {} txs_check.clear(); } }
+    void stop() { active = false; db->block_txn_stop(); }
+  } rtxn_guard(m_db, m_blocks_txs_check);
   if(have_block(id))
   {
     LOG_PRINT_L3("block with id = " << id << " already exists");
     bvc.m_already_exists = true;
-    m_db->block_txn_stop();
+    rtxn_guard.stop();
     m_blocks_txs_check.clear();
     return false;
   }
@@ -3800,7 +3812,7 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
   {
     //chain switching or wrong block
     bvc.m_added_to_main_chain = false;
-    m_db->block_txn_stop();
+    rtxn_guard.stop();
     bool r = handle_alternative_block(bl, id, bvc, version);
     m_blocks_txs_check.clear();
     return r;
@@ -3817,7 +3829,7 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
     {
       MINFO("Temporary consensus validator REJECTED block (Phase 2 stub mode)");
       bvc.m_added_to_main_chain = false;
-      m_db->block_txn_stop();
+      rtxn_guard.stop();
       m_blocks_txs_check.clear();    
       return false;
     }
@@ -3830,13 +3842,13 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
   else if (version >= HF_VERSION_PROOF_OF_STAKE && !check_block_validity(bl, (std::size_t)m_db->height()))
   {
     bvc.m_added_to_main_chain = false;
-    m_db->block_txn_stop();
+    rtxn_guard.stop();
     m_blocks_txs_check.clear();    
     return false;
   }
 
   MINFO("=== DEBUG: Before m_db->block_txn_stop() on line 3813 ===");
-  m_db->block_txn_stop();
+  rtxn_guard.stop();
   MINFO("=== DEBUG: After m_db->block_txn_stop(), about to call handle_block_to_main_chain ===");
   MINFO("=== DEBUG: bl.major_version = " << (unsigned)bl.major_version << " ===");
   return handle_block_to_main_chain(bl, id, bvc);

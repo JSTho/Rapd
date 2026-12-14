@@ -61,6 +61,19 @@ namespace nodetool
   /************************************************************************/
   /*                                                                      */
   /************************************************************************/
+  // remove every entry whose address is on the given host
+  template<typename T>
+  static inline void erase_entries_on_host(T &list, const epee::net_utils::network_address &addr)
+  {
+    for (auto it = list.begin(); it != list.end(); )
+    {
+      if (it->adr.is_same_host(addr))
+        it = list.erase(it);
+      else
+        ++it;
+    }
+  }
+
   class peerlist_manager
   {
   public: 
@@ -504,18 +517,6 @@ namespace nodetool
     return true;
 
     CATCH_ENTRY_L0("peerlist_manager::get_and_empty_anchor_peerlist()", false);
-  }
-  //--------------------------------------------------------------------------------------------------
-  template<typename T>
-  static inline void erase_entries_on_host(T &list, const epee::net_utils::network_address &addr)
-  {
-    for (auto it = list.begin(); it != list.end(); )
-    {
-      if (it->adr.is_same_host(addr))
-        it = list.erase(it);
-      else
-        ++it;
-    }
   }
   //--------------------------------------------------------------------------------------------------
   inline

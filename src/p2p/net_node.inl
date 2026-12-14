@@ -400,6 +400,11 @@ namespace nodetool
   template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::is_host_limit(const epee::net_utils::network_address &address)
   {
+    // Ignore inbound anonymous connections until we can relay transactions.
+    if (address.get_zone() != epee::net_utils::zone::public_ &&
+        !m_payload_handler.is_synchronized())
+      return true;
+
     network_zone& zone = m_network_zones.at(address.get_zone());
     // the live count, not the counter refreshed once a second (6d7e71f17); the
     // connection being accepted is not counted yet

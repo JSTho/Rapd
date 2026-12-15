@@ -206,11 +206,11 @@ TEST(LMDB, Table)
     boost::iota(record.i.data, 0);
     boost::iota(record.i.data, 20);
 
-    const one record_copy = MONERO_UNWRAP(test2.get_value<one>(lmdb::to_val(record)));
+    const one record_copy = XCASH_UNWRAP(test2.get_value<one>(lmdb::to_val(record)));
     EXPECT_TRUE(boost::equal(record.i.data, record_copy.i.data));
     EXPECT_TRUE(boost::equal(record.j.data, record_copy.j.data));
 
-    const bytes j_copy = MONERO_UNWRAP(
+    const bytes j_copy = XCASH_UNWRAP(
         test2.get_value<MONERO_FIELD(one, j)>(lmdb::to_val(record))
     );
     EXPECT_TRUE(boost::equal(record.j.data, j_copy.data));

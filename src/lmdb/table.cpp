@@ -30,7 +30,7 @@ namespace lmdb
 {
     expect<MDB_dbi> table::open(MDB_txn& write_txn) const noexcept
     {
-        MONERO_PRECOND(name != nullptr);
+        XCASH_PRECOND(name != nullptr);
 
         MDB_dbi out;
         MONERO_LMDB_CHECK(mdb_dbi_open(&write_txn, name, flags, &out));

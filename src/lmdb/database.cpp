@@ -77,7 +77,7 @@ namespace lmdb
 
     expect<environment> open_environment(const char* path, MDB_dbi max_dbs) noexcept
     {
-        MONERO_PRECOND(path != nullptr);
+        XCASH_PRECOND(path != nullptr);
 
         MDB_env* obj = nullptr;
         MONERO_LMDB_CHECK(mdb_env_create(std::addressof(obj)));
@@ -90,7 +90,7 @@ namespace lmdb
 
     expect<write_txn> database::do_create_txn(unsigned int flags) noexcept
     {
-        MONERO_PRECOND(handle() != nullptr);
+        XCASH_PRECOND(handle() != nullptr);
 
         for (unsigned attempts = 0; attempts < 3; ++attempts)
         {
@@ -105,7 +105,7 @@ namespace lmdb
             release_context(ctx);
             if (err != MDB_MAP_RESIZED)
                 return {lmdb::error(err)};
-            MONERO_CHECK(this->resize());
+            XCASH_CHECK(this->resize());
         }
         return {lmdb::error(MDB_MAP_RESIZED)};
     }
@@ -117,7 +117,7 @@ namespace lmdb
         {
             const int err = mdb_env_set_userctx(handle(), std::addressof(ctx));
             if (err)
-                MONERO_THROW(lmdb::error(err), "Failed to set user context");
+                XCASH_THROW(lmdb::error(err), "Failed to set user context");
         }
     }
 
@@ -128,7 +128,7 @@ namespace lmdb
 
     expect<void> database::resize() noexcept
     {
-        MONERO_PRECOND(handle() != nullptr);
+        XCASH_PRECOND(handle() != nullptr);
 
         while (ctx.lock.test_and_set());
         while (ctx.active);
@@ -165,7 +165,7 @@ namespace lmdb
 
     expect<suspended_txn> database::reset_txn(read_txn txn) noexcept
     {
-        MONERO_PRECOND(txn != nullptr);
+        XCASH_PRECOND(txn != nullptr);
         mdb_txn_reset(txn.get());
         release_context(ctx);
         return suspended_txn{txn.release()};
@@ -178,7 +178,7 @@ namespace lmdb
 
     expect<void> database::commit(write_txn txn) noexcept
     {
-        MONERO_PRECOND(txn != nullptr);
+        XCASH_PRECOND(txn != nullptr);
         const int err = mdb_txn_commit(txn.release());
         release_context(ctx);
         if (err)

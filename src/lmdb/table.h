@@ -77,7 +77,7 @@ namespace lmdb
         expect<key_stream<K, V, D>>
         static get_key_stream(std::unique_ptr<MDB_cursor, D> cur) noexcept
         {
-            MONERO_PRECOND(cur != nullptr);
+            XCASH_PRECOND(cur != nullptr);
 
             MDB_val key;
             MDB_val value;
@@ -102,7 +102,7 @@ namespace lmdb
         expect<value_stream<V, D>>
         static get_value_stream(K const& key, std::unique_ptr<MDB_cursor, D> cur) noexcept
         {
-            MONERO_PRECOND(cur != nullptr);
+            XCASH_PRECOND(cur != nullptr);
 
             MDB_val key_bytes = lmdb::to_val(key);
             MDB_val value;

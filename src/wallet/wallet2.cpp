@@ -7218,7 +7218,8 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     {
       double x = gamma(engine);
       x = exp(x);
-      uint64_t block_offset = x / DIFFICULTY_TARGET_V2; // this assumes constant target over the whole rct range
+      // the spend age is in seconds; convert with the current block time (five minute blocks)
+      uint64_t block_offset = x / DIFFICULTY_TARGET_V13; // this assumes constant target over the whole rct range
       if (block_offset > last_usable_block - CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE)
         return std::numeric_limits<uint64_t>::max(); // bad pick
       block_offset = last_usable_block - block_offset;

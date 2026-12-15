@@ -98,6 +98,7 @@ namespace nodetool
     bool get_and_empty_anchor_peerlist(std::vector<anchor_peerlist_entry>& apl);
     bool remove_from_peer_anchor(const epee::net_utils::network_address& addr);
     void evict_host_from_peerlist(const epee::net_utils::network_address& addr);
+    template<typename F> bool foreach(bool white, const F &f);
     
   private:
     struct by_time{};
@@ -371,6 +372,19 @@ namespace nodetool
     }
 
     bs_head.insert(bs_head.end(), head.begin(), head.end());
+    return true;
+  }
+  //--------------------------------------------------------------------------------------------------
+  // calls f on each entry of the white or gray list, most recently seen first (the order of the
+  // get_*_peer_by_index indices); stops if f returns false
+  template<typename F> inline
+  bool peerlist_manager::foreach(bool white, const F &f)
+  {
+    CRITICAL_REGION_LOCAL(m_peerlist_lock);
+    peers_indexed::index<by_time>::type& by_time_index = white ? m_peers_white.get<by_time>() : m_peers_gray.get<by_time>();
+    for(const peers_indexed::value_type& vl: boost::adaptors::reverse(by_time_index))
+      if (!f(vl))
+        return false;
     return true;
   }
   //--------------------------------------------------------------------------------------------------

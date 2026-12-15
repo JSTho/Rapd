@@ -1096,7 +1096,48 @@ namespace nodetool
     if(!local_peers_count)
       return false;//no peers
 
-    size_t max_random_index = std::min<uint64_t>(local_peers_count -1, 20);
+    // build a set of all the /16 we're connected to, and prefer a peer that's not in that set
+    std::set<uint32_t> classB;
+    m_net_server.get_config_object().foreach_connection([&](const p2p_connection_context& cntxt)
+    {
+      if (cntxt.m_remote_address.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
+        classB.insert(cntxt.m_remote_address.template as<const epee::net_utils::ipv4_network_address>().ip() & 0x0000ffff);
+      return true;
+    });
+
+    // candidate indices: each host once, so a host running several nodes gets no extra chance,
+    // and first without the /16 we are already connected to, unless that leaves nothing
+    std::vector<size_t> filtered;
+    const size_t limit = use_white_list ? 21 : std::numeric_limits<size_t>::max();
+    for (int step = 0; step < 2; ++step)
+    {
+      const bool skip_duplicate_class_B = step == 0;
+      size_t idx = 0, skipped = 0;
+      std::set<std::string> hosts_added;
+      filtered.clear();
+      m_peerlist.foreach(use_white_list, [&](const peerlist_entry &pe){
+        if (filtered.size() >= limit)
+          return false;
+        const size_t this_idx = idx++;
+        if (!hosts_added.insert(pe.adr.host_str()).second)
+          return true;
+        if (skip_duplicate_class_B && pe.adr.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id() &&
+            classB.count(pe.adr.template as<const epee::net_utils::ipv4_network_address>().ip() & 0x0000ffff))
+        {
+          ++skipped;
+          return true;
+        }
+        filtered.push_back(this_idx);
+        return true;
+      });
+      if (skipped == 0 || !filtered.empty())
+        break;
+      MGINFO("Skipping " << skipped << " possible peers as they share a class B with existing peers");
+    }
+    if (filtered.empty())
+      return false;
+
+    const size_t max_random_index = filtered.size() - 1;
 
     std::set<size_t> tried_peers;
 
@@ -1105,30 +1146,18 @@ namespace nodetool
     while(rand_count < (max_random_index+1)*3 &&  try_count < 10 && !m_net_server.is_stop_signal_sent())
     {
       ++rand_count;
-      size_t random_index;
-
-      if (use_white_list) {
-        local_peers_count = m_peerlist.get_white_peers_count();
-        if (!local_peers_count)
-          return false;
-        max_random_index = std::min<uint64_t>(local_peers_count -1, 20);
-        random_index = get_random_index_with_fixed_probability(max_random_index);
-      } else {
-        local_peers_count = m_peerlist.get_gray_peers_count();
-        if (!local_peers_count)
-          return false;
-        random_index = crypto::rand<size_t>() % local_peers_count;
-      }
-
-      CHECK_AND_ASSERT_MES(random_index < local_peers_count, false, "random_starter_index < peers_local.size() failed!!");
+      // white list: favour the most recently seen; gray list: uniform
+      size_t random_index = use_white_list ? get_random_index_with_fixed_probability(max_random_index) : crypto::rand<size_t>() % filtered.size();
+      CHECK_AND_ASSERT_MES(random_index < filtered.size(), false, "random_index < filtered.size() failed!!");
 
       if(tried_peers.count(random_index))
         continue;
 
       tried_peers.insert(random_index);
       peerlist_entry pe = AUTO_VAL_INIT(pe);
-      bool r = use_white_list ? m_peerlist.get_white_peer_by_index(pe, random_index):m_peerlist.get_gray_peer_by_index(pe, random_index);
-      CHECK_AND_ASSERT_MES(r, false, "Failed to get random peer from peerlist(white:" << use_white_list << ")");
+      bool r = use_white_list ? m_peerlist.get_white_peer_by_index(pe, filtered[random_index]):m_peerlist.get_gray_peer_by_index(pe, filtered[random_index]);
+      if (!r)
+        continue; // the list shrank since it was filtered
 
       ++try_count;
 

@@ -62,6 +62,9 @@ namespace tools { class Notify; }
 
 namespace cryptonote
 {
+  // where Blockchain::have_block() found a block
+  enum { HAVE_BLOCK_MAIN_CHAIN, HAVE_BLOCK_ALT_CHAIN, HAVE_BLOCK_INVALID };
+
   class tx_memory_pool;
   struct test_options;
   
@@ -343,7 +346,7 @@ namespace cryptonote
      *
      * @return true if the block is known, else false
      */
-    bool have_block(const crypto::hash& id) const;
+    bool have_block(const crypto::hash& id, int *where = NULL) const;
 
     /**
      * @brief gets the total number of transactions on the main chain

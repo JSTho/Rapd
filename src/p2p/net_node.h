@@ -130,7 +130,9 @@ namespace nodetool
     bool islimitup=false;
     bool islimitdown=false;
 
+#ifdef ALLOW_DEBUG_COMMANDS
     typedef COMMAND_REQUEST_STAT_INFO_T<typename t_payload_net_handler::stat_info> COMMAND_REQUEST_STAT_INFO;
+#endif
 
     CHAIN_LEVIN_INVOKE_MAP2(p2p_connection_context); //move levin_commands_handler interface invoke(...) callbacks into invoke map
     CHAIN_LEVIN_NOTIFY_MAP2(p2p_connection_context); //move levin_commands_handler interface notify(...) callbacks into nothing
@@ -164,7 +166,9 @@ namespace nodetool
     bool make_default_peer_id();
     bool make_default_config();
     bool store_config();
+#ifdef ALLOW_DEBUG_COMMANDS
     bool check_trust(const proof_of_trust& tr);
+#endif
 
 
     //----------------- levin_commands_handler -------------------------------------------------------------

@@ -175,7 +175,10 @@
 #define P2P_SUPPORT_FLAG_FLUFFY_BLOCKS                  0x01
 #define P2P_SUPPORT_FLAGS                               P2P_SUPPORT_FLAG_FLUFFY_BLOCKS
 
-#define ALLOW_DEBUG_COMMANDS
+// The remote debug commands (COMMAND_REQUEST_STAT_INFO, COMMAND_REQUEST_NETWORK_STATE,
+// COMMAND_REQUEST_PEER_ID) are disabled: their proof of trust is checked against an all-zero
+// public key, which is a small-order point, so anyone can forge it. Monero removed them in aa93e3886.
+// #define ALLOW_DEBUG_COMMANDS
 
 #define CRYPTONOTE_NAME                         "X-CASH"
 #define CRYPTONOTE_POOLDATA_FILENAME            "X-CASH_poolstate.bin"

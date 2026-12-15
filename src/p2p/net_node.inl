@@ -1380,6 +1380,8 @@ namespace nodetool
 
     for(peerlist_entry& be: local_peerlist)
     {
+      if(be.last_seen == 0)
+        continue; // not sent by peers that hide last_seen
       if(be.last_seen > local_time)
       {
         MWARNING("FOUND FUTURE peerlist for entry " << be.adr.str() << " last_seen: " << be.last_seen << ", local_time(on remote node):" << local_time);
@@ -1423,9 +1425,7 @@ namespace nodetool
   template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::get_local_node_data(basic_node_data& node_data)
   {
-    time_t local_time;
-    time(&local_time);
-    node_data.local_time = local_time;
+    node_data.local_time = 0; // not sent: it can identify a node across addresses (monero 4771a7aec)
     node_data.peer_id = m_config.m_peer_id;
     if(!m_hide_my_port)
       node_data.my_port = m_external_port ? m_external_port : m_listening_port;
@@ -1688,8 +1688,8 @@ namespace nodetool
     }
 
     //fill response
-    rsp.local_time = time(NULL);
-    m_peerlist.get_peerlist_head(rsp.local_peerlist_new);
+    rsp.local_time = 0; // not sent, see get_local_node_data
+    m_peerlist.get_peerlist_head(rsp.local_peerlist_new, true);
     m_payload_handler.get_payload_sync_data(rsp.payload_data);
     LOG_DEBUG_CC(context, "COMMAND_TIMED_SYNC");
     return 1;
@@ -1775,7 +1775,7 @@ namespace nodetool
     });
 
     //fill response
-    m_peerlist.get_peerlist_head(rsp.local_peerlist_new);
+    m_peerlist.get_peerlist_head(rsp.local_peerlist_new, true);
     get_local_node_data(rsp.node_data);
     m_payload_handler.get_payload_sync_data(rsp.payload_data);
     LOG_DEBUG_CC(context, "COMMAND_HANDSHAKE");

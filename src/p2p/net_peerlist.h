@@ -47,6 +47,7 @@
 
 #include "syncobj.h"
 #include "net/local_ip.h"
+#include "crypto/crypto.h"
 #include "p2p_protocol_defs.h"
 #include "cryptonote_config.h"
 #include "net_peerlist_boost_serialization.h"
@@ -82,7 +83,7 @@ namespace nodetool
     size_t get_white_peers_count(){CRITICAL_REGION_LOCAL(m_peerlist_lock); return m_peers_white.size();}
     size_t get_gray_peers_count(){CRITICAL_REGION_LOCAL(m_peerlist_lock); return m_peers_gray.size();}
     bool merge_peerlist(const std::list<peerlist_entry>& outer_bs);
-    bool get_peerlist_head(std::list<peerlist_entry>& bs_head, uint32_t depth = P2P_DEFAULT_PEERS_IN_HANDSHAKE);
+    bool get_peerlist_head(std::list<peerlist_entry>& bs_head, bool anonymize, uint32_t depth = P2P_DEFAULT_PEERS_IN_HANDSHAKE);
     bool get_peerlist_full(std::list<peerlist_entry>& pl_gray, std::list<peerlist_entry>& pl_white);
     bool get_white_peer_by_index(peerlist_entry& p, size_t i);
     bool get_gray_peer_by_index(peerlist_entry& p, size_t i);
@@ -329,22 +330,47 @@ namespace nodetool
   }
   //--------------------------------------------------------------------------------------------------
   inline 
-  bool peerlist_manager::get_peerlist_head(std::list<peerlist_entry>& bs_head, uint32_t depth)
+  bool peerlist_manager::get_peerlist_head(std::list<peerlist_entry>& bs_head, bool anonymize, uint32_t depth)
   {
-    
     CRITICAL_REGION_LOCAL(m_peerlist_lock);
     peers_indexed::index<by_time>::type& by_time_index=m_peers_white.get<by_time>();
+
+    // picks a random set of peers within the first 120%, rather than a set of the first 100%.
+    // The intent is that if someone asks twice, they can't easily tell:
+    // - this address was not in the first list, but is in the second, so the only way this can be
+    // is if its last_seen was recently reset, so this means the target node recently had a new
+    // connection to that address
+    // - this address was in the first list, and not in the second, which means either the address
+    // was moved to the gray list (if it's not accessible, which the attacker can check if
+    // the address accepts incoming connections) or it was the oldest to still fit in the list,
+    // so its last_seen is old.
+    const uint32_t pick_depth = anonymize ? depth + depth / 5 : depth;
+    std::vector<peerlist_entry> head;
+    head.reserve(pick_depth);
     uint32_t cnt = 0;
     for(const peers_indexed::value_type& vl: boost::adaptors::reverse(by_time_index))
     {
       if(!vl.last_seen)
         continue;
 
-      if(cnt++ >= depth)
+      if(cnt++ >= pick_depth)
         break;
 
-      bs_head.push_back(vl);
+      head.push_back(vl);
     }
+
+    if (anonymize)
+    {
+      // last_seen can be used for fingerprinting and working out the network topology
+      for (size_t i = head.size(); i > 1; --i)
+        std::swap(head[i - 1], head[crypto::rand<size_t>() % i]);
+      if (head.size() > depth)
+        head.resize(depth);
+      for (auto &e: head)
+        e.last_seen = 0;
+    }
+
+    bs_head.insert(bs_head.end(), head.begin(), head.end());
     return true;
   }
   //--------------------------------------------------------------------------------------------------

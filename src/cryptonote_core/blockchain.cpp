@@ -2823,7 +2823,8 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     sig_index++;
   }
   if (tx.version == 1 && threads > 1)
-    waiter.wait(&tpool);
+    if (!waiter.wait(&tpool))
+      return false;
 
   if (tx.version == 1)
   {
@@ -4281,7 +4282,8 @@ bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete
         thread_height += blocks[i].size();
       }
 
-      waiter.wait(&tpool);
+      if (!waiter.wait(&tpool))
+        return false;
 
       if (m_cancel)
          return false;
@@ -4423,7 +4425,8 @@ bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete
       uint64_t amount = amounts[i];
       tpool.submit(&waiter, boost::bind(&Blockchain::output_scan_worker, this, amount, std::cref(offset_map[amount]), std::ref(tx_map[amount]), std::ref(transactions[i])), true);
     }
-    waiter.wait(&tpool);
+    if (!waiter.wait(&tpool))
+      return false;
   }
   else
   {

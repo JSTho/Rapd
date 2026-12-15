@@ -56,11 +56,14 @@ public:
     boost::mutex mt;
     boost::condition_variable cv;
     int num;
+    bool error_flag;
     public:
     void inc();
     void dec();
-    void wait(threadpool *tpool);  //! Wait for a set of tasks to finish.
-    waiter() : num(0){}
+    bool wait(threadpool *tpool);  //! Wait for a set of tasks to finish, returns false iff any of them threw
+    void set_error() noexcept { error_flag = true; }
+    bool error() const noexcept { return error_flag; }
+    waiter() : num(0), error_flag(false) {}
     ~waiter();
   };
 

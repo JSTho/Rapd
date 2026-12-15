@@ -27,6 +27,7 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "misc_log_ex.h"
 #include "common/threadpool.h"
+#include "misc_language.h"
 
 #include <cassert>
 #include <limits>
@@ -71,9 +72,9 @@ void threadpool::submit(waiter *obj, std::function<void()> f, bool leaf) {
     lock.unlock();
     ++depth;
     is_leaf = leaf;
+    // restore the nesting state even if f throws (it propagates to the caller here)
+    auto restore_state = epee::misc_utils::create_scope_leave_handler([]() { --depth; is_leaf = false; });
     f();
-    --depth;
-    is_leaf = false;
   } else {
     if (obj)
       obj->inc();
@@ -106,12 +107,13 @@ threadpool::waiter::~waiter()
   }
 }
 
-void threadpool::waiter::wait(threadpool *tpool) {
+bool threadpool::waiter::wait(threadpool *tpool) {
   if (tpool)
     tpool->run(true);
   boost::unique_lock<boost::mutex> lock(mt);
   while(num)
     cv.wait(lock);
+  return !error();
 }
 
 void threadpool::waiter::inc() {
@@ -144,7 +146,18 @@ void threadpool::run(bool flush) {
     lock.unlock();
     ++depth;
     is_leaf = e.leaf;
-    e.f();
+    // a job that throws must still be counted as done, or its waiter waits forever
+    // (and in a pool thread the exception would terminate the process)
+    try { e.f(); }
+    catch (const std::exception &ex) {
+      if (e.wo)
+        e.wo->set_error();
+      try { MERROR("Exception in threadpool job: " << ex.what()); } catch (...) {}
+    }
+    catch (...) {
+      if (e.wo)
+        e.wo->set_error();
+    }
     --depth;
     is_leaf = false;
 

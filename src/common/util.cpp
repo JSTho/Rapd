@@ -75,8 +75,8 @@ using namespace epee;
 #include <boost/asio.hpp>
 #include <openssl/sha.h>
 
-#undef MONERO_DEFAULT_LOG_CATEGORY
-#define MONERO_DEFAULT_LOG_CATEGORY "util"
+#undef XCASH_DEFAULT_LOG_CATEGORY
+#define XCASH_DEFAULT_LOG_CATEGORY "util"
 
 namespace
 {

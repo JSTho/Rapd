@@ -397,6 +397,10 @@ PRAGMA_WARNING_DISABLE_VS(4355)
         CRITICAL_REGION_BEGIN(m_send_que_lock);
         if(!m_send_que.size())
           do_shutdown = true;
+        else
+          // a write is still in flight: no read is pending any more, so close once it completes
+          // (handle_write checks this flag under the same lock), or the connection lingers
+          boost::interprocess::ipcdetail::atomic_write32(&m_want_close_connection, 1);
         CRITICAL_REGION_END();
         if (m_ready_to_close || do_shutdown)
           shutdown();

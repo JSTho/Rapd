@@ -1395,9 +1395,11 @@ namespace cryptonote
       {
         r.txs.push_back(it->second);
       }
-      get_protocol()->relay_transactions(r, fake_context);
-      std::vector<bool> just_broadcasted{}; // published by on_transaction_relayed
-      m_mempool.set_relayed(txs, just_broadcasted);
+      if (get_protocol()->relay_transactions(r, fake_context))
+      {
+        std::vector<bool> just_broadcasted{}; // published by on_transaction_relayed
+        m_mempool.set_relayed(txs, just_broadcasted);
+      }
     }
     return true;
   }

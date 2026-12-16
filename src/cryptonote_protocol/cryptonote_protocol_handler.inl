@@ -2969,11 +2969,13 @@ skip:
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::relay_transactions(NOTIFY_NEW_TRANSACTIONS::request& arg, cryptonote_connection_context& exclude_context)
   {
-    for(auto& tx_blob : arg.txs)
-      m_core.on_transaction_relayed(tx_blob);
+    const std::vector<blobdata> txs = arg.txs;  // send_txs() takes the others
+    if (m_p2p->send_txs(std::move(arg.txs), exclude_context.m_remote_address.get_zone(), exclude_context.m_connection_id, m_core.pad_transactions()) == epee::net_utils::zone::invalid)
+      return false;
 
-    // no check for success, so tell core they're relayed unconditionally
-    m_p2p->send_txs(std::move(arg.txs), exclude_context.m_remote_address.get_zone(), exclude_context.m_connection_id, m_core.pad_transactions());
+    // no check whether a peer has got them, so tell core they're relayed
+    for (const blobdata &tx_blob: txs)
+      m_core.on_transaction_relayed(tx_blob);
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------

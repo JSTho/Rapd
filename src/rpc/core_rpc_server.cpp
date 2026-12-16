@@ -2378,7 +2378,12 @@ namespace cryptonote
         cryptonote_connection_context fake_context = AUTO_VAL_INIT(fake_context);
         NOTIFY_NEW_TRANSACTIONS::request r;
         r.txs.push_back(txblob);
-        m_core.get_protocol()->relay_transactions(r, fake_context);
+        if (!m_core.get_protocol()->relay_transactions(r, fake_context))
+        {
+          if (!res.status.empty()) res.status += ", ";
+          res.status += std::string("transaction not relayed: ") + str;
+          failed = true;
+        }
         //TODO: make sure that tx has reached other nodes here, probably wait to receive reflections from other nodes
       }
       else

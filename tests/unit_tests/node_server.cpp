@@ -1495,6 +1495,47 @@ TEST(node_server, bracketed_ipv6_bind_address)
   EXPECT_TRUE(server.deinit());
 }
 
+TEST(node_server, local_txs_need_anonymous_connection)
+{
+  const path_t dir = create_temp_dir("tx-proxy-%%%%%%%%%%%%%%%%");
+  ASSERT_FALSE(dir.empty());
+  const epee::scope_guard cleanup([&dir]{ remove_tree(dir); });
+
+  const auto send_local_tx = [&dir](std::vector<std::string> tx_proxy) {
+    // (counts what the pool is told to have been relayed)
+    struct relay_test_core: public test_core
+    {
+      size_t relayed = 0;
+      virtual void on_transaction_relayed(const cryptonote::blobdata&) override { ++relayed; }
+    } pr_core;
+    cryptonote::t_cryptonote_protocol_handler<test_core> cprotocol(pr_core, NULL);
+    Server server(cprotocol);
+    cprotocol.set_p2p_endpoint(&server);
+
+    auto vm = make_regtest_options(dir);
+    vm.find(cryptonote::arg_offline.name)->second = boost::program_options::variable_value(false, false);
+    vm.find(nodetool::arg_p2p_bind_port.name)->second = boost::program_options::variable_value(std::string("0"), false);
+    vm.find(nodetool::arg_tx_proxy.name)->second = boost::program_options::variable_value(std::move(tx_proxy), false);
+    EXPECT_TRUE(server.init(vm));
+
+    nodetool::i_p2p_endpoint<cryptonote::cryptonote_connection_context>& endpoint = server;
+    const auto zone = endpoint.send_txs({cryptonote::blobdata(1, 'x')}, epee::net_utils::zone::invalid, boost::uuids::uuid{}, false);
+
+    // a transaction that could not be sent is not marked as relayed
+    cryptonote::NOTIFY_NEW_TRANSACTIONS::request r;
+    r.txs.push_back(cryptonote::blobdata(1, 'x'));
+    cryptonote::cryptonote_connection_context context{};
+    cryptonote::i_cryptonote_protocol &protocol = cprotocol;
+    EXPECT_EQ(protocol.relay_transactions(r, context), zone != epee::net_utils::zone::invalid);
+    EXPECT_EQ(pr_core.relayed, zone != epee::net_utils::zone::invalid ? 1u : 0u);
+    EXPECT_TRUE(server.deinit());
+    return zone;
+  };
+
+  EXPECT_EQ(send_local_tx({}), epee::net_utils::zone::public_);
+  EXPECT_EQ(send_local_tx({"tor,127.0.0.1:9050"}), epee::net_utils::zone::invalid);
+}
+
 TEST(regtest, isolates_p2p_state_from_mainnet_data_dir)
 {
   const path_t dir = create_temp_dir("regtest-%%%%%%%%%%%%%%%%");

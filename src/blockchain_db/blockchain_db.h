@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <string>
 #include <exception>
 #include <boost/program_options.hpp>
@@ -544,7 +545,7 @@ protected:
    */
   void add_transaction(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash* tx_hash_ptr = NULL, const crypto::hash* tx_prunable_hash_ptr = NULL, const std::pair<size_t, rct::key>* miner_commitment = NULL);
 
-  mutable uint64_t time_tx_exists = 0;  //!< a performance metric
+  mutable std::atomic<uint64_t> time_tx_exists{0};  //!< a performance metric
   uint64_t time_commit1 = 0;  //!< a performance metric
   bool m_auto_remove_logs = true;  //!< whether or not to automatically remove old logs
 

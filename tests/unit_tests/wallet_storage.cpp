@@ -499,6 +499,7 @@ TEST(wallet_storage, store_to_rejects_keys_overlapping_cache)
     }
 }
 
+#ifndef _WIN32
 TEST(wallet_storage, store_to_rejects_cache_symlink_target)
 {
     const path fixture = unit_test::data_dir / "wallet_00fd416a";
@@ -556,6 +557,7 @@ TEST(wallet_storage, store_to_accepts_directory_symlink_alias)
     loaded.load((alias / "wallet").string(), password);
     EXPECT_EQ(WALLET_00fd416a_PRIMARY_ADDRESS, loaded.get_address_as_str());
 }
+#endif
 
 TEST(wallet_storage, store_to_rejects_ambiguous_keys_cache_alias)
 {

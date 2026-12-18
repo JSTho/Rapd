@@ -1896,3 +1896,38 @@ TEST(wallet_rings, an_output_that_has_moved_can_be_spent)
     EXPECT_EQ(3, common({200, 300, first}, pick({200, 300, first}, first)));
     EXPECT_EQ(2, common({200, 300, first}, pick({200, 300, first}, first + 1)));
 }
+
+// The rings that a wallet remembers are encrypted with a key that is made from the wallet's own keys. It has to be the same one each time
+// the wallet is opened, also when the wallet keeps its spend key encrypted until it asks for the password.
+TEST(wallet_rings, the_rings_of_an_earlier_session_are_found)
+{
+    const auto dir = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("rapd-rings-%%%%-%%%%");
+    boost::filesystem::create_directories(dir);
+    const epee::scope_guard cleanup([&] { boost::filesystem::remove_all(dir); });
+    const epee::wipeable_string password("test");
+    const std::vector<uint64_t> ring{3, 7, 20};
+    // (the wallet RPC program runs unattended, the command line wallet does not)
+    for (const bool first_unattended: {false, true})
+    {
+        for (const bool second_unattended: {false, true})
+        {
+            SCOPED_TRACE(std::string(first_unattended ? "RPC" : "CLI") + " then " + (second_unattended ? "RPC" : "CLI"));
+            const std::string file = (dir / (std::string("wallet") + (first_unattended ? "R" : "C") + (second_unattended ? "R" : "C"))).string();
+            const crypto::key_image key_image = rct::rct2ki(rct::pkGen());
+            {
+                tools::wallet2 w(cryptonote::MAINNET, 1, first_unattended);
+                w.set_offline(true);
+                w.generate(file, password);
+                ASSERT_TRUE(w.set_ring_database((dir / "rings").string()));
+                ASSERT_TRUE(w.set_ring(key_image, ring, false));
+            }
+            tools::wallet2 w(cryptonote::MAINNET, 1, second_unattended);
+            w.set_offline(true);
+            w.load(file, password);
+            ASSERT_TRUE(w.set_ring_database((dir / "rings").string()));
+            std::vector<uint64_t> found;
+            EXPECT_TRUE(w.get_ring(key_image, found));
+            EXPECT_EQ(ring, found);
+        }
+    }
+}

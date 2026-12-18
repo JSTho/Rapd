@@ -44,7 +44,6 @@
 #include "common/util.h"
 #include "scope_guard.h"
 #include "storages/portable_storage_template_helper.h"
-#include "wallet/message_transporter.h"
 #include <boost/algorithm/string/replace.hpp>
 #include "wallet/wallet2_basic/wallet2_serialization.h"
 
@@ -1551,35 +1550,4 @@ TEST(wallet_old_names, exported_files_made_before_the_rename_are_read)
     std::string back;
     ASSERT_TRUE(tools::wallet2::load_from_file(text_file, back));
     EXPECT_EQ(std::string("\x01\x02 some data", 12), back);
-}
-
-TEST(wallet_old_names, multisig_messages_made_before_the_rename_are_read)
-{
-    mms::transport_message_t m{};
-    cryptonote::account_base source, destination;
-    source.generate();
-    destination.generate();
-    m.source_rapd_address = source.get_keys().m_account_address;
-    m.destination_rapd_address = destination.get_keys().m_account_address;
-    m.source_transport_address = "BM-source";
-    m.destination_transport_address = "BM-destination";
-    m.subject = "subject";
-    std::string json = epee::serialization::store_t_to_json(m);
-    ASSERT_NE(std::string::npos, json.find("\"source_rapd_address\""));
-    ASSERT_NE(std::string::npos, json.find("\"destination_rapd_address\""));
-    ASSERT_EQ(std::string::npos, json.find("monero"));
-
-    const auto check = [&](const std::string &text) {
-        mms::transport_message_t r{};
-        ASSERT_TRUE(epee::serialization::load_t_from_json(r, text));
-        EXPECT_EQ(m.source_rapd_address, r.source_rapd_address);
-        EXPECT_EQ(m.destination_rapd_address, r.destination_rapd_address);
-        EXPECT_EQ("BM-source", r.source_transport_address);
-        EXPECT_EQ("BM-destination", r.destination_transport_address);
-        EXPECT_EQ("subject", r.subject);
-    };
-    check(json);
-    boost::replace_all(json, "\"source_rapd_address\"", "\"source_monero_address\"");
-    boost::replace_all(json, "\"destination_rapd_address\"", "\"destination_monero_address\"");
-    check(json);
 }

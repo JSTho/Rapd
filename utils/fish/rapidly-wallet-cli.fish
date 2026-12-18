@@ -22,8 +22,6 @@ complete -c rapidly-wallet-cli -l testnet -d "For testnet. Daemon must also be l
 complete -c rapidly-wallet-cli -l stagenet -d "For stagenet. Daemon must also be launched with --stagenet flag"
 complete -c rapidly-wallet-cli -l shared-ringdb-dir -r -a "(__fish_complete_directories)" -d "Set shared ring database path"
 complete -c rapidly-wallet-cli -l kdf-rounds -r -d "Number of rounds for the key derivation function. Default: 1"
-complete -c rapidly-wallet-cli -l bitmessage-address -r -d "Use PyBitmessage instance at URL <arg>. Default: http://localhost:8442/"
-complete -c rapidly-wallet-cli -l bitmessage-login -r -d "Specify <arg> as username:password for PyBitmessage API. Default: username:password"
 complete -c rapidly-wallet-cli -l hw-device -r -d "HW device to use"
 complete -c rapidly-wallet-cli -l tx-notify -r -d "Run a program for each new incoming transaction, '%s' will be replaced by the transaction hash"
 complete -c rapidly-wallet-cli -l no-dns -d "Do not use DNS"

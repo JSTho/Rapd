@@ -191,7 +191,7 @@ so its transactions use the free part of a block only.
   deposit (`staking`, `from_staking`; see [docs/STAKING_WALLET.md](docs/STAKING_WALLET.md));
 - **cold signing**: an offline wallet signs what a view-only wallet prepared (`sign_transfer`,
   `submit_transfer`, `export_outputs`, `import_key_images`);
-- **multisig** wallets (N of M) with the message system `mms`, and **Ledger** hardware wallets
+- **multisig** wallets (N of M), and **Ledger** hardware wallets
   (both until proof of stake starts, see [Limits to know](#limits-to-know));
 - all the proofs named under [Private payments](#private-payments);
 - **checking and savings**: beside its Rapd the command line wallet keeps a Monero savings

@@ -27,6 +27,7 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "common/dns_utils.h"
+#include "common/base58.h"
 #include "common/threadpool.h"
 #include "crypto/crypto.h"
 // check local first (in the event of static or in-source compilation of libunbound)
@@ -375,18 +376,20 @@ std::string address_from_txt_record(const std::string& s)
   pos += (sizeof("recipient_address=")-1); // move past "recipient_address="
   // find the next semicolon
   auto pos2 = s.find(";", pos);
-  if (pos2 != std::string::npos)
-  {
-    // An address has 98 characters and an integrated address 110. A subaddress has 95, which is also
-    // the length of a stagenet address (106 for a stagenet integrated address). We can at least
-    // validate that much here; the caller parses the address itself.
-    const auto length = pos2 - pos;
-    if (length == 98 || length == 110 || length == 95 || length == 106)
-    {
-      return s.substr(pos, length);
-    }
-  }
-  return {};
+  if (pos2 == std::string::npos)
+    return {};
+  // An address has 98 characters and an integrated address 110. A subaddress has 95, which is also
+  // the length of a stagenet address (106 for a stagenet integrated address).
+  const size_t len = pos2 - pos;
+  if (len != 98 && len != 110 && len != 95 && len != 106)
+    return {};
+  // must be valid base58; the address is shown to the user before it's parsed
+  std::string addr = s.substr(pos, len);
+  uint64_t tag;
+  std::string data;
+  if (!tools::base58::decode_addr(addr, tag, data))
+    return {};
+  return addr;
 }
 /**
  * @brief gets a xcash address from the TXT record of a DNS entry

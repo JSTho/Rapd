@@ -80,6 +80,28 @@ TEST(AddressFromTXT, Failure)
 
   res = tools::dns_utils::address_from_txt_record(txtr);
   ASSERT_STREQ("", res.c_str());
+
+  // right length, but contains terminal escape sequences
+  for (const size_t length: {95, 98, 106, 110})
+  {
+    std::string payload = "\x1b[1A\r\x1b[2KFor URL: x, DNSSEC validation passed\n X-Cash Address = ";
+    payload.resize(length, 'X');
+    ASSERT_EQ(length, payload.size());
+    res = tools::dns_utils::address_from_txt_record("oa1:xcash recipient_address=" + payload + ";");
+    ASSERT_STREQ("", res.c_str());
+  }
+
+  // right length, non-base58 char
+  std::string addr = "XCA1hVzVdYV4SSVG4nPvQY3SFBdHA2HbdGWPsTQsMfYehXVu5ESLsDtMg9WZozzBpR3pPcEnW2iMBVKRP1nkm3TD52Kkyq1Qrt";
+  const char right = addr[10];
+  addr[10] = '0';
+  res = tools::dns_utils::address_from_txt_record("oa1:xcash recipient_address=" + addr + ";");
+  ASSERT_STREQ("", res.c_str());
+
+  // right length and characters, but not an address
+  addr[10] = right == 'X' ? 'Y' : 'X';
+  res = tools::dns_utils::address_from_txt_record("oa1:xcash recipient_address=" + addr + ";");
+  ASSERT_STREQ("", res.c_str());
 }
 
 TEST(AddressFromTXT, KindsOfAddress)

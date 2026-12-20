@@ -106,42 +106,6 @@ private:
   T t_copy;
 };
 
-int compare_uint64(const MDB_val *a, const MDB_val *b)
-{
-  const uint64_t va = *(const uint64_t *)a->mv_data;
-  const uint64_t vb = *(const uint64_t *)b->mv_data;
-  return (va < vb) ? -1 : va > vb;
-}
-
-int compare_hash32(const MDB_val *a, const MDB_val *b)
-{
-  uint32_t *va = (uint32_t*) a->mv_data;
-  uint32_t *vb = (uint32_t*) b->mv_data;
-  for (int n = 7; n >= 0; n--)
-  {
-    if (va[n] == vb[n])
-      continue;
-    return va[n] < vb[n] ? -1 : 1;
-  }
-
-  return 0;
-}
-
-int compare_string(const MDB_val *a, const MDB_val *b)
-{
-  const char *va = (const char*) a->mv_data;
-  const char *vb = (const char*) b->mv_data;
-  const size_t sz = std::min(a->mv_size, b->mv_size);
-  int ret = strncmp(va, vb, sz);
-  if (ret)
-    return ret;
-  if (a->mv_size < b->mv_size)
-    return -1;
-  if (a->mv_size > b->mv_size)
-    return 1;
-  return 0;
-}
-
 /* DB schema:
  *
  * Table            Key          Data
@@ -236,6 +200,43 @@ inline void lmdb_db_open(MDB_txn* txn, const char* name, int flags, MDB_dbi& dbi
 
 namespace cryptonote
 {
+
+int BlockchainLMDB::compare_uint64(const MDB_val *a, const MDB_val *b)
+{
+  const uint64_t va = *(const uint64_t *)a->mv_data;
+  const uint64_t vb = *(const uint64_t *)b->mv_data;
+  return (va < vb) ? -1 : va > vb;
+}
+
+int BlockchainLMDB::compare_hash32(const MDB_val *a, const MDB_val *b)
+{
+  uint32_t *va = (uint32_t*) a->mv_data;
+  uint32_t *vb = (uint32_t*) b->mv_data;
+  for (int n = 7; n >= 0; n--)
+  {
+    if (va[n] == vb[n])
+      continue;
+    return va[n] < vb[n] ? -1 : 1;
+  }
+
+  return 0;
+}
+
+int BlockchainLMDB::compare_string(const MDB_val *a, const MDB_val *b)
+{
+  const char *va = (const char*) a->mv_data;
+  const char *vb = (const char*) b->mv_data;
+  const size_t sz = std::min(a->mv_size, b->mv_size);
+  int ret = strncmp(va, vb, sz);
+  if (ret)
+    return ret;
+  if (a->mv_size < b->mv_size)
+    return -1;
+  if (a->mv_size > b->mv_size)
+    return 1;
+  return 0;
+}
+
 
 typedef struct mdb_block_info_old
 {

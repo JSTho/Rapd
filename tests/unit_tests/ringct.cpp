@@ -32,6 +32,7 @@
 
 #include <cstdint>
 #include <algorithm>
+#include <limits>
 #include <sstream>
 
 #include "ringct/rctTypes.h"
@@ -1116,6 +1117,28 @@ TEST(ringct, zeroCommitCache)
   ASSERT_EQ(rct::zeroCommit(1000000000), uncachedZeroCommit(1000000000));
   ASSERT_EQ(rct::zeroCommit(3000000000000), uncachedZeroCommit(3000000000000));
   ASSERT_EQ(rct::zeroCommit(900000000000000), uncachedZeroCommit(900000000000000));
+}
+
+TEST(ringct, zeroCommitCacheAllEntries)
+{
+  // every decomposed amount d * 10^k that fits in 64 bits, i.e. every amount the cache can hold
+  ASSERT_EQ(rct::zeroCommit(0), uncachedZeroCommit(0));
+  uint64_t p = 1;
+  for (int k = 0; k < 20; ++k)
+  {
+    for (uint64_t d = 1; d <= 9; ++d)
+    {
+      if (d > std::numeric_limits<uint64_t>::max() / p)
+        break;
+      const uint64_t amount = d * p;
+      ASSERT_EQ(rct::zeroCommit(amount), uncachedZeroCommit(amount)) << "amount " << amount;
+      // neighbours are not in the cache and take the computed path
+      ASSERT_EQ(rct::zeroCommit(amount + 11), uncachedZeroCommit(amount + 11));
+    }
+    if (p > std::numeric_limits<uint64_t>::max() / 10)
+      break;
+    p *= 10;
+  }
 }
 
 TEST(ringct, H)

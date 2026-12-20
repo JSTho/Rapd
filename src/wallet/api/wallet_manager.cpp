@@ -297,8 +297,8 @@ std::string WalletManagerImpl::resolveOpenAlias(const std::string &address, bool
 std::tuple<bool, std::string, std::string, std::string, std::string> WalletManager::checkUpdates(
     const std::string &software,
     std::string subdir,
-    const char *buildtag/* = nullptr*/,
-    const char *current_version/* = nullptr*/)
+    const char *buildtag,
+    const char *current_version)
 {
     if (buildtag == nullptr)
     {

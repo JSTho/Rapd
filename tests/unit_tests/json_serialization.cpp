@@ -13,6 +13,7 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
 #include "serialization/json_object.h"
+#include "rpc/daemon_messages.h"
 
 
 namespace
@@ -93,8 +94,8 @@ namespace
       }
 
       rapidjson::Document doc;
-      doc.Parse(buffer.GetString());
-      if (doc.HasParseError() || !doc.IsObject())
+      doc.Parse(buffer.GetString(), buffer.GetSize());
+      if (doc.HasParseError())
       {
         throw cryptonote::json::PARSE_FAIL();
       }
@@ -222,3 +223,16 @@ TEST(JsonSerialization, BulletproofTransaction)
     EXPECT_EQ(tx_bytes, tx_copy_bytes);
 }
 
+
+TEST(JsonSerialization, StringWithEmbeddedNull)
+{
+    const std::string input{"foo\0bar", 7};
+    EXPECT_EQ(input, test_json(input));
+}
+
+TEST(JsonRpcSerialization, HandlerFromJson)
+{
+  cryptonote::rpc::FullMessage req_full("{\"jsonrpc\":\"2.0\",\"method\":\"get_hashes_fast\",\"params\":[1]}", true);
+  cryptonote::rpc::GetHashesFast::Request request{};
+  EXPECT_THROW(request.fromJson(req_full.getMessage()), cryptonote::json::WRONG_TYPE);
+}

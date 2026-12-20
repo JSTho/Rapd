@@ -57,6 +57,7 @@ set(unit_tests_sources
   hmac_keccak.cpp
   http.cpp
   keccak.cpp
+  lmdb.cpp
   logging.cpp
   main.cpp
   memwipe.cpp
@@ -91,7 +92,8 @@ set(unit_tests_sources
   wallet_storage.cpp
   wipeable_string.cpp
   is_hdd.cpp
-  aligned.cpp)
+  aligned.cpp
+  zmq_rpc.cpp)
 
 set(unit_tests_headers
   unit_tests_utils.h)
@@ -105,7 +107,9 @@ target_link_libraries(unit_tests
     cryptonote_protocol
     cryptonote_core
     blockchain_db
+    lmdb_lib
     rpc
+    daemon_messages
     serialization
     wallet
     p2p
@@ -115,6 +119,9 @@ target_link_libraries(unit_tests
     ${GTEST_LIBRARIES}
     ${CMAKE_THREAD_LIBS_INIT}
     ${EXTRA_LIBRARIES})
+if (EPEE_READLINE)
+  target_link_libraries(unit_tests PRIVATE epee_readline)
+endif()
 set_property(TARGET unit_tests
   PROPERTY
     FOLDER "tests")

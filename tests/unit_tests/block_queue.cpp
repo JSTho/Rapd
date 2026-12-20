@@ -85,3 +85,56 @@ TEST(block_queue, flush_uuid)
   bq.add_blocks(0, 200, uuid1());
   ASSERT_EQ(bq.get_max_block_height(), 399);
 }
+
+TEST(block_queue, reserve_span_same_height_different_hashes)
+{
+  const std::vector<crypto::hash> first_hashes{crypto::rand<crypto::hash>(), crypto::rand<crypto::hash>()};
+  const std::vector<crypto::hash> conflicting_hashes{crypto::rand<crypto::hash>(), crypto::rand<crypto::hash>()};
+
+  for (const auto &connection_id: {uuid1(), uuid2()})
+  {
+    cryptonote::block_queue bq;
+    ASSERT_EQ(bq.reserve_span(100, 101, 2, uuid1(), first_hashes),
+        std::make_pair(uint64_t(100), uint64_t(2)));
+    ASSERT_EQ(bq.reserve_span(100, 101, 2, connection_id, conflicting_hashes),
+        std::make_pair(uint64_t(0), uint64_t(0)));
+
+    std::vector<crypto::hash> hashes;
+    boost::uuids::uuid owner;
+    boost::posix_time::ptime time;
+    ASSERT_EQ(bq.get_next_span_if_scheduled(hashes, owner, time),
+        std::make_pair(uint64_t(100), uint64_t(2)));
+    ASSERT_EQ(owner, uuid1());
+    ASSERT_EQ(hashes, first_hashes);
+    for (const auto &hash: first_hashes)
+      ASSERT_TRUE(bq.requested(hash));
+    for (const auto &hash: conflicting_hashes)
+      ASSERT_FALSE(bq.requested(hash));
+
+    bq.flush_spans(uuid1());
+    ASSERT_EQ(bq.reserve_span(100, 101, 2, connection_id, conflicting_hashes),
+        std::make_pair(uint64_t(100), uint64_t(2)));
+    for (const auto &hash: first_hashes)
+      ASSERT_FALSE(bq.requested(hash));
+    for (const auto &hash: conflicting_hashes)
+      ASSERT_TRUE(bq.requested(hash));
+  }
+}
+
+TEST(block_queue, reserve_span_skips_requested_prefix)
+{
+  const std::vector<crypto::hash> hashes{
+    crypto::rand<crypto::hash>(), crypto::rand<crypto::hash>(),
+    crypto::rand<crypto::hash>(), crypto::rand<crypto::hash>()};
+  cryptonote::block_queue bq;
+
+  ASSERT_EQ(bq.reserve_span(100, 103, 2, uuid1(), hashes),
+      std::make_pair(uint64_t(100), uint64_t(2)));
+  ASSERT_EQ(bq.reserve_span(100, 103, 2, uuid2(), hashes),
+      std::make_pair(uint64_t(102), uint64_t(2)));
+  bq.flush_spans(uuid1());
+  ASSERT_FALSE(bq.requested(hashes[0]));
+  ASSERT_FALSE(bq.requested(hashes[1]));
+  ASSERT_TRUE(bq.requested(hashes[2]));
+  ASSERT_TRUE(bq.requested(hashes[3]));
+}

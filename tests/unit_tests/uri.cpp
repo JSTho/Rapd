@@ -30,8 +30,8 @@
 #include "string_tools.h"
 #include "wallet/wallet2.h"
 
-#define TEST_ADDRESS "9tTLtauaEKSj7xoVXytVH32R1pLZBk4VV4mZFGEh4wkXhDWqw1soPyf3fGixf1kni31VznEZkWNEza9d5TvjWwq5PaohYHC"
-#define TEST_INTEGRATED_ADDRESS "A4A1uPj4qaxj7xoVXytVH32R1pLZBk4VV4mZFGEh4wkXhDWqw1soPyf3fGixf1kni31VznEZkWNEza9d5TvjWwq5acaPMJfMbn3ReTsBpp"
+#define TEST_ADDRESS "XCA1frr67XEf9KP2bY1hYDhYuM948yM9qaYUFg6UKLtYPPeBsg3quQSRqSUucCrLMkLvZvkTRHtEsTrVLaUnnC2Z2TkL5WsGf6"
+#define TEST_INTEGRATED_ADDRESS "XCBzxbp3BAwVR9uaZuPMMh6r2iwfYMepJebgSor2iC6oY2ofXpHFgaK6HNChs1Mtry4veHCiKXvjFbtwnGZGNjsWGkNydzeqzUoXaKrSuzBALB"
 // included payment id: <f612cac0b6cb1cda>
 
 #define PARSE_URI(uri, expected) \
@@ -94,7 +94,7 @@ TEST(uri, resets_outputs)
   std::vector<std::string> unknown_parameters{"old=parameter"};
   tools::wallet2 w(cryptonote::TESTNET);
 
-  ASSERT_TRUE(w.parse_uri("monero:" TEST_ADDRESS, address, payment_id, amount, description, recipient_name, unknown_parameters, error));
+  ASSERT_TRUE(w.parse_uri("xcash:" TEST_ADDRESS, address, payment_id, amount, description, recipient_name, unknown_parameters, error));
   EXPECT_EQ(address, TEST_ADDRESS);
   EXPECT_EQ(amount, 0);
   EXPECT_TRUE(payment_id.empty());

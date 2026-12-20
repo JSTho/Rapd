@@ -71,6 +71,8 @@ services:
         ARGS="$$ARGS --rpc-bind-port 18281"
         ARGS="$$ARGS --zmq-rpc-bind-ip 0.0.0.0"
         ARGS="$$ARGS --zmq-rpc-bind-port 18282"
+        ARGS="$$ARGS --confirm-zmq-rpc-external-bind"
+        ARGS="$$ARGS --restricted-zmq-rpc"
         ARGS="$$ARGS --confirm-external-bind"
         ARGS="$$ARGS --non-interactive"
         ARGS="$$ARGS --restricted-rpc"

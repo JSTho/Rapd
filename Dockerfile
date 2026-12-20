@@ -155,6 +155,8 @@ CMD ["xcashd", \
      "--p2p-bind-port", "58280", \
      "--zmq-rpc-bind-ip", "0.0.0.0", \
      "--zmq-rpc-bind-port", "58282", \
+     "--confirm-zmq-rpc-external-bind", \
+     "--restricted-zmq-rpc", \
      "--restricted-rpc", \
      "--confirm-external-bind", \
      "--log-file", "/data/logs/xcash-daemon.log", \

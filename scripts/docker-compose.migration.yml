@@ -36,6 +36,8 @@ services:
       --rpc-bind-port=58281
       --zmq-rpc-bind-ip=0.0.0.0
       --zmq-rpc-bind-port=58282
+      --confirm-zmq-rpc-external-bind
+      --restricted-zmq-rpc
       --non-interactive
       --confirm-external-bind
       --restricted-rpc
@@ -83,6 +85,8 @@ services:
       --rpc-bind-port=58281
       --zmq-rpc-bind-ip=0.0.0.0
       --zmq-rpc-bind-port=58282
+      --confirm-zmq-rpc-external-bind
+      --restricted-zmq-rpc
       --non-interactive
       --confirm-external-bind
       --restricted-rpc
@@ -132,6 +136,8 @@ services:
       --rpc-bind-port=58281
       --zmq-rpc-bind-ip=0.0.0.0
       --zmq-rpc-bind-port=58282
+      --confirm-zmq-rpc-external-bind
+      --restricted-zmq-rpc
       --non-interactive
       --confirm-external-bind
       --restricted-rpc

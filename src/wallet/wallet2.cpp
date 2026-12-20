@@ -13860,9 +13860,10 @@ size_t wallet2::import_multisig(std::vector<cryptonote::blobdata> blobs, bool re
   std::vector<std::vector<tools::wallet2::multisig_info>> info;
   std::unordered_set<crypto::public_key> seen;
 
-  // what export_multisig() writes for each output
-  const size_t expected_n_partial_key_images = get_account().get_multisig_keys().size();
-  const size_t expected_n_lr = m_multisig_threshold < m_multisig_signers.size() ? m_multisig_threshold - 1 : 1;
+  // what export_multisig() writes for each output: a partial key image per private multisig key, and a signing nonce
+  // for each set of signers the tx creator may pick (Rapd signs MLSAG: one nonce per set, no alpha components)
+  const uint64_t expected_n_partial_key_images = num_priv_multisig_keys_post_setup(m_multisig_threshold, m_multisig_signers.size());
+  const size_t expected_n_lr = tools::combinations_count(m_multisig_signers.size() - m_multisig_threshold, m_multisig_signers.size() - 1);
 
   for (cryptonote::blobdata &data: blobs)
   {

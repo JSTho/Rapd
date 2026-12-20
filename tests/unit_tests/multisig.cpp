@@ -26,6 +26,7 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include "common/combinator.h"
 #include "crypto/crypto.h"
 #include "multisig/multisig.h"
 #include "multisig/multisig_account.h"
@@ -767,6 +768,84 @@ TEST(multisig, import_multisig_validation)
     tools::wallet2::multisig_info bad_entry = valid_entry;
     bad_entry.m_signer = wallets[0].get_multisig_signer_public_key();
     EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(other_signer, bad_entry)}, false));
+  }
+}
+
+// M < N: each signer holds combinations_count(N - M, N - 1) multisig private keys, and export_multisig() writes that
+// many partial key images and as many LR nonce pairs (one per set of signers the tx creator may pick) for each output
+TEST(multisig, import_multisig_validation_2_3)
+{
+  std::vector<tools::wallet2> wallets(3);
+  make_multisig_wallets(wallets, 2);
+
+  wallets[0].decrypt_keys("");
+  wallets[1].decrypt_keys("");
+
+  const size_t n_keys = tools::combinations_count(3 - 2, 3 - 1);
+  ASSERT_EQ(2u, n_keys);
+  ASSERT_EQ(n_keys, wallets[1].get_account().get_multisig_keys().size());
+  const crypto::public_key other_signer = wallets[1].get_multisig_signer_public_key();
+
+  crypto::public_key fake_out_key;
+  ASSERT_TRUE(crypto::secret_key_to_public_key(rct::rct2sk(rct::skGen()), fake_out_key));
+
+  const auto make_lr =
+    [&]() -> tools::wallet2::multisig_info::LR
+    {
+      tools::wallet2::multisig_info::LR lr;
+      const crypto::secret_key k = rct::rct2sk(rct::skGen());
+      crypto::public_key L, R;
+      multisig::generate_multisig_LR(fake_out_key, k, L, R);
+      lr.m_L = rct::pk2rct(L);
+      lr.m_R = rct::pk2rct(R);
+      return lr;
+    };
+
+  tools::wallet2::multisig_info valid_entry;
+  valid_entry.m_signer = other_signer;
+  for (size_t i = 0; i < n_keys; ++i)
+  {
+    crypto::key_image pki;
+    ASSERT_TRUE(multisig::generate_multisig_key_image(wallets[1].get_account().get_keys(), i, fake_out_key, pki));
+    valid_entry.m_partial_key_images.push_back(pki);
+    valid_entry.m_LR.push_back(make_lr());
+  }
+
+  const auto build_blob =
+    [&](const tools::wallet2::multisig_info &entry) -> cryptonote::blobdata
+    {
+      std::vector<tools::wallet2::multisig_info> info{entry};
+      std::stringstream oss;
+      binary_archive<true> ar(oss);
+      EXPECT_TRUE(::serialization::serialize(ar, info));
+
+      const cryptonote::account_public_address &addr = wallets[0].get_account().get_keys().m_account_address;
+      std::string header;
+      header.append((const char *)&addr.m_spend_public_key, sizeof(crypto::public_key));
+      header.append((const char *)&addr.m_view_public_key, sizeof(crypto::public_key));
+      header.append((const char *)&other_signer, sizeof(crypto::public_key));
+
+      return std::string("X-CASH multisig export\001") + wallets[0].encrypt_with_view_secret_key(header + oss.str());
+    };
+
+  // what export_multisig() writes is accepted
+  EXPECT_NO_THROW(wallets[0].import_multisig({build_blob(valid_entry)}, false));
+
+  // one LR nonce pair too few or too many is rejected
+  {
+    tools::wallet2::multisig_info bad_entry = valid_entry;
+    bad_entry.m_LR.pop_back();
+    EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(bad_entry)}, false));
+    bad_entry = valid_entry;
+    bad_entry.m_LR.push_back(make_lr());
+    EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(bad_entry)}, false));
+  }
+
+  // one partial key image too few is rejected
+  {
+    tools::wallet2::multisig_info bad_entry = valid_entry;
+    bad_entry.m_partial_key_images.pop_back();
+    EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(bad_entry)}, false));
   }
 }
 

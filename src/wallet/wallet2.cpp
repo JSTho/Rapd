@@ -226,6 +226,14 @@ namespace
     CHECK_AND_ASSERT_THROW_MES(tx.change_dts.amount <= amount_to_change_address, "Transaction change exceeds the payment to the change address");
   }
 
+  // multisig signing is done in the RingCT signature: a multisig wallet never makes a transaction
+  // without it, and the legacy ring signing code aborts on a key or key image that is not a valid point
+  void sanity_check_multisig_tx_construction_data(const tools::wallet2::tx_construction_data &tx)
+  {
+    sanity_check_tx_construction_data(tx);
+    CHECK_AND_ASSERT_THROW_MES(tx.use_rct, "Multisig transaction is not a RingCT transaction");
+  }
+
   const tools::wallet2::tx_construction_data &get_construction_data(const tools::wallet2::tx_construction_data &tx) { return tx; }
   const tools::wallet2::tx_construction_data &get_construction_data(const tools::wallet2::pending_tx &ptx) { return ptx.construction_data; }
 
@@ -7874,7 +7882,7 @@ bool wallet2::parse_multisig_tx_from_str(std::string multisig_tx_st, multisig_tx
   {
     check_consistent_ins_outs(exported_txs.m_ptx);
     for (const auto &ptx: exported_txs.m_ptx)
-      sanity_check_tx_construction_data(ptx.construction_data);
+      sanity_check_multisig_tx_construction_data(ptx.construction_data);
   }
   catch (const std::exception &e)
   {
@@ -8004,7 +8012,7 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
   THROW_WALLET_EXCEPTION_IF(exported_txs.m_ptx.empty(), error::wallet_internal_error, "No tx found");
   check_consistent_ins_outs(exported_txs.m_ptx);
   for (const auto &ptx: exported_txs.m_ptx)
-    sanity_check_tx_construction_data(ptx.construction_data);
+    sanity_check_multisig_tx_construction_data(ptx.construction_data);
 
   const crypto::public_key local_signer = get_multisig_signer_public_key();
 

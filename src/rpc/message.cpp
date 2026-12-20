@@ -92,9 +92,10 @@ static void validate_id_field(const rapidjson::Value& src)
 
 FullMessage::FullMessage(const std::string& json_string, bool request)
 {
-  // parse the whole buffer: a NUL must not end the document early
-  doc.Parse<rapidjson::kParseIterativeFlag>(json_string.data(), json_string.size());
-  if (doc.HasParseError() || !doc.IsObject())
+  // parse the whole buffer: a NUL must not end the document early, and nothing may follow the document
+  rapidjson::MemoryStream stream{json_string.data(), json_string.size()};
+  doc.ParseStream<rapidjson::kParseIterativeFlag>(stream);
+  if (doc.HasParseError() || stream.Tell() != json_string.size() || !doc.IsObject())
   {
     throw cryptonote::json::PARSE_FAIL();
   }

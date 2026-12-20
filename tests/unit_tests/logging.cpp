@@ -289,10 +289,10 @@ TEST(logging, deadlock)
   // 3. Thread 2 logs
   // 4. Thread 1 grabs inner mutex shared across threads
   // 5. Thread 1 finishes logging
-  std::condition_variable cv1, cv2;
-  std::mutex mutex1, mutex2;
-  std::unique_lock<std::mutex> lock_until_t1_starts_logger(mutex1);
-  std::unique_lock<std::mutex> lock_until_t2_finishes_logging(mutex2);
+  // The two flags are only read and written under state_mutex, so a notification
+  // cannot be lost between a flag check and the wait that follows it.
+  std::mutex state_mutex;
+  std::condition_variable cv;
   bool t1_started_logger = false;
   bool t2_finished_logging = false;
 
@@ -300,10 +300,15 @@ TEST(logging, deadlock)
   {
     const auto thread1_inner_func = [&]() -> std::string
     {
-      t1_started_logger = true;
-      lock_until_t1_starts_logger.unlock();
-      cv1.notify_one();
-      cv2.wait(lock_until_t2_finishes_logging, [&]{return t2_finished_logging;});
+      {
+        std::lock_guard<std::mutex> lock(state_mutex);
+        t1_started_logger = true;
+      }
+      cv.notify_all();
+      {
+        std::unique_lock<std::mutex> lock(state_mutex);
+        cv.wait(lock, [&]{return t2_finished_logging;});
+      }
 
       std::lock_guard<std::mutex> guard(inner_mutex);
       return "world!";
@@ -313,16 +318,21 @@ TEST(logging, deadlock)
 
   const auto thread2_func = [&]
   {
-    cv1.wait(lock_until_t1_starts_logger, [&]{return t1_started_logger;});
+    {
+      std::unique_lock<std::mutex> lock(state_mutex);
+      cv.wait(lock, [&]{return t1_started_logger;});
+    }
 
     {
       std::lock_guard<std::mutex> guard(inner_mutex);
       MGINFO("Hello, world! - Sincerely, thread 2");
     }
 
-    t2_finished_logging = true;
-    lock_until_t2_finishes_logging.unlock();
-    cv2.notify_one();
+    {
+      std::lock_guard<std::mutex> lock(state_mutex);
+      t2_finished_logging = true;
+    }
+    cv.notify_all();
   };
 
   std::thread t1(thread1_func);

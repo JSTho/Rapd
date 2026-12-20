@@ -94,6 +94,9 @@ static bool generate_multisig(uint32_t threshold, uint32_t total, const std::str
       wallets[n].reset(new tools::wallet2(nettype, 1, false));
       wallets[n]->init("");
       wallets[n]->generate(name, pwd_container->password(), rct::rct2sk(rct::skGen()), false, false, create_address_file);
+      // multisig is off by default in wallet2 (the gate is in wallet2 itself in this tree); this tool exists to
+      // make multisig wallets for parties who trust each other, which is the case where enabling it is safe
+      wallets[n]->enable_multisig(true);
     }
 
     // gather the keys

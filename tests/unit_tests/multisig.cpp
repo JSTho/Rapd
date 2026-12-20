@@ -331,3 +331,129 @@ TEST(multisig, import_multisig_validation)
     EXPECT_ANY_THROW(wallets[0].import_multisig({build_blob(other_signer, bad_entry)}, false));
   }
 }
+
+// A multisig wallet signs through the multisig path only. The single-signer path of an unsigned transaction set
+// would take the signing nonce from the set, and output imports belong to that path.
+TEST(multisig, refuses_cold_signing_and_output_import)
+{
+  std::vector<tools::wallet2> wallets(2);
+  make_wallets(wallets, 2);
+  tools::wallet2 &wallet = wallets[0];
+
+  tools::wallet2::unsigned_tx_set unsigned_set;
+  std::vector<tools::wallet2::pending_tx> ptx;
+  tools::wallet2::signed_tx_set signed_set;
+  EXPECT_THROW(wallet.sign_tx(unsigned_set, ptx, signed_set), tools::error::wallet_internal_error);
+
+  const std::tuple<uint64_t, uint64_t, std::vector<tools::wallet2::transfer_details>> outputs{0, 0, {}};
+  EXPECT_THROW(wallet.import_outputs(outputs), tools::error::wallet_internal_error);
+  const std::tuple<uint64_t, uint64_t, std::vector<tools::wallet2::exported_transfer_details>> exported_outputs{0, 0, {}};
+  EXPECT_THROW(wallet.import_outputs(exported_outputs), tools::error::wallet_internal_error);
+}
+
+// A multisig transaction set that is not RingCT would be signed by the legacy ring signature code, which aborts
+// on a key that is not a point. It has to be refused before anything is signed.
+TEST(multisig, refuses_tx_set_without_ringct)
+{
+  std::vector<tools::wallet2> wallets(2);
+  make_wallets(wallets, 2);
+
+  const auto sign_error = [&wallets](bool use_rct) -> std::string
+  {
+    tools::wallet2::multisig_tx_set set;
+    set.m_ptx.resize(1);
+    tools::wallet2::tx_construction_data &cd = set.m_ptx[0].construction_data;
+    cd.sources.resize(1);
+    cd.sources[0].outputs.push_back(std::make_pair(uint64_t(0), rct::ctkey({rct::pkGen(), rct::identity()})));
+    cd.sources[0].real_output = 0;
+    cd.sources[0].amount = 1000;
+    cd.change_dts.amount = 0;
+    cd.use_rct = use_rct;
+    std::vector<crypto::hash> txids;
+    try
+    {
+      wallets[0].sign_multisig_tx(set, txids);
+    }
+    catch (const std::exception &e)
+    {
+      return e.what();
+    }
+    return "signed";
+  };
+
+  EXPECT_NE(std::string::npos, sign_error(false).find("not a RingCT transaction"));
+  // the same set marked as RingCT gets past that check and fails on something else
+  const std::string other_error = sign_error(true);
+  EXPECT_NE("signed", other_error);
+  EXPECT_EQ(std::string::npos, other_error.find("not a RingCT transaction"));
+}
+
+// Checks on unsigned transaction sets (cold signing), kept here with the other transaction set tests.
+namespace
+{
+  // a 32 byte value that is not the encoding of a curve point
+  rct::key invalid_point()
+  {
+    rct::key k = rct::zero();
+    for (unsigned int i = 2; i < 256; ++i)
+    {
+      k.bytes[0] = i;
+      if (!crypto::check_key(rct::rct2pk(k)))
+        return k;
+    }
+    throw std::runtime_error("no invalid point found");
+  }
+
+  // the error an offline wallet gives for an unsigned transaction set with one pre-RingCT transaction
+  // spending from a ring of two keys
+  std::string sign_error(const rct::key &ring_member)
+  {
+    tools::wallet2 wallet;
+    wallet.init("");
+    wallet.set_subaddress_lookahead(1, 1);
+    wallet.generate("", "");
+
+    tools::wallet2::unsigned_tx_set set;
+    set.txes.resize(1);
+    tools::wallet2::tx_construction_data &cd = set.txes[0];
+    cd.sources.resize(1);
+    cryptonote::tx_source_entry &source = cd.sources[0];
+    source.outputs.push_back(std::make_pair(uint64_t(0), rct::ctkey({rct::pkGen(), rct::identity()})));
+    source.outputs.push_back(std::make_pair(uint64_t(1), rct::ctkey({ring_member, rct::identity()})));
+    source.real_output = 0;
+    source.real_out_tx_key = rct::rct2pk(rct::pkGen());
+    source.real_output_in_tx_index = 0;
+    source.amount = 1000;
+    source.rct = false;
+    source.mask = rct::identity();
+    cd.change_dts.amount = 0;
+    cd.unlock_time = 0;
+    cd.use_rct = false;
+    cd.use_bulletproofs = false;
+    cd.subaddr_account = 0;
+
+    std::vector<tools::wallet2::pending_tx> ptx;
+    tools::wallet2::signed_tx_set signed_set;
+    try
+    {
+      wallet.sign_tx(set, ptx, signed_set);
+    }
+    catch (const std::exception &e)
+    {
+      return e.what();
+    }
+    return "signed";
+  }
+}
+
+// The legacy ring signature code aborts the process on a ring member key that is not a point, so a set with
+// such a key must be refused when it is checked, before any signing.
+TEST(unsigned_tx_set, legacy_ring_member_keys_are_checked)
+{
+  EXPECT_NE(std::string::npos, sign_error(invalid_point()).find("invalid ring member public key"));
+
+  // with a valid key the set gets past that check; signing then fails because the output is not the wallet's
+  const std::string other_error = sign_error(rct::pkGen());
+  EXPECT_NE("signed", other_error);
+  EXPECT_EQ(std::string::npos, other_error.find("invalid ring member public key"));
+}

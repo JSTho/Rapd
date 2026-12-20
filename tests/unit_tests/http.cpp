@@ -28,6 +28,8 @@
 
 #include "gtest/gtest.h"
 #include "net/http_auth.h"
+#include "net/http_client.h"
+#include "net/net_parse_helpers.h"
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/join.hpp>
@@ -754,4 +756,32 @@ TEST(HTTP, Add_Field)
   epee::net_utils::http::add_field(str, {"moarbars", "moarfoo"});
 
   EXPECT_STREQ("leading textfoo: bar\r\nbar: foo\r\nmoarbars: moarfoo\r\n", str.c_str());
+}
+
+TEST(HTTP, Parse_Url_Port)
+{
+  epee::net_utils::http::url_content parsed{};
+  EXPECT_TRUE(epee::net_utils::parse_url("http://127.0.0.1:18281/json_rpc", parsed));
+  EXPECT_EQ(18281u, parsed.port);
+  EXPECT_EQ("127.0.0.1", parsed.host);
+  EXPECT_TRUE(epee::net_utils::parse_url("127.0.0.1:65535", parsed));
+  EXPECT_EQ(65535u, parsed.port);
+  EXPECT_TRUE(epee::net_utils::parse_url("http://127.0.0.1", parsed));
+  EXPECT_EQ(0u, parsed.port);
+
+  // a port that does not fit a TCP port, or a 64 bit integer, is an error and not an exception
+  EXPECT_FALSE(epee::net_utils::parse_url("http://127.0.0.1:65536/json_rpc", parsed));
+  EXPECT_FALSE(epee::net_utils::parse_url("http://127.0.0.1:99999999999999999999999999", parsed));
+}
+
+TEST(HTTP, Client_Default_Port)
+{
+  epee::net_utils::http::http_simple_client client;
+  EXPECT_TRUE(client.set_server("http://127.0.0.1", boost::none));
+  EXPECT_EQ("80", client.get_port());
+  EXPECT_TRUE(client.set_server("https://127.0.0.1", boost::none));
+  EXPECT_EQ("443", client.get_port());
+  EXPECT_TRUE(client.set_server("http://127.0.0.1:8080", boost::none));
+  EXPECT_EQ("8080", client.get_port());
+  EXPECT_FALSE(client.set_server("http://127.0.0.1:70000", boost::none));
 }

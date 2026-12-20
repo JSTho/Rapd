@@ -8225,7 +8225,21 @@ static bool check_multisig_rct_data(const rct::rctSig &theirs, const rct::rctSig
     if (!rct::h2d(their_amount, their_ecdh.amount)) { error = "output amount contains superfluous data"; return false; }
     if (!(rct::commit(their_amount, their_ecdh.mask) == theirs.outPk[i].mask)) { error = "output commitment does not match its amount"; return false; }
   }
-  if (rct::is_rct_simple(theirs.type) && !rct::verRctSemanticsSimple(theirs)) { error = "range proofs or balance do not verify"; return false; }
+  if (rct::is_rct_simple(theirs.type))
+  {
+    // bulletproof commitments (V) are not serialized, so a tx set read from its hex or file form has none: restore
+    // them from the output commitments, as expand_transaction_1 does for a transaction parsed from a blob
+    rct::rctSig expanded = theirs;
+    if (rct::is_rct_bulletproof(expanded.type))
+    {
+      if (expanded.p.bulletproofs.size() != 1) { error = "bad number of bulletproofs"; return false; }
+      rct::Bulletproof &bp = expanded.p.bulletproofs[0];
+      bp.V.resize(expanded.outPk.size());
+      for (size_t i = 0; i < expanded.outPk.size(); ++i)
+        bp.V[i] = rct::scalarmultKey(expanded.outPk[i].mask, rct::INV_EIGHT);
+    }
+    if (!rct::verRctSemanticsSimple(expanded)) { error = "range proofs or balance do not verify"; return false; }
+  }
   return true;
 }
 //----------------------------------------------------------------------------------------------------

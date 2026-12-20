@@ -314,6 +314,20 @@ TEST(Serialization, serializes_vector_int64_as_fixed_int)
   ASSERT_EQ(57, blob.size());
 }
 
+TEST(Serialization, deserializes_vector_reserve)
+{
+  std::vector<int64_t> v;
+  string blob;
+
+  tools::write_varint(std::back_inserter(blob), unsigned(100));
+  blob.append(std::string(100, 0));
+
+  ASSERT_LT(v.capacity(), 20);
+  ASSERT_FALSE(serialization::parse_binary(blob, v));
+  ASSERT_LT(v.capacity(), 100); // could fail if lib allocates more in reserve call
+}
+
+
 namespace
 {
   template<typename T>
@@ -931,6 +945,17 @@ TEST(Serialization, portability_outputs)
   ASSERT_TRUE(td2.m_pk_index == 0);
 }
 
+struct unsigned_tx_set
+{
+  std::vector<tools::wallet2::tx_construction_data> txes;
+  tools::wallet2::transfer_container transfers;
+};
+template <class Archive>
+inline void serialize(Archive &a, unsigned_tx_set &x, const boost::serialization::version_type ver)
+{
+  a & x.txes;
+  a & x.transfers;
+}
 #define UNSIGNED_TX_PREFIX "X-CASH unsigned tx set\003"
 TEST(Serialization, portability_unsigned_tx)
 {
@@ -941,7 +966,7 @@ TEST(Serialization, portability_unsigned_tx)
   ASSERT_TRUE(r);
   const size_t magiclen = strlen(UNSIGNED_TX_PREFIX);
   ASSERT_FALSE(strncmp(s.c_str(), UNSIGNED_TX_PREFIX, magiclen));
-  tools::wallet2::unsigned_tx_set exported_txs;
+  unsigned_tx_set exported_txs;
   s = s.substr(magiclen);
   r = false;
   try
@@ -1201,6 +1226,46 @@ TEST(Serialization, portability_signed_tx)
   ASSERT_TRUE(epee::string_tools::pod_to_hex(ki2) == "6c3cd6af97c4070a7aef9b1344e7463e29c7cd245076fdb65da447a34da3ca76");
 }
 
+TEST(Serialization, portable_archive_integer_length)
+{
+  // A well formed archive holding a single 64-bit value, so the last nine bytes
+  // are the value's length byte followed by its eight bytes.
+  std::string buffer;
+  {
+    std::stringstream ss;
+    {
+      boost::archive::portable_binary_oarchive a(ss);
+      const uint64_t value = 0x0102030405060708;
+      a << value;
+    }
+    buffer = ss.str();
+  }
+  ASSERT_LE(9u, buffer.size());
+  const size_t length_pos = buffer.size() - 9;
+  ASSERT_EQ(8, (signed char)buffer[length_pos]);
+
+  {
+    std::stringstream ss(buffer);
+    boost::archive::portable_binary_iarchive a(ss);
+    uint64_t value = 0;
+    a >> value;
+    ASSERT_EQ(uint64_t(0x0102030405060708), value);
+  }
+
+  // 0x80 is the interesting one: negating it in place left it at -128, which is
+  // not greater than maxsize, so it reached load_binary as a length.
+  for (const unsigned length_byte: {0x09u, 0x89u, 0x80u})
+  {
+    SCOPED_TRACE(length_byte);
+    std::string corrupt = buffer;
+    corrupt[length_pos] = (char)length_byte;
+    std::stringstream ss(corrupt);
+    boost::archive::portable_binary_iarchive a(ss);
+    uint64_t value = 0;
+    EXPECT_THROW(a >> value, boost::archive::portable_binary_iarchive_exception);
+  }
+}
+
 TEST(Serialization, adl_free_function)
 {
   std::stringstream ss;
@@ -1246,6 +1311,41 @@ TEST(Serialization, tuple_3_4_backwards_compatibility)
   Tuple4 t4_recovered;
   EXPECT_TRUE(::serialization::parse_binary(serialized, t4_recovered));
   EXPECT_EQ(t4, t4_recovered);
+}
+
+TEST(Serialization, unsigned_tx_set_transfer_count_versions)
+{
+  for (uint32_t version = 0; version <= 2; ++version)
+  {
+    std::ostringstream oss;
+    binary_archive<true> ar(oss);
+    ar.serialize_varint(version);
+    std::vector<tools::wallet2::tx_construction_data> txes;
+    ASSERT_TRUE(::serialization::serialize(ar, txes));
+    if (version == 0)
+    {
+      std::pair<size_t, tools::wallet2::transfer_container> transfers{3, {}};
+      ASSERT_TRUE(::serialization::serialize(ar, transfers));
+    }
+    else if (version == 1)
+    {
+      std::pair<size_t, std::vector<tools::wallet2::exported_transfer_details>> transfers{3, {}};
+      ASSERT_TRUE(::serialization::serialize(ar, transfers));
+    }
+    else
+    {
+      std::tuple<uint64_t, uint64_t, std::vector<tools::wallet2::exported_transfer_details>> transfers{3, 3, {}};
+      ASSERT_TRUE(::serialization::serialize(ar, transfers));
+    }
+
+    tools::wallet2::unsigned_tx_set recovered;
+    ASSERT_TRUE(::serialization::parse_binary(oss.str(), recovered));
+    EXPECT_EQ(version == 2, recovered.has_new_transfers_total);
+    if (version == 0)
+      EXPECT_EQ(3, std::get<1>(recovered.transfers));
+    else
+      EXPECT_EQ(3, std::get<1>(recovered.new_transfers));
+  }
 }
 
 struct Tupler

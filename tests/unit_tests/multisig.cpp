@@ -39,23 +39,23 @@ static const struct
 } test_addresses[] =
 {
   {
-    "9uvjbU54ZJb8j7Dcq1h3F1DnBRkxXdYUX4pbJ7mE3ghM8uF3fKzqRKRNAKYZXcNLqMg7MxjVVD2wKC2PALUwEveGSC3YSWD",
+    "XCA1ZxMb3DbBJPiy9KphQcZC3mTZrDxaxKGZboSdGNJbgME9Yfa7NUuPyaT7c1jWuuihyvBtk3oMHhaFFLyAW7ue8rvBWcWhw3",
     "2dd6e34a234c3e8b5d29a371789e4601e96dee4ea6f7ef79224d1a2d91164c01"
   },
   {
-    "9ywDBAyDbb6QKFiZxDJ4hHZqZEQXXCR5EaYNcndUpqPDeE7rEgs6neQdZnhcDrWbURYK8xUjhuG2mVjJdmknrZbcG7NnbaB",
+    "XCA1mtUYEcNNaXAgtut7oqUQNHuHHvR957BFrF3Qibt9GQ9xoFwVKdJLD3ioMmbcA1Aqoys2WhwnegkMxgBYge362jR2fXsw9p",
     "fac47aecc948ce9d3531aa042abb18235b1df632087c55a361b632ffdd6ede0c"
   },
   {
-    "9t6Hn946u3eah5cuncH1hB5hGzsTUoevtf4SY7MHN5NgJZh2SFWsyVt3vUhuHyRKyrCQvr71Lfc1AevG3BXE11PQFoXDtD8",
+    "XCA1UVT52kiADrFvkaKJ39QpbjtVe22Dt4mesSvkrnTyaq8eLSwtjKRjaPX2aQYTvvRCPuC1A8Jw8UcY6H3XzxLW4398KfztZD",
     "bbd3175ef9fd9f5eefdc43035f882f74ad14c4cf1799d8b6f9001bc197175d02"
   },
   {
-    "9zmAWoNyNPbgnYSm3nJNpAKHm6fCcs3MR94gBWxp9MCDUiMUhyYFfyQETUDLPF7DP6ZsmNo6LRxwPP9VmhHNxKrER9oGigT",
+    "XCA1pMF4hPvhFUYdgT7dT5XvM4FCcKHhNaR8rt4FtCe2AZb5UwASgzRYjndUPiNyyB5MJNidPY9VM4CUrccd7S421Z5Ld4QPyu",
     "f2efae45bef1917a7430cda8fcffc4ee010e3178761aa41d4628e23b1fe2d501"
   },
   {
-    "9ue8NJMg3WzKxTtmjeXzWYF5KmU6dC7LHEt9wvYdPn2qMmoFUa8hJJHhSHvJ46UEwpDyy5jSboNMRaDBKwU54NT42YcNUp5",
+    "XCA1Z6utpngDgJc2WpcxSFXX5Jf5fv11ZjVfLbJYQ9k193D8Epee6aBWW251DsAVWYQV6E6NPcfutbHwPeXZ1WZt6oB5AjceLU",
     "a4cef54ed3fd61cd78a2ceb82ecf85a903ad2db9a86fb77ff56c35c56016280a"
   }
 };
@@ -71,10 +71,11 @@ static void make_wallet(unsigned int idx, tools::wallet2 &wallet)
 
   try
   {
-    wallet.init("", boost::none, 0, true, epee::net_utils::ssl_support_t::e_ssl_support_disabled);
+    wallet.init("");
     wallet.set_subaddress_lookahead(1, 1);
     wallet.generate("", "", spendkey, true, false);
-    ASSERT_TRUE(test_addresses[idx].address == wallet.get_account().get_public_address_str(cryptonote::TESTNET));
+    wallet.enable_multisig(true);
+    ASSERT_EQ(std::string(test_addresses[idx].address), wallet.get_account().get_public_address_str(cryptonote::TESTNET));
     wallet.decrypt_keys("");
     ASSERT_TRUE(test_addresses[idx].spendkey == epee::string_tools::pod_to_hex(wallet.get_account().get_keys().m_spend_secret_key));
     wallet.encrypt_keys("");

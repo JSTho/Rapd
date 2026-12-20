@@ -911,6 +911,8 @@ TEST(multisig, refuses_tx_keys_not_derived_from_inputs)
 {
   std::vector<tools::wallet2> wallets(2);
   make_multisig_wallets(wallets, 2);
+  // the key setup leaves the keys encrypted in memory; signing needs them as the CLI and RPC wallets have them
+  wallets[0].decrypt_keys("");
 
   const auto sign_error = [&wallets](const crypto::secret_key &entropy) -> std::string
   {
@@ -925,6 +927,12 @@ TEST(multisig, refuses_tx_keys_not_derived_from_inputs)
     cd.sources[0].multisig_kLRki.ki = rct::pkGen();
     cd.change_dts.amount = 0;
     cd.use_rct = true;
+    // the frozen output check reads the inputs' key images from the tx
+    cryptonote::txin_to_key in;
+    in.amount = 0;
+    in.key_offsets.push_back(0);
+    in.k_image = rct::rct2ki(cd.sources[0].multisig_kLRki.ki);
+    ptx.tx.vin.push_back(in);
     ptx.multisig_sigs.resize(1);
     ptx.tx_key = rct::rct2sk(rct::skGen());
     ptx.multisig_tx_key_entropy = entropy;

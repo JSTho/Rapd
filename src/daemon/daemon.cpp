@@ -112,7 +112,8 @@ public:
       auto restricted_rpc_port = command_line::get_arg(vm, restricted_rpc_port_arg);
       rpcs.emplace_back(new t_rpc{vm, core, p2p, true, restricted_rpc_port, "restricted", restricted_no_login});
     }
-    else // if --no-zmq specified
+
+    if (command_line::get_arg(vm, daemon_args::arg_zmq_rpc_disabled))
     {
       // Assert that neither --zmq-rpc-bind-port nor --zmq-rpc-bind-ip is specified b/c
       // that does not make semantic sense with --no-zmq.

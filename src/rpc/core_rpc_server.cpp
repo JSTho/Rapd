@@ -2149,7 +2149,7 @@ namespace cryptonote
     PERF_TIMER(on_get_output_distribution);
     if (m_restricted && req.amounts != std::vector<uint64_t>(1, 0))
     {
-      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.code = CORE_RPC_ERROR_CODE_RESTRICTED;
       error_resp.message = "Restricted RPC can only get output distribution for rct outputs. Use your own node.";
       return false;
     }
@@ -2184,6 +2184,13 @@ namespace cryptonote
   bool core_rpc_server::on_get_output_distribution_bin(const COMMAND_RPC_GET_OUTPUT_DISTRIBUTION::request& req, COMMAND_RPC_GET_OUTPUT_DISTRIBUTION::response& res, const connection_context *ctx)
   {
     PERF_TIMER(on_get_output_distribution_bin);
+
+    const bool restricted = m_restricted && ctx;
+    if (restricted && req.amounts != std::vector<uint64_t>(1, 0))
+    {
+      res.status = "Restricted RPC can only get output distribution for rct outputs. Use your own node.";
+      return false;
+    }
 
     res.status = "Failed";
 

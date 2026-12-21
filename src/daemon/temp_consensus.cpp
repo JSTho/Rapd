@@ -172,9 +172,6 @@ t_temp_consensus::t_temp_consensus(
     
     MINFO("DPoS keypair public key (last 32 bytes): " << epee::string_tools::pod_to_hex(expected_pubkey));
     
-    // Debug: print secret key
-    MINFO("DPoS secret key (first 32 bytes): " << epee::string_tools::pod_to_hex(leader_seckey));
-    
     // DPoS uses seed-based keypair generation via libsodium
     // First 32 bytes is a seed, not a raw Ed25519 secret key
     unsigned char libsodium_seckey[64];  // libsodium format: [secret(32)][public(32)]
@@ -216,9 +213,6 @@ t_temp_consensus::t_temp_consensus(
     // Store the original seed (used to derive the keypair)
     // This is what we'll use with crypto_sign_detached later
     memcpy(leader_seckey.data, seed, 32);
-    
-    MINFO("Stored seed for libsodium signing: " << epee::string_tools::pod_to_hex(leader_seckey));
-    MINFO("Full libsodium seckey (64 bytes): " << epee::string_tools::buff_to_hex_nodelimer(std::string((char*)libsodium_seckey, 64)));
     
     // Note: We'll need to use libsodium's crypto_sign_detached with the full 64-byte key
     // for actual block signing, not Monero's crypto::generate_signature

@@ -2565,7 +2565,7 @@ namespace tools
         if (!crypto::ElectrumWords::words_to_bytes(req.seed, recovery_key, language))
         {
           er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
-          er.message = "Electrum-style word list failed verification";
+          er.message = "Mnemonic seed failed verification";
           return false;
         }
 

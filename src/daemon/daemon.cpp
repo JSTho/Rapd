@@ -203,6 +203,10 @@ t_daemon::t_daemon(t_daemon && other)
     mp_internals = std::move(other.mp_internals);
     other.mp_internals.reset(nullptr);
     public_rpc_port = other.public_rpc_port;
+    zmq_rpc_bind_address = std::move(other.zmq_rpc_bind_address);
+    zmq_rpc_bind_port = std::move(other.zmq_rpc_bind_port);
+    zmq_rpc_disabled = other.zmq_rpc_disabled;
+    zmq_rpc_restricted = other.zmq_rpc_restricted;
   }
 }
 
@@ -214,6 +218,10 @@ t_daemon & t_daemon::operator=(t_daemon && other)
     mp_internals = std::move(other.mp_internals);
     other.mp_internals.reset(nullptr);
     public_rpc_port = other.public_rpc_port;
+    zmq_rpc_bind_address = std::move(other.zmq_rpc_bind_address);
+    zmq_rpc_bind_port = std::move(other.zmq_rpc_bind_port);
+    zmq_rpc_disabled = other.zmq_rpc_disabled;
+    zmq_rpc_restricted = other.zmq_rpc_restricted;
   }
   return *this;
 }

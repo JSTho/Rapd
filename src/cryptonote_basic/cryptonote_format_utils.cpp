@@ -158,9 +158,11 @@ namespace cryptonote
   //---------------------------------------------------------------
   bool parse_and_validate_tx_prefix_from_blob(const blobdata& tx_blob, transaction_prefix& tx)
   {
+    TRY_ENTRY();
     binary_archive<false> ba{epee::strspan<std::uint8_t>(tx_blob)};
     bool r = ::serialization::serialize_noeof(ba, tx);
     CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction prefix from blob");
+    CATCH_ENTRY("parse_and_validate_tx_prefix_from_blob", false);
     return true;
   }
   //---------------------------------------------------------------
@@ -181,9 +183,11 @@ namespace cryptonote
   //---------------------------------------------------------------
   bool parse_and_validate_tx_from_blob(const blobdata& tx_blob, transaction& tx, crypto::hash& tx_hash, crypto::hash& tx_prefix_hash)
   {
+    TRY_ENTRY();
     if (!parse_and_validate_tx_from_blob(tx_blob, tx, tx_hash))
       return false;
     get_transaction_prefix_hash(tx, tx_prefix_hash);
+    CATCH_ENTRY("parse_and_validate_tx_from_blob", false);
     return true;
   }
   //---------------------------------------------------------------

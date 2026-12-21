@@ -50,6 +50,7 @@ constexpr auto restricted_histogram_cutoff = std::chrono::hours{3 * 24};
 constexpr size_t restricted_max_txs = 100;
 constexpr size_t restricted_max_key_images = 5000;
 constexpr size_t restricted_max_block_headers = 1000;
+constexpr size_t restricted_max_histogram_amounts = 100;
 }
 
 namespace cryptonote
@@ -276,24 +277,32 @@ namespace rpc
     // if any missing from blockchain, check in tx pool
     if (!missed_vec.empty())
     {
-      // look up only the requested hashes rather than parsing the whole pool for each request
+      // look up only the requested hashes, and leave out the txes this node does not relay
       std::unordered_set<crypto::hash> missed_set(missed_vec.begin(), missed_vec.end());
-      std::vector<crypto::hash> still_missed;
-      for (const crypto::hash& h : missed_set)
+      missed_vec.assign(missed_set.begin(), missed_set.end());
+      std::vector<std::pair<crypto::hash, tx_memory_pool::tx_details>> pool_details;
+
+      m_core.get_pool_transactions_info(missed_vec, pool_details, false);
+
+      for (const auto& entry : pool_details)
       {
-        cryptonote::blobdata tx_blob;
+        const crypto::hash& h = entry.first;
         cryptonote::transaction tx;
-        if (!m_core.get_pool_transaction(h, tx_blob) || !parse_and_validate_tx_from_blob(tx_blob, tx))
+        if (!parse_and_validate_tx_from_blob(entry.second.tx_blob, tx))
         {
-          still_missed.push_back(h);
+          MERROR("Failed to parse tx from txpool");
           continue;
         }
-        found_hashes.push_back(h);
-        found_txs_vec.push_back(std::move(tx));
-        heights.push_back(std::numeric_limits<uint64_t>::max());
-        in_pool.push_back(true);
+
+        if (missed_set.erase(h))
+        {
+          found_hashes.push_back(h);
+          found_txs_vec.push_back(std::move(tx));
+          heights.push_back(std::numeric_limits<uint64_t>::max());
+          in_pool.push_back(true);
+        }
       }
-      missed_vec = std::move(still_missed);
+      missed_vec.assign(missed_set.begin(), missed_set.end());
     }
 
     for (size_t i=0; i < found_hashes.size(); i++)
@@ -724,6 +733,12 @@ namespace rpc
     {
       res.status = Message::STATUS_FAILED;
       res.error_details = "Restricted RPC will not serve histograms on the whole blockchain. Use your own node.";
+      return;
+    }
+    if (m_restricted && amounts > restricted_max_histogram_amounts)
+    {
+      res.status = Message::STATUS_FAILED;
+      res.error_details = "Too many amounts requested in restricted mode";
       return;
     }
 

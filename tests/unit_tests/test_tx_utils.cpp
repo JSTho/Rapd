@@ -34,6 +34,7 @@
 
 #include "common/util.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
+#include "ringct/rctOps.h"
 
 namespace
 {
@@ -272,4 +273,174 @@ TEST(remove_field_from_tx_extra, invalid_varint)
 
   ASSERT_FALSE(cryptonote::remove_field_from_tx_extra(extra, typeid(cryptonote::tx_extra_nonce)));
   ASSERT_EQ(sizeof(extra_arr), extra.size());
+}
+
+namespace
+{
+  // a transaction of the given shape with random contents (it need not verify, only parse)
+  cryptonote::transaction make_shaped_tx(int version, uint8_t rct_type, bool coinbase, size_t n_inputs, size_t n_outputs, size_t ring_size, uint8_t output_tag)
+  {
+    cryptonote::transaction tx;
+    tx.version = version;
+    tx.unlock_time = crypto::rand<uint64_t>() % 1000;
+    if (coinbase)
+    {
+      cryptonote::txin_gen in;
+      in.height = crypto::rand<uint32_t>();
+      tx.vin.push_back(in);
+    }
+    for (size_t i = 0; !coinbase && i < n_inputs; ++i)
+    {
+      cryptonote::txin_to_key in;
+      in.amount = version == 1 ? crypto::rand<uint32_t>() : 0;
+      for (size_t r = 0; r < ring_size; ++r)
+        in.key_offsets.push_back(crypto::rand<uint64_t>() >> (crypto::rand<uint8_t>() % 64));
+      in.k_image = rct::rct2ki(rct::skGen());
+      tx.vin.push_back(in);
+    }
+    for (size_t o = 0; o < n_outputs; ++o)
+    {
+      cryptonote::tx_out out;
+      out.amount = crypto::rand<uint32_t>();
+      if (output_tag == 0x00)
+      {
+        cryptonote::txout_to_script script;
+        script.keys.push_back(rct::rct2pk(rct::pkGen()));
+        script.script = {1, 2, 3};
+        out.target = script;
+      }
+      else if (output_tag == 0x01)
+        out.target = cryptonote::txout_to_scripthash{crypto::rand<crypto::hash>()};
+      else
+        out.target = cryptonote::txout_to_key(rct::rct2pk(rct::pkGen()));
+      tx.vout.push_back(out);
+    }
+    cryptonote::add_tx_pub_key_to_extra(tx, rct::rct2pk(rct::pkGen()));
+    if (version == 1)
+    {
+      if (!coinbase)
+      {
+        tx.signatures.resize(n_inputs);
+        for (auto &sigs: tx.signatures)
+        {
+          sigs.resize(ring_size);
+          for (auto &s: sigs)
+            s = crypto::rand<crypto::signature>();
+        }
+      }
+      return tx;
+    }
+    rct::rctSig &rv = tx.rct_signatures;
+    rv.type = coinbase ? rct::RCTTypeNull : rct_type;
+    if (rv.type == rct::RCTTypeNull)
+      return tx;
+    rv.txnFee = crypto::rand<uint32_t>();
+    rv.ecdhInfo.resize(n_outputs);
+    for (auto &e: rv.ecdhInfo)
+    {
+      e.mask = rct::skGen();
+      e.amount = rct::skGen();
+    }
+    rv.outPk.resize(n_outputs);
+    for (auto &k: rv.outPk)
+      k.mask = rct::pkGen();
+    if (rv.type == rct::RCTTypeSimple)
+      rv.pseudoOuts = rct::keyV(n_inputs, rct::pkGen());
+    if (rv.type == rct::RCTTypeBulletproof)
+    {
+      size_t log_outputs = 0;
+      while ((1u << log_outputs) < n_outputs)
+        ++log_outputs;
+      rct::Bulletproof bp;
+      bp.L = rct::keyV(6 + log_outputs, rct::pkGen());
+      bp.R = rct::keyV(6 + log_outputs, rct::pkGen());
+      rv.p.bulletproofs.push_back(bp);
+      rv.p.pseudoOuts = rct::keyV(n_inputs, rct::pkGen());
+    }
+    else
+    {
+      rv.p.rangeSigs.resize(n_outputs);
+    }
+    const bool simple = rv.type == rct::RCTTypeSimple || rv.type == rct::RCTTypeBulletproof;
+    rv.p.MGs.resize(simple ? n_inputs : 1);
+    for (auto &mg: rv.p.MGs)
+      mg.ss = rct::keyM(ring_size, rct::keyV(simple ? 2 : n_inputs + 1, rct::skGen()));
+    return tx;
+  }
+
+  void check_blob_pruning(const cryptonote::transaction &shaped)
+  {
+    const cryptonote::blobdata blob = cryptonote::t_serializable_object_to_blob(shaped);
+    cryptonote::transaction tx;
+    ASSERT_TRUE(cryptonote::parse_and_validate_tx_from_blob(blob, tx));
+
+    std::stringstream ss;
+    binary_archive<true> ar(ss);
+    ASSERT_TRUE(tx.serialize_base(ar));
+    std::stringstream ps;
+    binary_archive<true> par(ps);
+    ASSERT_TRUE(::serialization::serialize(par, static_cast<cryptonote::transaction_prefix&>(tx)));
+
+    cryptonote::unprunable_summary_t summary;
+    ASSERT_TRUE(cryptonote::get_transaction_unprunable_summary(blob, summary));
+    ASSERT_EQ(tx.version, summary.version);
+    ASSERT_EQ(tx.vin.size(), summary.n_inputs);
+    ASSERT_EQ(tx.vout.size(), summary.n_outputs);
+    ASSERT_EQ(tx.extra.size(), summary.extra_len);
+    ASSERT_EQ(tx.vin[0].type() == typeid(cryptonote::txin_gen), summary.is_coinbase);
+    ASSERT_EQ(ps.str().size(), summary.prefix_size);
+    ASSERT_EQ(ss.str().size(), summary.unprunable_size);
+
+    cryptonote::blobdata pruned = blob;
+    ASSERT_TRUE(cryptonote::prune_transaction_blob(pruned));
+    ASSERT_EQ(ss.str(), pruned);
+
+    // every shorter blob is refused or pruned no longer than itself
+    for (size_t len = 0; len < blob.size(); ++len)
+    {
+      cryptonote::blobdata truncated = blob.substr(0, len);
+      if (cryptonote::prune_transaction_blob(truncated))
+        ASSERT_LE(truncated.size(), len);
+    }
+  }
+}
+
+TEST(prune_transaction_blob, matches_serialize_base)
+{
+  for (size_t n_inputs: {1, 2, 5})
+    for (size_t n_outputs: {1, 2, 3, 16})
+      for (size_t ring_size: {1, 11, 21})
+      {
+        check_blob_pruning(make_shaped_tx(1, 0, false, n_inputs, n_outputs, ring_size, 0x02));
+        for (uint8_t type: {rct::RCTTypeFull, rct::RCTTypeSimple, rct::RCTTypeBulletproof})
+          check_blob_pruning(make_shaped_tx(2, type, false, n_inputs, n_outputs, ring_size, 0x02));
+        check_blob_pruning(make_shaped_tx(2, rct::RCTTypeNull, false, n_inputs, 0, ring_size, 0x02));
+      }
+  for (size_t n_outputs: {1, 2, 16})
+  {
+    check_blob_pruning(make_shaped_tx(1, 0, true, 1, n_outputs, 1, 0x02));
+    check_blob_pruning(make_shaped_tx(2, 0, true, 1, n_outputs, 1, 0x02));
+  }
+  // outputs that parse (in v1 and coinbase transactions) but fail validation
+  check_blob_pruning(make_shaped_tx(1, 0, false, 2, 2, 11, 0x00));
+  check_blob_pruning(make_shaped_tx(1, 0, false, 2, 2, 11, 0x01));
+  check_blob_pruning(make_shaped_tx(1, 0, true, 1, 2, 1, 0x00));
+  check_blob_pruning(make_shaped_tx(2, 0, true, 1, 2, 1, 0x01));
+}
+
+TEST(prune_transaction_blob, refuses_bad_blobs)
+{
+  cryptonote::transaction tx = make_shaped_tx(2, rct::RCTTypeBulletproof, false, 2, 2, 11, 0x02);
+  tx.unlock_time = 0;
+  const cryptonote::blobdata blob = cryptonote::t_serializable_object_to_blob(tx);
+  cryptonote::blobdata good = blob;
+  ASSERT_TRUE(cryptonote::prune_transaction_blob(good));
+  cryptonote::blobdata bad = blob;
+  bad[0] = 3; // version
+  ASSERT_FALSE(cryptonote::prune_transaction_blob(bad));
+  bad = blob;
+  bad[3] = 0x03; // input tag
+  ASSERT_FALSE(cryptonote::prune_transaction_blob(bad));
+  cryptonote::blobdata empty;
+  ASSERT_FALSE(cryptonote::prune_transaction_blob(empty));
 }

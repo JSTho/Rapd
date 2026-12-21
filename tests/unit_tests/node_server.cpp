@@ -508,6 +508,204 @@ TEST(node_server, anonymous_inbound_bind_port)
   EXPECT_FALSE(parse("65536"));
 }
 
+namespace
+{
+  // a core that knows one block, the top that the test names (upstream's test_core of 9cff546df)
+  class sync_top_test_core : public test_core
+  {
+  public:
+    bool have_sync_top = false;
+    crypto::hash sync_top = crypto::null_hash;
+    bool have_block(const crypto::hash& id, int *where = NULL) const
+    {
+      if (have_sync_top && id == sync_top)
+      {
+        if (where)
+          *where = cryptonote::HAVE_BLOCK_MAIN_CHAIN;
+        return true;
+      }
+      return false;
+    }
+    bool have_block_unlocked(const crypto::hash& id, int *where = NULL) const { return have_block(id, where); }
+    void get_blockchain_top(uint64_t& height, crypto::hash& top_id) const
+    {
+      height = 0;
+      top_id = have_sync_top ? sync_top : crypto::null_hash;
+    }
+    void get_blockchain_top(uint64_t& height, crypto::hash& top_id, cryptonote::difficulty_type& cumulative_difficulty) const
+    {
+      get_blockchain_top(height, top_id);
+      cumulative_difficulty = 0;
+    }
+  };
+  typedef nodetool::node_server<cryptonote::t_cryptonote_protocol_handler<sync_top_test_core>> SyncTopServer;
+
+  // (Rapd's peer list has no remove_from_peer_white: upstream's came with pruning)
+  bool remove_white(nodetool::peerlist_manager &peerlist, const nodetool::peerlist_entry &peer)
+  {
+    return peerlist.filter(true, [&peer](const nodetool::peerlist_entry &pe) { return pe.adr == peer.adr; }) == 1;
+  }
+
+  // (Rapd's googletest does not take a lambda inside EXPECT_EQ before C++20: the counts are helpers here)
+  std::ptrdiff_t count_same_host(const std::vector<nodetool::peerlist_entry> &peers, const epee::net_utils::network_address &address)
+  {
+    return std::count_if(peers.begin(), peers.end(), [&](const nodetool::peerlist_entry &peer) { return peer.adr.is_same_host(address); });
+  }
+
+  std::ptrdiff_t count_equal(const std::vector<nodetool::peerlist_entry> &peers, const epee::net_utils::network_address &address)
+  {
+    return std::count_if(peers.begin(), peers.end(), [&](const nodetool::peerlist_entry &peer) { return peer.adr == address; });
+  }
+}
+
+TEST(node_server, timed_sync_delays_anonymous_peerlist_until_synchronized)
+{
+  using context_t = nodetool::p2p_connection_context_t<cryptonote::cryptonote_connection_context>;
+  using timed_sync = nodetool::COMMAND_TIMED_SYNC_T<cryptonote::CORE_SYNC_DATA>;
+
+  sync_top_test_core pr_core;
+  cryptonote::t_cryptonote_protocol_handler<sync_top_test_core> cprotocol(pr_core, nullptr);
+  SyncTopServer server(cprotocol);
+  cprotocol.set_p2p_endpoint(&server);
+  auto& zone = server.add_zone(epee::net_utils::zone::tor);
+
+  const auto our_address = epee::net_utils::network_address{
+    RAPIDLY_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080))};
+  const auto remote_address = epee::net_utils::network_address{
+    RAPIDLY_UNWRAP(net::tor_address::make("zpv4fa3szgel7vf6jdjeugizdclq2vzkelscs2bhbgnlldzzggcen3ad.onion", 18080))};
+  const auto other_address = epee::net_utils::network_address{
+    RAPIDLY_UNWRAP(net::tor_address::make("zbjkbsxc5munw3qusl7j2hpcmikhqocdf4pqhnhtpzw5nt5jrmofptid.onion", 18080))};
+  const auto other_address2 = epee::net_utils::network_address{
+    RAPIDLY_UNWRAP(net::tor_address::make("plowsof3t5hogddwabaeiyrno25efmzfxyro2vligremt7sxpsclfaid.onion", 18080))};
+  zone.set_our_address(our_address);
+
+  auto invoke_timed_sync = [&](const epee::net_utils::network_address& remote, context_t& context) {
+    static_cast<epee::net_utils::connection_context_base&>(context) =
+      epee::net_utils::connection_context_base{boost::uuids::uuid{}, remote, false, false};
+    context.set_state_normal();
+    const timed_sync::request request{};
+    const epee::byte_slice in = epee::serialization::store_t_to_binary(request);
+    epee::byte_stream out;
+    auto& commands = static_cast<epee::levin::levin_commands_handler<context_t>&>(server);
+    EXPECT_EQ(commands.invoke(timed_sync::ID, {in.data(), in.size()}, out, context), 1);
+    timed_sync::response response{};
+    EXPECT_TRUE(epee::serialization::load_t_from_binary(response, {out.data(), out.size()}));
+    return response;
+  };
+
+  context_t empty_context;
+  auto response = invoke_timed_sync(remote_address, empty_context);
+  EXPECT_TRUE(response.local_peerlist_new.empty());
+
+  nodetool::peerlist_entry other_peer{};
+  other_peer.adr = other_address;
+  other_peer.id = 2;
+  // (Rapd shares only white peers that it has seen: those with a last seen time)
+  other_peer.last_seen = time(nullptr);
+  ASSERT_TRUE(zone.m_peerlist.append_with_peer_white(other_peer));
+  nodetool::peerlist_entry other_peer2{};
+  other_peer2.adr = other_address2;
+  other_peer2.id = 4;
+  other_peer2.last_seen = time(nullptr);
+  ASSERT_TRUE(zone.m_peerlist.append_with_peer_white(other_peer2));
+
+  response = invoke_timed_sync(remote_address, empty_context);
+  EXPECT_TRUE(response.local_peerlist_new.empty());
+  EXPECT_TRUE(empty_context.sent_addresses.empty());
+
+  zone.set_our_address(epee::net_utils::network_address{});
+  context_t no_address_context;
+  response = invoke_timed_sync(remote_address, no_address_context);
+  EXPECT_TRUE(response.local_peerlist_new.empty());
+  EXPECT_TRUE(no_address_context.sent_addresses.empty());
+  zone.set_our_address(our_address);
+
+  cprotocol.set_no_sync(true);
+  context_t no_sync_context;
+  response = invoke_timed_sync(remote_address, no_sync_context);
+  EXPECT_EQ(count_same_host(response.local_peerlist_new, our_address), 1);
+  EXPECT_EQ(no_sync_context.sent_addresses.count(other_address) + no_sync_context.sent_addresses.count(other_address2), 2u);
+  cprotocol.set_no_sync(false);
+
+  pr_core.have_sync_top = true;
+  pr_core.sync_top.data[0] = 4;
+  cryptonote::CORE_SYNC_DATA sync_data{};
+  sync_data.current_height = 1;
+  sync_data.top_id = pr_core.sync_top;
+  cryptonote::cryptonote_connection_context sync_context;
+  static_cast<epee::net_utils::connection_context_base&>(sync_context) =
+    epee::net_utils::connection_context_base{boost::uuids::uuid{}, remote_address, false, false};
+  sync_context.set_state_normal();
+  ASSERT_TRUE(cprotocol.process_payload_sync_data(sync_data, sync_context, true));
+
+  response = invoke_timed_sync(remote_address, empty_context);
+  ASSERT_EQ(response.local_peerlist_new.size(), 3u);
+  EXPECT_EQ(count_same_host(response.local_peerlist_new, our_address), 1);
+  EXPECT_EQ(empty_context.sent_addresses.count(other_address) + empty_context.sent_addresses.count(other_address2), 2u);
+  EXPECT_EQ(empty_context.sent_addresses.count(our_address), 1u);
+
+  zone.set_our_address(epee::net_utils::network_address{});
+  context_t synchronized_no_address_context;
+  response = invoke_timed_sync(remote_address, synchronized_no_address_context);
+  ASSERT_EQ(response.local_peerlist_new.size(), 2u);
+  EXPECT_EQ(count_same_host(response.local_peerlist_new, our_address), 0);
+  zone.set_our_address(our_address);
+
+  ASSERT_TRUE(remove_white(zone.m_peerlist, other_peer));
+  ASSERT_TRUE(remove_white(zone.m_peerlist, other_peer2));
+
+  nodetool::peerlist_entry remote_peer{};
+  remote_peer.adr = epee::net_utils::network_address{
+    RAPIDLY_UNWRAP(net::tor_address::make("zpv4fa3szgel7vf6jdjeugizdclq2vzkelscs2bhbgnlldzzggcen3ad.onion", 28080))};
+  remote_peer.id = 1;
+  remote_peer.last_seen = time(nullptr);
+  ASSERT_TRUE(zone.m_peerlist.append_with_peer_white(remote_peer));
+  context_t remote_only_context;
+  response = invoke_timed_sync(remote_address, remote_only_context);
+  ASSERT_EQ(response.local_peerlist_new.size(), 1u);
+  EXPECT_EQ(response.local_peerlist_new.front().adr, remote_peer.adr);
+  EXPECT_EQ(count_same_host(response.local_peerlist_new, our_address), 0);
+
+  ASSERT_TRUE(remove_white(zone.m_peerlist, remote_peer));
+  ASSERT_TRUE(zone.m_peerlist.append_with_peer_white(other_peer));
+  context_t sent_context;
+  sent_context.sent_addresses.insert(other_address);
+  response = invoke_timed_sync(remote_address, sent_context);
+  EXPECT_TRUE(response.local_peerlist_new.empty());
+
+  ASSERT_TRUE(remove_white(zone.m_peerlist, other_peer));
+  nodetool::peerlist_entry our_peer{};
+  our_peer.adr = epee::net_utils::network_address{
+    RAPIDLY_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 28080))};
+  our_peer.id = 3;
+  our_peer.last_seen = time(nullptr);
+  ASSERT_TRUE(zone.m_peerlist.append_with_peer_white(our_peer));
+  context_t our_only_context;
+  response = invoke_timed_sync(remote_address, our_only_context);
+  EXPECT_TRUE(response.local_peerlist_new.empty());
+
+  ASSERT_TRUE(remove_white(zone.m_peerlist, our_peer));
+  ASSERT_TRUE(zone.m_peerlist.append_with_peer_white(other_peer));
+  context_t mixed_context;
+  response = invoke_timed_sync(remote_address, mixed_context);
+  ASSERT_EQ(response.local_peerlist_new.size(), 2u);
+  EXPECT_EQ(count_equal(response.local_peerlist_new, our_address), 1);
+  EXPECT_EQ(count_equal(response.local_peerlist_new, other_address), 1);
+
+  response = invoke_timed_sync(remote_address, mixed_context);
+  EXPECT_TRUE(response.local_peerlist_new.empty());
+
+  auto& i2p_zone = server.add_zone(epee::net_utils::zone::i2p);
+  const auto i2p_our_address = epee::net_utils::network_address{
+    RAPIDLY_UNWRAP(net::i2p_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopn.b32.i2p:18080"))};
+  const auto i2p_remote_address = epee::net_utils::network_address{
+    RAPIDLY_UNWRAP(net::i2p_address::make("xmrto2bturnore26xmrto2bturnore26xmrto2bturnore26xmr2.b32.i2p:18080"))};
+  i2p_zone.set_our_address(i2p_our_address);
+  context_t i2p_context;
+  response = invoke_timed_sync(i2p_remote_address, i2p_context);
+  EXPECT_TRUE(response.local_peerlist_new.empty());
+}
+
 TEST(node_server, pending_pingbacks_shutdown)
 {
   const auto reserve_and_stop = [] {

@@ -43,6 +43,13 @@ namespace
 {
   struct test_levin_connection_context : public epee::net_utils::connection_context_base
   {
+    static constexpr int limited_command = 32343;
+    static constexpr std::size_t limited_command_max = 100;
+
+    static std::size_t get_max_bytes(int command) noexcept
+    {
+      return command == limited_command ? limited_command_max : static_cast<std::size_t>(-1);
+    }
   };
 
   typedef epee::levin::async_protocol_handler_config<test_levin_connection_context> test_levin_protocol_handler_config;
@@ -657,4 +664,67 @@ TEST_F(test_levin_protocol_handler__hanle_recv_with_invalid_data, handles_bad_cb
   prepare_buf();
 
   ASSERT_FALSE(m_conn->m_protocol_handler.handle_recv(m_buf.data(), m_buf.size()));
+}
+
+namespace
+{
+  // fragments carrying an inner header for test_levin_connection_context::limited_command
+  // with `declared` bytes, followed by `actual` payload bytes, split in two
+  std::string limited_command_fragments(std::uint64_t declared, std::size_t actual)
+  {
+    const epee::levin::bucket_head2 inner = epee::levin::make_header(
+      test_levin_connection_context::limited_command, declared, LEVIN_PACKET_REQUEST, false
+    );
+    std::string out(reinterpret_cast<const char*>(std::addressof(inner)), sizeof(inner));
+    out.append(actual, 'f');
+    return out;
+  }
+}
+
+TEST_F(test_levin_protocol_handler__hanle_recv_with_invalid_data, fragment_limited_to_declared_size)
+{
+  // more payload than the command allows, but the inner header declares less: the handler
+  // gets only the declared bytes, so the per-command limit holds for reassembled messages
+  const std::string fragments = limited_command_fragments(50, 150);
+
+  m_req_head.m_command = 0;
+  m_req_head.m_flags = SWAP32LE(LEVIN_PACKET_BEGIN);
+  m_in_data = fragments.substr(0, 100);
+  m_req_head.m_cb = SWAP64LE(m_in_data.size());
+  prepare_buf();
+  ASSERT_TRUE(m_conn->m_protocol_handler.handle_recv(m_buf.data(), m_buf.size()));
+  ASSERT_EQ(0u, m_commands_handler.notify_counter());
+
+  m_req_head.m_flags = SWAP32LE(LEVIN_PACKET_END);
+  m_in_data = fragments.substr(100);
+  m_req_head.m_cb = SWAP64LE(m_in_data.size());
+  prepare_buf();
+  ASSERT_TRUE(m_conn->m_protocol_handler.handle_recv(m_buf.data(), m_buf.size()));
+
+  ASSERT_EQ(1u, m_commands_handler.notify_counter());
+  ASSERT_EQ(0u, m_commands_handler.invoke_counter());
+  ASSERT_EQ(test_levin_connection_context::limited_command, m_commands_handler.last_command());
+  ASSERT_EQ(std::string(50, 'f'), m_commands_handler.last_in_buf());
+}
+
+TEST_F(test_levin_protocol_handler__hanle_recv_with_invalid_data, fragment_over_command_limit)
+{
+  const std::string fragments = limited_command_fragments(
+    test_levin_connection_context::limited_command_max + 1, test_levin_connection_context::limited_command_max + 1
+  );
+
+  m_req_head.m_command = 0;
+  m_req_head.m_flags = SWAP32LE(LEVIN_PACKET_BEGIN);
+  m_in_data = fragments.substr(0, 100);
+  m_req_head.m_cb = SWAP64LE(m_in_data.size());
+  prepare_buf();
+  ASSERT_TRUE(m_conn->m_protocol_handler.handle_recv(m_buf.data(), m_buf.size()));
+
+  m_req_head.m_flags = SWAP32LE(LEVIN_PACKET_END);
+  m_in_data = fragments.substr(100);
+  m_req_head.m_cb = SWAP64LE(m_in_data.size());
+  prepare_buf();
+  ASSERT_FALSE(m_conn->m_protocol_handler.handle_recv(m_buf.data(), m_buf.size()));
+  ASSERT_EQ(0u, m_commands_handler.notify_counter());
+  ASSERT_EQ(0u, m_commands_handler.invoke_counter());
 }

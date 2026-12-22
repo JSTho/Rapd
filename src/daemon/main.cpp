@@ -28,6 +28,8 @@
 //
 // Parts of this file are originally copyright (c) 2012-2013 The Cryptonote developers
 
+#include <cstring>
+
 #include "common/command_line.h"
 #include "common/scoped_message_writer.h"
 #include "common/password.h"
@@ -39,6 +41,7 @@
 #include "daemon/executor.h"
 #include "daemonizer/daemonizer.h"
 #include "misc_log_ex.h"
+#include "memwipe.h"
 #include "net/parse.h"
 #include "p2p/net_node.h"
 #include "rpc/core_rpc_server.h"
@@ -139,6 +142,47 @@ bool isFat32(const wchar_t* root_path)
 }
 #endif
 
+#ifndef _WIN32
+// Overwrites the delegate's secret key where it was given on the command line. The arguments of a process
+// can be read by every user of the machine (/proc/<pid>/cmdline, ps) for as long as it runs, and a delegate's
+// daemon runs for months. The parsed value is kept in the variables map. Not done on Windows, where the
+// arguments are not read from this memory and the service installer still needs them.
+void wipe_secret_key_from_argv(int argc, char const * argv[], const po::options_description& options)
+{
+  for (int i = 1; i < argc; ++i)
+  {
+    char *arg = const_cast<char*>(argv[i]);
+    // boost may consume "--" as the preceding option's value.
+    if (std::strcmp(arg, "--") == 0)
+      continue;
+    if (arg[0] != '-' || arg[1] != '-')
+      continue;
+
+    char *name = arg + 2;
+    char *separator = std::strchr(name, '=');
+    const std::string option_name(name, separator ? separator - name : std::strlen(name));
+    const po::option_description *option = nullptr;
+    try
+    {
+      // the parser takes an unambiguous beginning of a name for the name
+      option = options.find_nothrow(option_name, true);
+    }
+    catch (const po::ambiguous_option&)
+    {
+      continue;
+    }
+    if (!option || option->long_name() != cryptonote::arg_xcash_dpops_delegates_secret_key.name)
+      continue;
+
+    char *value = separator ? separator + 1 : nullptr;
+    if (!separator && i + 1 < argc && argv[i + 1][0] != '-')
+      value = const_cast<char*>(argv[++i]);
+    if (value)
+      memwipe(value, std::strlen(value));
+  }
+}
+#endif
+
 int main(int argc, char const * argv[])
 {
   // iniltize the random number generator
@@ -212,6 +256,9 @@ int main(int argc, char const * argv[])
 
       return true;
     });
+#ifndef _WIN32
+    wipe_secret_key_from_argv(argc, argv, all_options);
+#endif
     if (!ok) return 1;
 
     if (command_line::get_arg(vm, command_line::arg_help))

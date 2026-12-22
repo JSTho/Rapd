@@ -259,23 +259,21 @@ bool temp_consensus_leader_service::generate_block(uint64_t slot_timestamp)
   size_t extra_size_with_placeholder = bl.miner_tx.extra.size();
   MINFO("DEBUG: miner_tx.extra size WITH placeholder: " << extra_size_with_placeholder);
   
-  if (!remove_field_from_tx_extra(bl.miner_tx.extra, typeid(tx_extra_nonce)))
+  // remove_field_from_tx_extra cannot take the placeholder out: add_extra_nonce_to_tx_extra writes its
+  // length (170) as one byte, which is no valid varint, so the template's extra does not parse. The reader
+  // of the original XCash software ignored a failed varint read, took the placeholder for a 42 byte nonce
+  // followed by padding, and removing the nonce and then the padding left the tx public key alone. That
+  // extra is built here directly. The padding get_block_template may add for size alignment goes with it;
+  // it must be gone before signing because the verifier will not have it.
+  bl.miner_tx.extra.clear();
+  if (!add_tx_pub_key_to_extra(bl.miner_tx.extra, tx_pub_key))
   {
-    MWARNING("Failed to remove placeholder nonce from miner tx extra (may not exist)");
-  }
-  
-  size_t extra_size_after_nonce = bl.miner_tx.extra.size();
-  MINFO("DEBUG: miner_tx.extra size after removing nonce: " << extra_size_after_nonce);
-  
-  // Also remove padding - it was added by get_block_template for size alignment
-  // Padding must be removed before signing because verifier won't have it
-  if (!remove_field_from_tx_extra(bl.miner_tx.extra, typeid(tx_extra_padding)))
-  {
-    MWARNING("Failed to remove padding from miner tx extra (may not exist)");
+    MERROR("Failed to rebuild miner tx extra without the placeholder");
+    return false;
   }
   
   size_t extra_size_without_placeholder = bl.miner_tx.extra.size();
-  MINFO("DEBUG: miner_tx.extra size after removing padding: " << extra_size_without_placeholder);
+  MINFO("DEBUG: miner_tx.extra size after removing placeholder and padding: " << extra_size_without_placeholder);
   MINFO("DEBUG: Removed " << (extra_size_with_placeholder - extra_size_without_placeholder) << " bytes total (nonce + padding)");
   
   // Step 6: Serialize block to blob BEFORE signing (to ensure consistent state)

@@ -272,6 +272,14 @@ uint64_t WalletManagerImpl::networkDifficulty()
     return ires.difficulty;
 }
 
+// XCash removed mining from the daemon ("remove most mining code") and with it the bodies of the four mining
+// calls below, but left them declared in the interface, so no program could link the wallet API library.
+// They report what the removed code reported when the daemon does not answer the mining RPC: not mining.
+double WalletManagerImpl::miningHashRate()
+{
+    return 0.0;
+}
+
 uint64_t WalletManagerImpl::blockTarget()
 {
     cryptonote::COMMAND_RPC_GET_INFO::request ireq;
@@ -280,6 +288,21 @@ uint64_t WalletManagerImpl::blockTarget()
     if (!epee::net_utils::invoke_http_json("/getinfo", ireq, ires, m_http_client))
         return 0;
     return ires.target;
+}
+
+bool WalletManagerImpl::isMining()
+{
+    return false;
+}
+
+bool WalletManagerImpl::startMining(const std::string &address, uint32_t threads, bool background_mining, bool ignore_battery)
+{
+    return false;
+}
+
+bool WalletManagerImpl::stopMining()
+{
+    return false;
 }
 
 std::string WalletManagerImpl::resolveOpenAlias(const std::string &address, bool &dnssec_valid) const

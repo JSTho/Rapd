@@ -1,26 +1,29 @@
-packages:=boost openssl libevent zeromq cppzmq zlib expat ldns unbound cppzmq libiconv qt hidapi
-native_packages := native_ccache
+native_packages :=
+packages := boost openssl zeromq unbound sodium
 
-darwin_native_packages = native_biplist native_ds_store native_mac_alias
-darwin_packages = sodium-darwin
+wallet_native_packages := native_protobuf
+wallet_packages = protobuf
 
-linux_packages = eudev libusb
-
-ifeq ($(build_tests),ON)
-packages += gtest
+ifneq ($(host_os),android)
+wallet_packages += libusb
 endif
 
-ifeq ($(host_os),linux)
-packages += unwind
-packages += sodium
+ifneq ($(host_os),freebsd)
+ifneq ($(host_os),android)
+wallet_packages += hidapi
+endif
 endif
 
-ifeq ($(host_os),mingw32)
-packages += icu4c
-packages += sodium
-endif
+linux_native_packages :=
+linux_packages :=
+
+freebsd_native_packages := freebsd_base
+freebsd_packages :=
 
 ifneq ($(build_os),darwin)
-darwin_native_packages += native_cctools native_cdrkit native_libdmg-hfsplus
+darwin_native_packages := darwin_sdk
 endif
+darwin_packages :=
 
+android_native_packages := android_ndk
+android_packages :=

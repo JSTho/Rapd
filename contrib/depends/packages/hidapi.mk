@@ -1,27 +1,30 @@
 package=hidapi
-$(package)_version=0.13.1
+$(package)_version=0.16.0
 $(package)_download_path=https://github.com/libusb/hidapi/archive/refs/tags
 $(package)_file_name=$(package)-$($(package)_version).tar.gz
-$(package)_sha256_hash=476a2c9a4dc7d1fc97dd223b84338dbea3809a84caea2dcd887d9778725490e3
-$(package)_linux_dependencies=libusb eudev
-$(package)_patches=missing_win_include.patch
+$(package)_sha256_hash=bc599d295792fe515778f19ce86a49760b0ea5fc114e5258245d470609632bbf
+$(package)_linux_dependencies=libusb
+
+# -DHIDAPI_NO_ICONV=ON
+#
+#   `FindIconv.cmake` in CMake 3.16 fails to detect iconv for riscv64, arm, and aarch64 linux targets.
+#   Disable it if we're not building in a release environment.
 
 define $(package)_set_vars
-$(package)_config_opts=--enable-static --disable-shared
-$(package)_config_opts+=--prefix=$(host_prefix)
-$(package)_config_opts_linux+=libudev_LIBS="-L$(host_prefix)/lib -ludev"
-$(package)_config_opts_linux+=libudev_CFLAGS=-I$(host_prefix)/include
-$(package)_config_opts_linux+=libusb_LIBS="-L$(host_prefix)/lib -lusb-1.0"
-$(package)_config_opts_linux+=libusb_CFLAGS=-I$(host_prefix)/include/libusb-1.0
-$(package)_config_opts_linux+=--with-pic
+  $(package)_config_opts := -DBUILD_SHARED_LIBS=OFF
+  $(package)_config_opts += -DHIDAPI_WITH_HIDRAW=OFF
+  ifeq ($(GUIX_ENVIRONMENT),)
+  $(package)_config_opts += -DHIDAPI_NO_ICONV=ON
+  endif
 endef
 
+# Remove blobs
 define $(package)_preprocess_cmds
-  patch -p1 < $($(package)_patch_dir)/missing_win_include.patch && ./bootstrap
+  rm -rf documentation testgui windows/test/data m4
 endef
 
 define $(package)_config_cmds
-  $($(package)_autoconf) AR_FLAGS=$($(package)_arflags)
+  $($(package)_cmake) .
 endef
 
 define $(package)_build_cmds
@@ -31,8 +34,3 @@ endef
 define $(package)_stage_cmds
   $(MAKE) DESTDIR=$($(package)_staging_dir) install
 endef
-
-define $(package)_postprocess_cmds
-  rm lib/*.la
-endef
-

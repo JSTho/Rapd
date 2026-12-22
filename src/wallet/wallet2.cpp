@@ -8653,7 +8653,7 @@ std::string wallet2::save_multisig_tx(multisig_tx_set txs)
   for (auto &ptx: txs.m_ptx)
   {
     for (auto &e: ptx.construction_data.sources)
-      e.multisig_kLRki.k = rct::zero();
+      memwipe(&e.multisig_kLRki.k, sizeof(e.multisig_kLRki.k));
   }
 
   for (auto &ptx: txs.m_ptx)
@@ -8986,7 +8986,8 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
     for (size_t idx: ptx.construction_data.selected_transfers)
       THROW_WALLET_EXCEPTION_IF(!seen_transfers.insert(idx).second, error::wallet_internal_error,
           "The same input is spent by more than one transaction in this set: refusing to sign");
-  std::unordered_set<rct::key> used_k;
+  // hashes of the nonces: the set outlives the signing loop, and a hash gives nothing away
+  std::unordered_set<crypto::hash> used_k;
 
   // sign the transactions
   for (size_t n = 0; n < exported_txs.m_ptx.size(); ++n)
@@ -9050,15 +9051,19 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
         ptx.tx.rct_signatures = sig.sigs;
 
         rct::keyV k;
+        rct::key skey = rct::zero();
+        const epee::scope_guard wiper([&]() { memwipe(k.data(), k.size() * sizeof(k[0])); memwipe(&skey, sizeof(skey)); });
+
+        // no reallocation, which would leave copies of the nonces behind
+        k.reserve(sd.selected_transfers.size());
         for (size_t idx: sd.selected_transfers)
         {
           k.push_back(get_multisig_k(idx, sig.used_L));
           // a nonce used for two different challenges reveals the signer's key share
-          THROW_WALLET_EXCEPTION_IF(!used_k.insert(k.back()).second, error::wallet_internal_error,
+          THROW_WALLET_EXCEPTION_IF(!used_k.insert(crypto::cn_fast_hash(k.back().bytes, sizeof(k.back().bytes))).second, error::wallet_internal_error,
               "A multisig nonce would be used twice: refusing to sign");
         }
 
-        rct::key skey = rct::zero();
         for (const auto &msk: get_account().get_multisig_keys())
         {
           crypto::public_key pmsk = get_multisig_signing_public_key(msk);

@@ -377,14 +377,13 @@ std::string address_from_txt_record(const std::string& s)
   auto pos2 = s.find(";", pos);
   if (pos2 != std::string::npos)
   {
-    // length of address == 98, we can at least validate that much here
-    if (pos2 - pos == 98)
+    // An address has 98 characters and an integrated address 110. A subaddress has 95, which is also
+    // the length of a stagenet address (106 for a stagenet integrated address). We can at least
+    // validate that much here; the caller parses the address itself.
+    const auto length = pos2 - pos;
+    if (length == 98 || length == 110 || length == 95 || length == 106)
     {
-      return s.substr(pos, 98);
-    }
-    else if (pos2 - pos == 110) // length of address == 110 --> integrated address
-    {
-      return s.substr(pos, 110);
+      return s.substr(pos, length);
     }
   }
   return {};

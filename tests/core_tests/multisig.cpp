@@ -277,7 +277,7 @@ bool gen_multisig_tx_validation_base::generate_with(std::vector<test_event_entry
         if (used_L.find(account_L[msidx][tdidx][lr]) == used_L.end())
         {
           used_L.insert(account_L[msidx][tdidx][lr]);
-          MDEBUG("Adding L " << account_L[msidx][tdidx][lr] << " (for k " << account_k[msidx][tdidx][lr] << ")");
+          MDEBUG("Adding L " << account_L[msidx][tdidx][lr] << " (for k " << crypto::secret_key_explicit_print_ref{account_k[msidx][tdidx][lr]} << ")");
           MDEBUG("Adding R " << account_R[msidx][tdidx][lr]);
           rct::addKeys((rct::key&)kLRki.L, kLRki.L, rct::pk2rct(account_L[msidx][tdidx][lr]));
           rct::addKeys((rct::key&)kLRki.R, kLRki.R, rct::pk2rct(account_R[msidx][tdidx][lr]));

@@ -1756,6 +1756,66 @@ std::string wallet2::get_subaddress_label(const cryptonote::subaddress_index& in
   return m_subaddress_labels[index.major][index.minor];
 }
 //----------------------------------------------------------------------------------------------------
+// A daemon in restricted mode answers at most 100 transactions and 5000 key images per request
+// (RESTRICTED_TRANSACTIONS_COUNT and RESTRICTED_SPENT_KEY_IMAGES_COUNT in rpc/core_rpc_server.cpp), so a
+// list that can be longer is asked in slices. Both functions make at least one request, return false when
+// a request got no reply, and stop at the first reply that is not OK or holds another number of entries
+// than asked: res then holds the status of that reply and fewer entries than the caller asked for.
+bool wallet2::get_transactions_in_slices(const std::vector<std::string> &txs_hashes, cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response &res)
+{
+  const size_t SLICE_SIZE = 100;
+  res = cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response();
+  res.txs.reserve(txs_hashes.size());
+  size_t offset = 0;
+  do
+  {
+    const size_t n = std::min<size_t>(SLICE_SIZE, txs_hashes.size() - offset);
+    cryptonote::COMMAND_RPC_GET_TRANSACTIONS::request req = AUTO_VAL_INIT(req);
+    cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response slice = AUTO_VAL_INIT(slice);
+    req.txs_hashes.assign(txs_hashes.begin() + offset, txs_hashes.begin() + offset + n);
+    req.decode_as_json = false;
+    req.prune = false; // the full blob is needed to check the transaction hash
+    {
+      const boost::lock_guard<boost::recursive_mutex> lock{m_daemon_rpc_mutex};
+      if (!invoke_http_json("/gettransactions", req, slice, rpc_timeout))
+        return false;
+    }
+    res.status = slice.status;
+    res.missed_tx.insert(res.missed_tx.end(), slice.missed_tx.begin(), slice.missed_tx.end());
+    if (slice.status != CORE_RPC_STATUS_OK || slice.txs.size() != n)
+      return true;
+    std::move(slice.txs.begin(), slice.txs.end(), std::back_inserter(res.txs));
+    offset += n;
+  } while (offset < txs_hashes.size());
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::is_key_image_spent_in_slices(const std::vector<std::string> &key_images, cryptonote::COMMAND_RPC_IS_KEY_IMAGE_SPENT::response &res)
+{
+  const size_t SLICE_SIZE = 1000;
+  res = cryptonote::COMMAND_RPC_IS_KEY_IMAGE_SPENT::response();
+  res.spent_status.reserve(key_images.size());
+  size_t offset = 0;
+  do
+  {
+    const size_t n = std::min<size_t>(SLICE_SIZE, key_images.size() - offset);
+    cryptonote::COMMAND_RPC_IS_KEY_IMAGE_SPENT::request req = AUTO_VAL_INIT(req);
+    cryptonote::COMMAND_RPC_IS_KEY_IMAGE_SPENT::response slice = AUTO_VAL_INIT(slice);
+    req.key_images.assign(key_images.begin() + offset, key_images.begin() + offset + n);
+    {
+      const boost::lock_guard<boost::recursive_mutex> lock{m_daemon_rpc_mutex};
+      if (!invoke_http_json("/is_key_image_spent", req, slice, rpc_timeout))
+        return false;
+    }
+    res.status = slice.status;
+    if (slice.status != CORE_RPC_STATUS_OK || slice.spent_status.size() != n)
+      return true;
+    res.spent_status.insert(res.spent_status.end(), slice.spent_status.begin(), slice.spent_status.end());
+    offset += n;
+  } while (offset < key_images.size());
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
 wallet2::tx_entry_data wallet2::get_tx_entries(const std::unordered_set<crypto::hash> &txids)
 {
   tx_entry_data tx_entries;
@@ -13083,26 +13143,22 @@ bool wallet2::check_reserve_proof(const cryptonote::account_public_address &addr
   crypto::cn_fast_hash(prefix_data.data(), prefix_data.size(), prefix_hash);
 
   // fetch txes from daemon
-  COMMAND_RPC_GET_TRANSACTIONS::request gettx_req;
+  std::vector<std::string> txs_hashes;
   COMMAND_RPC_GET_TRANSACTIONS::response gettx_res;
+  txs_hashes.reserve(proofs.size());
   for (size_t i = 0; i < proofs.size(); ++i)
-    gettx_req.txs_hashes.push_back(epee::string_tools::pod_to_hex(proofs[i].txid));
-  gettx_req.decode_as_json = false;
-  gettx_req.prune = false;
-  m_daemon_rpc_mutex.lock();
-  bool ok = invoke_http_json("/gettransactions", gettx_req, gettx_res, rpc_timeout);
-  m_daemon_rpc_mutex.unlock();
+    txs_hashes.push_back(epee::string_tools::pod_to_hex(proofs[i].txid));
+  bool ok = get_transactions_in_slices(txs_hashes, gettx_res);
   THROW_WALLET_EXCEPTION_IF(!ok || gettx_res.txs.size() != proofs.size(),
     error::wallet_internal_error, "Failed to get transaction from daemon");
 
   // check spent status
-  COMMAND_RPC_IS_KEY_IMAGE_SPENT::request kispent_req;
+  std::vector<std::string> key_images;
   COMMAND_RPC_IS_KEY_IMAGE_SPENT::response kispent_res;
+  key_images.reserve(proofs.size());
   for (size_t i = 0; i < proofs.size(); ++i)
-    kispent_req.key_images.push_back(epee::string_tools::pod_to_hex(proofs[i].key_image));
-  m_daemon_rpc_mutex.lock();
-  ok = invoke_http_json("/is_key_image_spent", kispent_req, kispent_res, rpc_timeout);
-  m_daemon_rpc_mutex.unlock();
+    key_images.push_back(epee::string_tools::pod_to_hex(proofs[i].key_image));
+  ok = is_key_image_spent_in_slices(key_images, kispent_res);
   THROW_WALLET_EXCEPTION_IF(!ok || kispent_res.spent_status.size() != proofs.size(),
     error::wallet_internal_error, "Failed to get key image spent status from daemon");
 
@@ -13645,9 +13701,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
   if(check_spent)
   {
     PERF_TIMER(import_key_images_RPC);
-    m_daemon_rpc_mutex.lock();
-    bool r = invoke_http_json("/is_key_image_spent", req, daemon_resp, rpc_timeout);
-    m_daemon_rpc_mutex.unlock();
+    bool r = is_key_image_spent_in_slices(req.key_images, daemon_resp);
     THROW_WALLET_EXCEPTION_IF(!r, error::no_connection_to_daemon, "is_key_image_spent");
     THROW_WALLET_EXCEPTION_IF(daemon_resp.status == CORE_RPC_STATUS_BUSY, error::daemon_busy, "is_key_image_spent");
     THROW_WALLET_EXCEPTION_IF(daemon_resp.status != CORE_RPC_STATUS_OK, error::is_key_image_spent_error, get_rpc_status(m_trusted_daemon, daemon_resp.status));
@@ -13721,19 +13775,15 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
   if (check_spent)
   {
     // query outgoing txes
-    COMMAND_RPC_GET_TRANSACTIONS::request gettxs_req;
+    std::vector<std::string> spent_txs_hashes;
     COMMAND_RPC_GET_TRANSACTIONS::response gettxs_res;
-    gettxs_req.decode_as_json = false;
-    gettxs_req.prune = false;
-    gettxs_req.txs_hashes.reserve(spent_txids.size());
+    spent_txs_hashes.reserve(spent_txids.size());
     for (const crypto::hash& spent_txid : spent_txids)
-      gettxs_req.txs_hashes.push_back(epee::string_tools::pod_to_hex(spent_txid));
+      spent_txs_hashes.push_back(epee::string_tools::pod_to_hex(spent_txid));
 
 
     PERF_TIMER_START(import_key_images_E);
-    m_daemon_rpc_mutex.lock();
-    bool r = invoke_http_json("/gettransactions", gettxs_req, gettxs_res, rpc_timeout);
-    m_daemon_rpc_mutex.unlock();
+    bool r = get_transactions_in_slices(spent_txs_hashes, gettxs_res);
     THROW_WALLET_EXCEPTION_IF(!r, error::no_connection_to_daemon, "gettransactions");
     THROW_WALLET_EXCEPTION_IF(gettxs_res.status == CORE_RPC_STATUS_BUSY, error::daemon_busy, "gettransactions");
     THROW_WALLET_EXCEPTION_IF(gettxs_res.txs.size() != spent_txids.size(), error::wallet_internal_error,

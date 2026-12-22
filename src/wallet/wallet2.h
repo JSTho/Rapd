@@ -1581,6 +1581,8 @@ private:
     const crypto::chacha_key get_cache_key();
     size_t get_transfer_details(const crypto::key_image &ki) const;
     tx_entry_data get_tx_entries(const std::unordered_set<crypto::hash> &txids);
+    bool get_transactions_in_slices(const std::vector<std::string> &txs_hashes, cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response &res);
+    bool is_key_image_spent_in_slices(const std::vector<std::string> &key_images, cryptonote::COMMAND_RPC_IS_KEY_IMAGE_SPENT::response &res);
     void sort_scan_tx_entries(std::vector<process_tx_entry_t> &unsorted_tx_entries);
     void process_scan_txs(const tx_entry_data &txs_to_scan, const tx_entry_data &txs_to_reprocess, const std::unordered_set<crypto::hash> &tx_hashes_to_reprocess, detached_blockchain_data &dbd);
     void write_background_sync_wallet(const epee::wipeable_string &wallet_password, const epee::wipeable_string &background_cache_password);

@@ -40,6 +40,7 @@ class TransferTest():
         self.reset()
         self.create()
         self.mine()
+        self.check_tip_template()
         self.check_txpool()
 
     def reset(self):
@@ -63,7 +64,7 @@ class TransferTest():
         daemon = Daemon()
         wallet = Wallet()
 
-        daemon.generateblocks('42ey1afDFnn4886T7196doS9GPMzexD9gXpsZJDwVjeRVdFCSoHnv7KPbBeGpzJBzHRCAs9UxqeoyFQMYbqSWYTfJJQAWDm', 80)
+        daemon.generateblocks('XCA1UoxzXku3DCnubWiv1CBDBJWTCUcvTAZnE9ioE7pUMiqwXpce7GX5kfyaW4X8V523Rkyoa9NQ6LWj2DrEX7cE2PDLpfZP8A', 80)
         wallet.refresh()
 
     def create_txes(self, address, ntxes):
@@ -72,7 +73,10 @@ class TransferTest():
         daemon = Daemon()
         wallet = Wallet()
 
-        dst = {'address': address, 'amount': 1000000000000}
+        # more than one block reward and less than two: right after a block, the first transaction then spends
+        # the change of the transfer mined in that block, which is the newest output of a chain that still has
+        # fewer outputs than the wallet asks for when it picks a ring
+        dst = {'address': address, 'amount': 400000000000}
 
         txes = {}
         for i in range(ntxes):
@@ -80,6 +84,28 @@ class TransferTest():
           txes[res.tx_hash] = res
 
         return txes
+
+    def check_tip_template(self):
+        print('Checking templates for the main chain tip')
+        daemon = Daemon()
+        wallet = Wallet()
+        address = 'XCA1UoxzXku3DCnubWiv1CBDBJWTCUcvTAZnE9ioE7pUMiqwXpce7GX5kfyaW4X8V523Rkyoa9NQ6LWj2DrEX7cE2PDLpfZP8A'
+        destination = 'XCA1hHiTfwB7VYGeuu4Npp86qCjkBYPf1g6dQj1ovJwBZxDRnPxKSyQjhVTL22p5bACTEMjEepu8eaUrtk6P5VEh6cwoBZ38np'
+
+        wallet.transfer([{'address': destination, 'amount': 400000000000}])
+        daemon.generateblocks(address, 1)
+        wallet.refresh()
+
+        # the block template takes no explicit tip here, so only the template for the current tip is checked
+        empty_template = daemon.getblocktemplate(address)
+        txes = self.create_txes(destination, 5)
+        tip = daemon.get_info().top_block_hash
+        normal = daemon.getblocktemplate(address)
+
+        assert normal.prev_hash == tip
+        assert normal.height == empty_template.height
+        assert normal.expected_reward == empty_template.expected_reward + sum(tx.fee for tx in txes.values())
+        daemon.flush_txpool()
 
     def check_empty_pool(self):
         daemon = Daemon()
@@ -115,7 +141,7 @@ class TransferTest():
 
         self.check_empty_pool()
 
-        txes = self.create_txes('46r4nYSevkfBUMhuykdK3gQ98XDqDTYW1hNLaXNvjpsJaSbNtdXh1sKMsdVgqkaihChAzEy29zEDPMR3NHQvGoZCLGwTerK', 5)
+        txes = self.create_txes('XCA1hHiTfwB7VYGeuu4Npp86qCjkBYPf1g6dQj1ovJwBZxDRnPxKSyQjhVTL22p5bACTEMjEepu8eaUrtk6P5VEh6cwoBZ38np', 5)
 
         res = daemon.get_info()
         assert res.tx_pool_size == txpool_size + 5
@@ -232,7 +258,7 @@ class TransferTest():
         assert len(res.transactions) == txpool_size - 2
 
         print('Mining transactions')
-        daemon.generateblocks('42ey1afDFnn4886T7196doS9GPMzexD9gXpsZJDwVjeRVdFCSoHnv7KPbBeGpzJBzHRCAs9UxqeoyFQMYbqSWYTfJJQAWDm', 1)
+        daemon.generateblocks('XCA1UoxzXku3DCnubWiv1CBDBJWTCUcvTAZnE9ioE7pUMiqwXpce7GX5kfyaW4X8V523Rkyoa9NQ6LWj2DrEX7cE2PDLpfZP8A', 1)
         res = daemon.get_transaction_pool()
         assert not 'transactions' in res or len(res.transactions) == txpool_size - 5
         res = daemon.get_transaction_pool_hashes()

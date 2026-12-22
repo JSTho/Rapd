@@ -10,7 +10,11 @@ import os
 import time
 
 USAGE = 'usage: functional_tests_rpc.py <python> <srcdir> <builddir> [<tests-to-run> | all]'
-DEFAULT_TESTS = ['daemon_info', 'blockchain', 'wallet_address', 'integrated_address', 'mining', 'transfer', 'txpool', 'multisig', 'cold_signing', 'sign_message', 'proofs', 'get_output_distribution']
+DEFAULT_TESTS = [
+  'address_book', 'bans', 'blockchain', 'cold_signing', 'daemon_info', 'get_output_distribution',
+  'http_digest_auth', 'integrated_address', 'k_anonymity', 'multisig', 'p2p', 'proofs',
+  'sign_message', 'transfer', 'txpool', 'uri', 'validate_address', 'wallet'
+]
 try:
   python = sys.argv[1]
   srcdir = sys.argv[2]
@@ -34,25 +38,62 @@ try:
 except:
   tests = DEFAULT_TESTS
 
-N_MONERODS = 1
-N_WALLETS = 4
+# a main offline xcashd, does most of the tests
+# an xcashd behind a proxy that refuses every connection (no test uses it here: it keeps the indexes as in Monero's suite)
+# two local online xcashds connected to each other
+# an offline xcashd with RPC login and a restricted RPC port
+N_XCASHDS = 5
 
-monerod_base = [builddir + "/bin/monerod", "--regtest", "--fixed-difficulty", "1", "--offline", "--p2p-bind-port", "monerod_p2p_port", "--rpc-bind-port", "monerod_rpc_port", "--zmq-rpc-bind-port", "monerod_zmq_port", "--zmq-pub", "monerod_zmq_pub", "--non-interactive", "--disable-dns-checkpoints", "--check-updates", "disabled", "--rpc-ssl", "disabled", "--log-level", "1"]
-wallet_base = [builddir + "/bin/monero-wallet-rpc", "--wallet-dir", builddir + "/functional-tests-directory", "--rpc-bind-port", "wallet_port", "--disable-rpc-login", "--rpc-ssl", "disabled", "--daemon-ssl", "disabled", "--daemon-port", "18180", "--log-level", "1"]
+# 4 wallets connected to the main offline xcashd
+# 1 wallet connected to the first local online xcashd
+# 1 offline wallet
+# 1 wallet with RPC login, connected to the xcashd with RPC login
+N_WALLETS = 7
+
+WALLET_DIRECTORY = builddir + "/functional-tests-directory"
+FUNCTIONAL_TESTS_DIRECTORY = builddir + "/tests/functional_tests"
+# generateblocks submits the block template as it is, without searching for a nonce, so only difficulty 1 works
+DIFFICULTY = 1
+
+xcashd_base = [builddir + "/bin/xcashd", "--regtest", "--fixed-difficulty", str(DIFFICULTY), "--p2p-bind-port", "xcashd_p2p_port", "--rpc-bind-port", "xcashd_rpc_port", "--zmq-rpc-bind-port", "xcashd_zmq_port", "--zmq-pub", "xcashd_zmq_pub", "--non-interactive", "--disable-dns-checkpoints", "--rpc-ssl", "disabled", "--data-dir", "xcashd_data_dir", "--log-level", "1", "--rpc-max-connections-per-private-ip", "100", "--rpc-max-connections", "100"]
+
+xcashd_extra = [
+  ["--offline"],
+  ["--proxy", "127.0.0.1:1", "--no-sync"],
+  ["--add-exclusive-node", "127.0.0.1:18283"],
+  ["--add-exclusive-node", "127.0.0.1:18282"],
+  ["--rpc-login", "md5_lover:Z1ON0101", "--rpc-restricted-bind-port", "18194", "--disable-md5", "--offline"],
+]
+wallet_base = [builddir + "/bin/xcash-wallet-rpc", "--wallet-dir", WALLET_DIRECTORY, "--rpc-bind-port", "wallet_port", "--rpc-ssl", "disabled", "--daemon-ssl", "disabled", "--log-level", "1"]
+wallet_extra = [
+  ["--daemon-port", "18180", "--disable-rpc-login"],
+  ["--daemon-port", "18180", "--disable-rpc-login"],
+  ["--daemon-port", "18180", "--disable-rpc-login"],
+  ["--daemon-port", "18180", "--disable-rpc-login"],
+  ["--daemon-port", "18182", "--disable-rpc-login", "--no-dns"],
+  ["--offline", "--disable-rpc-login"],
+  ["--daemon-port", "18184", "--daemon-login", "md5_lover:Z1ON0101", "--rpc-login", "kyle:reveille", "--disable-md5"],
+]
+
+os.makedirs(WALLET_DIRECTORY, exist_ok = True)
 
 command_lines = []
 processes = []
 outputs = []
 ports = []
 
-for i in range(N_MONERODS):
-  command_lines.append([str(18180+i) if x == "monerod_rpc_port" else str(18280+i) if x == "monerod_p2p_port" else str(18380+i) if x == "monerod_zmq_port" else "tcp://127.0.0.1:" + str(18480+i) if x == "monerod_zmq_pub" else x for x in monerod_base])
-  outputs.append(open(builddir + '/tests/functional_tests/monerod' + str(i) + '.log', 'a+'))
+for i in range(N_XCASHDS):
+  command_lines.append([str(18180+i) if x == "xcashd_rpc_port" else str(18280+i) if x == "xcashd_p2p_port" else str(18380+i) if x == "xcashd_zmq_port" else "tcp://127.0.0.1:" + str(18480+i) if x == "xcashd_zmq_pub" else builddir + "/functional-tests-directory/xcashd" + str(i) if x == "xcashd_data_dir" else x for x in xcashd_base])
+  if i < len(xcashd_extra):
+    command_lines[-1] += xcashd_extra[i]
+  outputs.append(open(FUNCTIONAL_TESTS_DIRECTORY + '/xcashd' + str(i) + '.log', 'a+'))
   ports.append(18180+i)
 
 for i in range(N_WALLETS):
   command_lines.append([str(18090+i) if x == "wallet_port" else x for x in wallet_base])
-  outputs.append(open(builddir + '/tests/functional_tests/wallet' + str(i) + '.log', 'a+'))
+  if i < len(wallet_extra):
+    command_lines[-1] += wallet_extra[i]
+  outputs.append(open(FUNCTIONAL_TESTS_DIRECTORY + '/wallet' + str(i) + '.log', 'a+'))
   ports.append(18090+i)
 
 print('Starting servers...')
@@ -62,6 +103,12 @@ try:
     PYTHONPATH += ':'
   PYTHONPATH += srcdir + '/../../utils/python-rpc'
   os.environ['PYTHONPATH'] = PYTHONPATH
+  os.environ['WALLET_DIRECTORY'] = WALLET_DIRECTORY
+  os.environ['FUNCTIONAL_TESTS_DIRECTORY'] = FUNCTIONAL_TESTS_DIRECTORY
+  os.environ['SOURCE_DIRECTORY'] = srcdir
+  os.environ['PYTHONIOENCODING'] = 'utf-8'
+  os.environ['DIFFICULTY'] = str(DIFFICULTY)
+
   for i in range(len(command_lines)):
     #print('Running: ' + str(command_lines[i]))
     processes.append(subprocess.Popen(command_lines[i], stdout = outputs[i]))
@@ -94,6 +141,9 @@ for port in ports:
       break
     delay = .1
 
+# online daemons need some time to connect to peers to be ready
+time.sleep(2)
+
 PASS = []
 FAIL = []
 for test in tests:
@@ -124,6 +174,6 @@ for p in processes:
 if len(FAIL) == 0:
   print('Done, ' + str(len(PASS)) + '/' + str(len(tests)) + ' tests passed')
 else:
-  print('Done, ' + str(len(FAIL)) + '/' + str(len(tests)) + ' tests failed: ' + string.join(FAIL, ', '))
+  print('Done, ' + str(len(FAIL)) + '/' + str(len(tests)) + ' tests failed: ' + ', '.join(FAIL))
 
 sys.exit(0 if len(FAIL) == 0 else 1)

@@ -1210,3 +1210,70 @@ class Wallet(object):
             'id': '0'
         }
         return self.rpc.send_json_rpc_request(get_default_fee_priority)
+
+    def vote(self, delegate_data):
+        vote = {
+            'method': 'vote',
+            'jsonrpc': '2.0',
+            'params': {
+                'delegate_data': delegate_data,
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(vote)
+
+    def revote(self):
+        revote = {
+            'method': 'revote',
+            'jsonrpc': '2.0',
+            'params': {
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(revote)
+
+    def vote_status(self):
+        vote_status = {
+            'method': 'vote_status',
+            'jsonrpc': '2.0',
+            'params': {
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(vote_status)
+
+    def delegate_register(self, delegate_name, delegate_IP_address, delegates_public_key):
+        delegate_register = {
+            'method': 'delegate_register',
+            'jsonrpc': '2.0',
+            'params': {
+                'delegate_name': delegate_name,
+                'delegate_IP_address': delegate_IP_address,
+                'delegates_public_key': delegates_public_key,
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(delegate_register)
+
+    def delegate_update(self, item, value):
+        delegate_update = {
+            'method': 'delegate_update',
+            'jsonrpc': '2.0',
+            'params': {
+                'item': item,
+                'value': value,
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(delegate_update)
+
+    def delegate_recover(self, domain_name):
+        delegate_recover = {
+            'method': 'delegate_recover',
+            'jsonrpc': '2.0',
+            'params': {
+                'domain_name': domain_name,
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(delegate_recover)

@@ -43,6 +43,7 @@ class MessageSigningTest():
       self.create()
       self.check_signing(False)
       self.check_signing(True)
+      self.check_view_only_signing()
 
     def create(self):
         print('Creating wallets')
@@ -51,8 +52,8 @@ class MessageSigningTest():
             'peeled mixture ionic radar utopia puddle buying illness nuns gadget river spout cavernous bounced paradise drunk looking cottage jump tequila melting went winter adjust spout',
         ]
         self.address = [
-            '42ey1afDFnn4886T7196doS9GPMzexD9gXpsZJDwVjeRVdFCSoHnv7KPbBeGpzJBzHRCAs9UxqeoyFQMYbqSWYTfJJQAWDm',
-            '44Kbx4sJ7JDRDV5aAhLJzQCjDz2ViLRduE3ijDZu3osWKBjMGkV1XPk4pfDUMqt1Aiezvephdqm6YD19GKFD9ZcXVUTp6BW',
+            'XCA1UoxzXku3DCnubWiv1CBDBJWTCUcvTAZnE9ioE7pUMiqwXpce7GX5kfyaW4X8V523Rkyoa9NQ6LWj2DrEX7cE2PDLpfZP8A',
+            'XCA1ZmfsC8RfVkUZ8JUmeLXZoSGZ4EyTx6mrfkDUazq5361xT7VQsp7ZugqtNJamRQYBXF8jf3Sq1Z2ETh4jMpnnA4yBXMZHiL',
         ]
         self.wallet = [None, None]
         for i in range(2):
@@ -93,6 +94,23 @@ class MessageSigningTest():
                 assert not res.good
                 res = self.wallet[i].verify(message, address[0], signature + 'x')
                 assert not res.good
+
+    def check_view_only_signing(self):
+        view_only = Wallet(idx = 2)
+        try: view_only.close_wallet()
+        except: pass
+        view_key = self.wallet[0].query_key('view_key').key
+        view_only.generate_from_keys(address = self.address[0], viewkey = view_key)
+        subaddress_index = view_only.create_address().address_index
+
+        # messages are signed with the spend key only, which a view-only wallet does not have
+        for index in [0, subaddress_index]:
+            try:
+                view_only.sign('foo', address_index = index)
+            except AssertionError as error:
+                assert 'message signing key' in str(error)
+            else:
+                assert False, 'signing without the requested private key succeeded'
 
 if __name__ == '__main__':
     MessageSigningTest().run_test()

@@ -73,14 +73,6 @@ namespace crypto
   }
 }
 
-namespace crypto
-{
-  namespace ElectrumWords
-  {
-    std::vector<const Language::Base*> get_language_list();
-  }
-}
-
 namespace
 {
   uint32_t create_checksum_index(const std::vector<epee::wipeable_string> &word_list,

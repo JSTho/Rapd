@@ -9939,12 +9939,19 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
 
       if (num_outs <= requested_outputs_count)
       {
+        // the outputs of a known ring are in the list already: asking for them a second time would make
+        // this section longer than requested_outputs_count, the length the reply is read with below
         for (uint64_t i = 0; i < num_outs; i++)
+        {
+          if (seen_indices.find(i) != seen_indices.end())
+            continue;
           add_output_to_lists({amount, i});
+          ++num_found;
+        }
         // duplicate to make up shortfall: this will be caught after the RPC call,
         // so we can also output the amounts for which we can't reach the required
         // mixin after checking the actual unlockedness
-        for (uint64_t i = num_outs; i < requested_outputs_count; ++i)
+        for (uint64_t i = num_found; i < requested_outputs_count; ++i)
           add_output_to_lists({amount, num_outs - 1});
       }
       else

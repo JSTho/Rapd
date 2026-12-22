@@ -66,5 +66,5 @@ complete -c xcash-wallet-rpc -l disable-md5 -d "Disable MD5 algorithm for HTTP D
 complete -c xcash-wallet-rpc -l no-initial-sync -d "Skips the initial sync before listening for connections"
 complete -c xcash-wallet-rpc -l rpc-max-connections-per-public-ip -r -d "Max RPC connections permitted per public IPv4 address or shared across a public IPv6 /64 subnet. Default: 3"
 complete -c xcash-wallet-rpc -l rpc-max-connections-per-private-ip -r -d "Max RPC connections per private and localhost IP permitted. Default: 25"
-complete -c xcash-wallet-rpc -l rpc-max-connections -r -d "Max RPC connections permitted. Default: 100"
+complete -c xcash-wallet-rpc -l rpc-max-connections -r -d "Max RPC connections permitted; clients on this machine can use as many more as one private IP is permitted. Default: 100"
 complete -c xcash-wallet-rpc -l rpc-response-soft-limit -r -d "Max response bytes that can be queued, enforced at next response attempt. Default: 26214400"

@@ -126,10 +126,16 @@ namespace net_utils
 			bool after_init_connection()
 			{
 				// refuse the connection when the total, or this host's share, is used up
-				const bool is_private = m_conn_context.m_remote_address.is_loopback() || m_conn_context.m_remote_address.is_local();
+				const bool is_loopback = m_conn_context.m_remote_address.is_loopback();
+				const bool is_private = is_loopback || m_conn_context.m_remote_address.is_local();
 				const std::string host = get_rpc_connection_limit_key(m_conn_context.m_remote_address);
 				CRITICAL_REGION_LOCAL(m_config.m_lock);
-				if (m_config.m_max_connections <= m_config.m_connection_count)
+				// Clients on this machine have a reserve beyond the total, as large as the share of one private
+				// address. A delegate's daemon serves the public and the delegate software on the same port:
+				// connections held from outside up to the total must not leave the programs on the machine
+				// itself without an answer.
+				const std::size_t max_connections = m_config.m_max_connections + (is_loopback ? m_config.m_max_private_ip_connections : 0);
+				if (max_connections <= m_config.m_connection_count)
 					return false;
 				const auto elem = m_config.m_connections.find(host);
 				if (elem != m_config.m_connections.end() && (is_private ? m_config.m_max_private_ip_connections : m_config.m_max_public_ip_connections) <= elem->second)

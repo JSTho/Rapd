@@ -2548,7 +2548,7 @@ namespace cryptonote
 
   const command_line::arg_descriptor<std::size_t> core_rpc_server::arg_rpc_max_connections = {
       "rpc-max-connections"
-    , "Max RPC connections permitted"
+    , "Max RPC connections permitted; clients on this machine can use as many more as one private IP is permitted"
     , DEFAULT_RPC_MAX_CONNECTIONS
   };
 

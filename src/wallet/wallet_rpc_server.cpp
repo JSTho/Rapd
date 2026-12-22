@@ -5192,88 +5192,20 @@ namespace tools
 
 void sync_minutes_and_seconds(const int SETTINGS)
 {
-  // Variables
-  std::time_t current_date_and_time;
-  std::tm* current_UTC_date_and_time;
-
   if (SETTINGS == 0)
   {
     std::cout << "Waiting until the next valid data interval, this will be less than 5 minutes. Please leave the wallet open until this time and you receive a confirmation";
-
-    do
-    {
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      current_date_and_time = std::time(0);
-      current_UTC_date_and_time = std::gmtime(&current_date_and_time);
-    } while (current_UTC_date_and_time->tm_min % BLOCK_TIME != 2 && current_UTC_date_and_time->tm_min % BLOCK_TIME != 3);  
   }
   else
   {
     std::cout << "Sending the vote at the beginning of the hour. Please leave the wallet open until this time and you receive a confirmation";
-
-    do
-    {
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      current_date_and_time = std::time(0);
-      current_UTC_date_and_time = std::gmtime(&current_date_and_time);
-    } while (current_UTC_date_and_time->tm_min != 3); 
   }
 
-  // wait a random amount of time, so all messages from delegates that have been waiting dont get sent at the same time
-  std::this_thread::sleep_for(std::chrono::milliseconds(rand() % (SOCKET_CONNECTION_MAXIMUM_BUFFER_SETTINGS - SOCKET_CONNECTION_MINIMUM_BUFFER_SETTINGS + 1) + SOCKET_CONNECTION_MINIMUM_BUFFER_SETTINGS));
-  return;
+  // wait for the minutes in which the block verifiers take the message, then a random 5 to 10 seconds
+  xcash_net::wait_for_valid_data_time(SETTINGS);
 }
 
 
-
-std::string get_current_block_verifiers_list()
-{
-  // structures
-  struct network_data_nodes_list {
-    std::string network_data_nodes_public_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes public address
-    std::string network_data_nodes_IP_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes IP address
-};
-
-  // Variables
-  std::string string = "";
-  struct network_data_nodes_list network_data_nodes_list; // The network data nodes
-  std::size_t count = 0;
-  int random_network_data_node;
-  int network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT];
-
-  // define macros
-  #define MESSAGE "{\r\n \"message_settings\": \"NODE_TO_NETWORK_DATA_NODES_GET_CURRENT_BLOCK_VERIFIERS_LIST\",\r\n}"
-
-  // initialize the network_data_nodes_list struct
-  INITIALIZE_NETWORK_DATA_NODES_LIST_STRUCT;
-
-  // send the message to a random network data node
-  for (count = 0; string.find("|") == std::string::npos && count < NETWORK_DATA_NODES_AMOUNT; count++)
-  {
-    // check if they need to reset the network_data_nodes_array
-    if (network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT-1] != 0)
-    {
-      std::fill(network_data_nodes_array, network_data_nodes_array+NETWORK_DATA_NODES_AMOUNT, 0);
-    }
-
-    do
-    {
-      // get a random network data node
-      random_network_data_node = (int)(rand() % NETWORK_DATA_NODES_AMOUNT + 1);
-    } while (std::any_of(std::begin(network_data_nodes_array), std::end(network_data_nodes_array), [&](int number){return number == random_network_data_node;}));
-
-    network_data_nodes_array[count] = random_network_data_node;
-
-    // get the block verifiers list from the network data node
-    string = send_and_receive_data(network_data_nodes_list.network_data_nodes_IP_address[random_network_data_node-1],MESSAGE);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-  }
-
-  return count == NETWORK_DATA_NODES_AMOUNT || string.find("\"block_verifiers_IP_address_list\": \"") == std::string::npos ? "" : string;
-
-  #undef MESSAGE
-}
 
 bool wallet_rpc_server::on_vote(const wallet_rpc::COMMAND_RPC_VOTE::request& req, wallet_rpc::COMMAND_RPC_VOTE::response& res, epee::json_rpc::error& er, const connection_context *ctx)
 {
@@ -5359,7 +5291,7 @@ bool wallet_rpc_server::on_vote(const wallet_rpc::COMMAND_RPC_VOTE::request& req
   sync_minutes_and_seconds(1);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5467,7 +5399,7 @@ bool wallet_rpc_server::on_delegate_register(const wallet_rpc::COMMAND_RPC_DELEG
   sync_minutes_and_seconds(0);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5597,7 +5529,7 @@ bool wallet_rpc_server::on_delegate_update(const wallet_rpc::COMMAND_RPC_DELEGAT
   if (req.item != "IP_address" && req.item != "about" && req.item != "website" && req.item != "team" && req.item != "shared_delegate_status" && req.item != "delegate_fee" && req.item != "server_specs")
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
-    er.message = "Failed to update the delegates information\nInvalid item. Valid items are: about, website, team, shared_delegate_status, delegate_fee and server_specs";
+    er.message = "Failed to update the delegates information\nInvalid item. Valid items are: IP_address, about, website, team, shared_delegate_status, delegate_fee and server_specs";
     return false;
   }
   if (req.item == "IP_address" && (req.value.length() > 255 || req.value.find(":") != std::string::npos))
@@ -5636,7 +5568,7 @@ bool wallet_rpc_server::on_delegate_update(const wallet_rpc::COMMAND_RPC_DELEGAT
     er.message = "Failed to update the delegates information\nInvalid delegate_fee. delegate_fee length must be less than 10";
     return false;  
   }
-  if (req.item == "server_specs" && req.value.length() > 1024)
+  if (req.item == "server_specs" && req.value.length() > 255)
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
     er.message = "Failed to update the delegates information\nInvalid server_specs. server_specs length must be less than 255";
@@ -5647,7 +5579,7 @@ bool wallet_rpc_server::on_delegate_update(const wallet_rpc::COMMAND_RPC_DELEGAT
   sync_minutes_and_seconds(0);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
     er.message = "Failed to update the delegates information";
@@ -5775,7 +5707,7 @@ bool wallet_rpc_server::on_delegate_recover(const wallet_rpc::COMMAND_RPC_DELEGA
   sync_minutes_and_seconds(0);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5806,7 +5738,7 @@ bool wallet_rpc_server::on_delegate_recover(const wallet_rpc::COMMAND_RPC_DELEGA
   // send the data to all block verifiers
   for (count = 0, count2 = 0, count3 = 0; count < total_delegates; count++)
   {
-    if (send_and_receive_data(block_verifiers_IP_address[count],data2,SEND_OR_RECEIVE_SOCKET_DATA_TIMEOUT_SETTINGS*2) == "Registered the delegate")
+    if (send_and_receive_data(block_verifiers_IP_address[count],data2,SEND_OR_RECEIVE_SOCKET_DATA_TIMEOUT_SETTINGS*2) == "The delegate has been recovered successfully")
     {
       count2++;
       if (block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_1 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_2 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_3 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_4 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_5)
@@ -5840,12 +5772,6 @@ bool wallet_rpc_server::on_delegate_recover(const wallet_rpc::COMMAND_RPC_DELEGA
 
 bool wallet_rpc_server::on_vote_status(const wallet_rpc::COMMAND_RPC_VOTE_STATUS::request& req, wallet_rpc::COMMAND_RPC_VOTE_STATUS::response& res, epee::json_rpc::error& er, const connection_context *ctx)
 {
-   // structures
-  struct network_data_nodes_list {
-    std::string network_data_nodes_public_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes public address
-    std::string network_data_nodes_IP_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes IP address
-};
-
   // Variables
   std::string public_address = "";
   tools::wallet2::transfer_container transfers;
@@ -5853,9 +5779,6 @@ bool wallet_rpc_server::on_vote_status(const wallet_rpc::COMMAND_RPC_VOTE_STATUS
   std::string string = "";
   std::string data2 = "";
   std::size_t count; 
-  struct network_data_nodes_list network_data_nodes_list; // The network data nodes
-  int random_network_data_node;
-  int network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT];
   std::string delegate_name = "";
   double total;
 
@@ -5903,33 +5826,10 @@ bool wallet_rpc_server::on_vote_status(const wallet_rpc::COMMAND_RPC_VOTE_STATUS
   // create the data
   data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
 
-  // initialize the network_data_nodes_list struct
-  INITIALIZE_NETWORK_DATA_NODES_LIST_STRUCT;
+  // ask the network data nodes, in random order, until one of them sends the vote of this wallet
+  string = xcash_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
 
-  // send the message to a random network data node
-  for (count = 0; string.find("delegate_name: ") == std::string::npos && count < NETWORK_DATA_NODES_AMOUNT; count++)
-  {
-    // check if they need to reset the network_data_nodes_array
-    if (network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT-1] != 0)
-    {
-      std::fill(network_data_nodes_array, network_data_nodes_array+NETWORK_DATA_NODES_AMOUNT, 0);
-    }
-
-    do
-    {
-      // get a random network data node
-      random_network_data_node = (int)(rand() % NETWORK_DATA_NODES_AMOUNT + 1);
-    } while (std::any_of(std::begin(network_data_nodes_array), std::end(network_data_nodes_array), [&](int number){return number == random_network_data_node;}));
-
-    network_data_nodes_array[count] = random_network_data_node;
-
-    // get the block verifiers list from the network data node
-    string = send_and_receive_data(network_data_nodes_list.network_data_nodes_IP_address[random_network_data_node-1],data2);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-  }
-
-  if (count == NETWORK_DATA_NODES_AMOUNT)
+  if (string.empty())
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
     er.message = "Failed to check the vote status";
@@ -5954,12 +5854,6 @@ bool wallet_rpc_server::on_vote_status(const wallet_rpc::COMMAND_RPC_VOTE_STATUS
 
 bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request& req, wallet_rpc::COMMAND_RPC_REVOTE::response& res, epee::json_rpc::error& er, const connection_context *ctx)
 {
-   // structures
-  struct network_data_nodes_list {
-    std::string network_data_nodes_public_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes public address
-    std::string network_data_nodes_IP_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes IP address
-};
-
   // Variables
   std::string public_address = "";
   std::string reserve_proof = "";
@@ -5977,9 +5871,6 @@ bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request&
   std::size_t total_delegates;
   std::size_t total_delegates_valid_amount;
   uint64_t current_block_height;
-  struct network_data_nodes_list network_data_nodes_list; // The network data nodes
-  int random_network_data_node;
-  int network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT];
 
   try
   {
@@ -6026,33 +5917,10 @@ bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request&
   // create the data
   data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
 
-  // initialize the network_data_nodes_list struct
-  INITIALIZE_NETWORK_DATA_NODES_LIST_STRUCT;
+  // ask the network data nodes, in random order, until one of them sends the vote of this wallet
+  string = xcash_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
 
-  // send the message to a random network data node
-  for (count = 0; string.find("delegate_name: ") == std::string::npos && count < NETWORK_DATA_NODES_AMOUNT; count++)
-  {
-    // check if they need to reset the network_data_nodes_array
-    if (network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT-1] != 0)
-    {
-      std::fill(network_data_nodes_array, network_data_nodes_array+NETWORK_DATA_NODES_AMOUNT, 0);
-    }
-
-    do
-    {
-      // get a random network data node
-      random_network_data_node = (int)(rand() % NETWORK_DATA_NODES_AMOUNT + 1);
-    } while (std::any_of(std::begin(network_data_nodes_array), std::end(network_data_nodes_array), [&](int number){return number == random_network_data_node;}));
-
-    network_data_nodes_array[count] = random_network_data_node;
-
-    // get the block verifiers list from the network data node
-    string = send_and_receive_data(network_data_nodes_list.network_data_nodes_IP_address[random_network_data_node-1],data2);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-  }
-
-  if (count == NETWORK_DATA_NODES_AMOUNT)
+  if (string.empty())
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
     er.message = "Failed to revote";
@@ -6093,7 +5961,7 @@ bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request&
   sync_minutes_and_seconds(1);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
     er.message = "Failed to revote";
@@ -6129,7 +5997,7 @@ bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request&
   // send the data to all block verifiers
   for (count = 0, count2 = 0, count3 = 0; count < total_delegates; count++)
   {
-    if (send_and_receive_data(block_verifiers_IP_address[count],data2) == "The revote was successfully added to the database")
+    if (send_and_receive_data(block_verifiers_IP_address[count],data2) == "The vote was successfully added to the database")
     {
       count2++;
       if (block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_1 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_2 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_3 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_4 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_5)
@@ -6155,7 +6023,7 @@ bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request&
   catch (...)
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
-    er.message = "Failed to check the vote status";
+    er.message = "Failed to revote";
     return false; 
   }
   return true;

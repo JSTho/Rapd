@@ -4,6 +4,14 @@
  #include <vector>
 #include <string>
 #include <memory> // For std::shared_ptr
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <ctime>
+#include <functional>
+#include <thread>
+
+#include "crypto/crypto.h"
 
 
 #include "common/send_and_receive_data.h"
@@ -264,6 +272,52 @@ void get_block_hashes(std::size_t block_height, std::vector<std::string>& server
             }
         }
     }
+}
+
+
+void wait_for_valid_data_time(const int settings) {
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        // the minute of the hour in UTC
+        const std::time_t now = std::time(nullptr);
+        if (now < 0) {
+            break;
+        }
+        const int minute = static_cast<int>((now / 60) % 60);
+        if (settings == 0 ? (minute % BLOCK_TIME == 2 || minute % BLOCK_TIME == 3) : minute == 3) {
+            break;
+        }
+    }
+
+    // wait a random amount of time, so all messages from wallets that have been waiting dont get sent at the same time
+    std::this_thread::sleep_for(std::chrono::milliseconds(crypto::rand_range<unsigned>(SOCKET_CONNECTION_MINIMUM_BUFFER_SETTINGS, SOCKET_CONNECTION_MAXIMUM_BUFFER_SETTINGS)));
+}
+
+
+std::string send_and_receive_data_network_data_nodes(const std::string& message, const std::function<bool(const std::string&)>& accept) {
+    std::array<std::string, NETWORK_DATA_NODES_AMOUNT> network_data_nodes = {{NETWORK_DATA_NODE_IP_ADDRESS_1, NETWORK_DATA_NODE_IP_ADDRESS_2, NETWORK_DATA_NODE_IP_ADDRESS_3, NETWORK_DATA_NODE_IP_ADDRESS_4, NETWORK_DATA_NODE_IP_ADDRESS_5}};
+    std::shuffle(network_data_nodes.begin(), network_data_nodes.end(), crypto::random_device{});
+
+    for (const std::string& network_data_node : network_data_nodes) {
+        const std::string reply = send_and_receive_data(network_data_node, message);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        if (accept(reply)) {
+            return reply;
+        }
+    }
+    return std::string();
+}
+
+
+std::string get_current_block_verifiers_list() {
+    static const char message[] = "{\r\n \"message_settings\": \"NODE_TO_NETWORK_DATA_NODES_GET_CURRENT_BLOCK_VERIFIERS_LIST\",\r\n}";
+
+    return send_and_receive_data_network_data_nodes(message, [](const std::string& reply) {
+        // The reply holds three lists (public addresses, public keys, IP addresses) with a "|" after every
+        // entry, and the callers take a third of the "|" as the number of block verifiers. With fewer than
+        // three there is nobody to send to, and no answers would count as the majority of nobody.
+        return reply.find("\"block_verifiers_IP_address_list\": \"") != std::string::npos && std::count(reply.begin(), reply.end(), '|') >= 3;
+    });
 }
 
 

@@ -2967,85 +2967,17 @@ bool simple_wallet::set_inactivity_lock_timeout(const std::vector<std::string> &
 
 void sync_minutes_and_seconds(const int SETTINGS)
 {
-  // Variables
-  std::time_t current_date_and_time;
-  std::tm* current_UTC_date_and_time;
-
   if (SETTINGS == 0)
   {
     message_writer(console_color_yellow, false) << "Waiting until the next valid data interval, this will be less than 5 minutes. Please leave the wallet open until this time and you receive a confirmation";
-
-    do
-    {
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      current_date_and_time = std::time(0);
-      current_UTC_date_and_time = std::gmtime(&current_date_and_time);
-    } while (current_UTC_date_and_time->tm_min % BLOCK_TIME != 2 && current_UTC_date_and_time->tm_min % BLOCK_TIME != 3); 
   }
   else
   {
     message_writer(console_color_yellow, false) << "Sending the vote at the beginning of the hour. Please leave the wallet open until this time and you receive a confirmation";
-
-    do
-    {
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      current_date_and_time = std::time(0);
-      current_UTC_date_and_time = std::gmtime(&current_date_and_time);
-    } while (current_UTC_date_and_time->tm_min != 3); 
   }
 
-  // wait a random amount of time, so all messages from delegates that have been waiting dont get sent at the same time
-  std::this_thread::sleep_for(std::chrono::milliseconds(rand() % (SOCKET_CONNECTION_MAXIMUM_BUFFER_SETTINGS - SOCKET_CONNECTION_MINIMUM_BUFFER_SETTINGS + 1) + SOCKET_CONNECTION_MINIMUM_BUFFER_SETTINGS));
-  return;
-}
-
-std::string get_current_block_verifiers_list()
-{
-  // structures
-  struct network_data_nodes_list {
-    std::string network_data_nodes_public_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes public address
-    std::string network_data_nodes_IP_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes IP address
-};
-
-  // Variables
-  std::string string = "";
-  struct network_data_nodes_list network_data_nodes_list; // The network data nodes
-  std::size_t count = 0;
-  int random_network_data_node;
-  int network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT];
-
-  // define macros
-  #define MESSAGE "{\r\n \"message_settings\": \"NODE_TO_NETWORK_DATA_NODES_GET_CURRENT_BLOCK_VERIFIERS_LIST\",\r\n}"
-
-  // initialize the network_data_nodes_list struct
-  INITIALIZE_NETWORK_DATA_NODES_LIST_STRUCT;
-
-  // send the message to a random network data node
-  for (count = 0; string.find("|") == std::string::npos && count < NETWORK_DATA_NODES_AMOUNT; count++)
-  {
-    // check if they need to reset the network_data_nodes_array
-    if (network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT-1] != 0)
-    {
-      std::fill(network_data_nodes_array, network_data_nodes_array+NETWORK_DATA_NODES_AMOUNT, 0);
-    }
-
-    do
-    {
-      // get a random network data node
-      random_network_data_node = (int)(rand() % NETWORK_DATA_NODES_AMOUNT + 1);
-    } while (std::any_of(std::begin(network_data_nodes_array), std::end(network_data_nodes_array), [&](int number){return number == random_network_data_node;}));
-
-    network_data_nodes_array[count] = random_network_data_node;
-
-    // get the block verifiers list from the network data node
-    string = send_and_receive_data(network_data_nodes_list.network_data_nodes_IP_address[random_network_data_node-1],MESSAGE);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-  }
-
-  return count == NETWORK_DATA_NODES_AMOUNT || string.find("\"block_verifiers_IP_address_list\": \"") == std::string::npos ? "" : string;
-
-  #undef MESSAGE
+  // wait for the minutes in which the block verifiers take the message, then a random 5 to 10 seconds
+  xcash_net::wait_for_valid_data_time(SETTINGS);
 }
 
 bool simple_wallet::vote(const std::vector<std::string>& args)
@@ -3141,7 +3073,7 @@ bool simple_wallet::vote(const std::vector<std::string>& args)
   sync_minutes_and_seconds(1);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     fail_msg_writer() << tr("Failed to send the vote\n");
     return true; 
@@ -3262,7 +3194,7 @@ bool simple_wallet::delegate_register(const std::vector<std::string>& args)
   sync_minutes_and_seconds(0);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     fail_msg_writer() << tr("Failed to register the delegate\n");
     return true; 
@@ -3377,7 +3309,7 @@ bool simple_wallet::delegate_update(const std::vector<std::string>& args)
   {
   CHECK_IF_BACKGROUND_SYNCING("cannot update a delegate");
     // check if the second paramter is multiple words and combine them
-    if (args.size() > PARAMETER_AMOUNT && (args.front() == "about" || args.front() == "team" || args.front() == "server_specs"))
+    if (args.size() >= PARAMETER_AMOUNT && (args.front() == "about" || args.front() == "team" || args.front() == "server_specs"))
     {
       for (count = 1; count < args.size(); count++)
       {
@@ -3409,7 +3341,7 @@ bool simple_wallet::delegate_update(const std::vector<std::string>& args)
     // check if the item to update is a valid item
     if (args[0] != "IP_address" && args[0] != "about" && args[0] != "website" && args[0] != "team" && args[0] != "shared_delegate_status" && args[0] != "delegate_fee" && args[0] != "server_specs")
     { 
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid item. Valid items are: about, website, team, shared_delegate_status, delegate_fee and server_specs");
+      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid item. Valid items are: IP_address, about, website, team, shared_delegate_status, delegate_fee and server_specs");
       return true;  
     }
     if (args[0] == "IP_address" && (args[1].length() > 100 || args[1].find(".") == std::string::npos))
@@ -3455,7 +3387,7 @@ bool simple_wallet::delegate_update(const std::vector<std::string>& args)
     sync_minutes_and_seconds(0);
 
     // get the current block verifiers list
-    if ((string = get_current_block_verifiers_list()) == "")
+    if ((string = xcash_net::get_current_block_verifiers_list()) == "")
     {
       fail_msg_writer() << tr("Failed to update the delegates information\n");
       return true; 
@@ -3595,7 +3527,7 @@ bool simple_wallet::delegate_recover(const std::vector<std::string>& args)
   sync_minutes_and_seconds(0);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     fail_msg_writer() << tr("Failed to recover the delegate\n");
     return true; 
@@ -3646,13 +3578,13 @@ bool simple_wallet::delegate_recover(const std::vector<std::string>& args)
   }
   else
   {
-    fail_msg_writer() << tr("Failed to recovered the delegate");
+    fail_msg_writer() << tr("Failed to recover the delegate");
     fail_msg_writer() << error_message; 
   }
   }
   catch (...)
   {
-    fail_msg_writer() << tr("Failed to recovered the delegate");
+    fail_msg_writer() << tr("Failed to recover the delegate");
   }
   return true;  
 
@@ -3661,12 +3593,6 @@ bool simple_wallet::delegate_recover(const std::vector<std::string>& args)
 
 bool simple_wallet::vote_status(const std::vector<std::string>& args)
 {
-  // structures
-  struct network_data_nodes_list {
-    std::string network_data_nodes_public_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes public address
-    std::string network_data_nodes_IP_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes IP address
-};
-
   // Variables
   std::string public_address = "";
   tools::wallet2::transfer_container transfers;
@@ -3674,9 +3600,6 @@ bool simple_wallet::vote_status(const std::vector<std::string>& args)
   std::string string = "";
   std::string data2 = "";
   std::size_t count; 
-  struct network_data_nodes_list network_data_nodes_list; // The network data nodes
-  int random_network_data_node;
-  int network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT];
   std::string delegate_name = "";
   double total;
 
@@ -3723,33 +3646,10 @@ bool simple_wallet::vote_status(const std::vector<std::string>& args)
   // create the data
   data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
 
-  // initialize the network_data_nodes_list struct
-  INITIALIZE_NETWORK_DATA_NODES_LIST_STRUCT;
+  // ask the network data nodes, in random order, until one of them sends the vote of this wallet
+  string = xcash_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
 
-  // send the message to a random network data node
-  for (count = 0; string.find("delegate_name: ") == std::string::npos && count < NETWORK_DATA_NODES_AMOUNT; count++)
-  {
-    // check if they need to reset the network_data_nodes_array
-    if (network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT-1] != 0)
-    {
-      std::fill(network_data_nodes_array, network_data_nodes_array+NETWORK_DATA_NODES_AMOUNT, 0);
-    }
-
-    do
-    {
-      // get a random network data node
-      random_network_data_node = (int)(rand() % NETWORK_DATA_NODES_AMOUNT + 1);
-    } while (std::any_of(std::begin(network_data_nodes_array), std::end(network_data_nodes_array), [&](int number){return number == random_network_data_node;}));
-
-    network_data_nodes_array[count] = random_network_data_node;
-
-    // get the block verifiers list from the network data node
-    string = send_and_receive_data(network_data_nodes_list.network_data_nodes_IP_address[random_network_data_node-1],data2);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-  } 
-
-  if (count == NETWORK_DATA_NODES_AMOUNT)
+  if (string.empty())
   {
     fail_msg_writer() << tr("Failed to get the vote status");
     return true;
@@ -3770,12 +3670,6 @@ bool simple_wallet::vote_status(const std::vector<std::string>& args)
 
 bool simple_wallet::revote(const std::vector<std::string>& args)
 {
-  // structures
-  struct network_data_nodes_list {
-    std::string network_data_nodes_public_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes public address
-    std::string network_data_nodes_IP_address[NETWORK_DATA_NODES_AMOUNT]; // The network data nodes IP address
-};
-
   // Variables
   std::string public_address = "";
   std::string reserve_proof = "";
@@ -3793,9 +3687,6 @@ bool simple_wallet::revote(const std::vector<std::string>& args)
   std::size_t total_delegates;
   std::size_t total_delegates_valid_amount;
   uint64_t current_block_height;
-  struct network_data_nodes_list network_data_nodes_list; // The network data nodes
-  int random_network_data_node;
-  int network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT];
 
   try
   {
@@ -3844,33 +3735,10 @@ bool simple_wallet::revote(const std::vector<std::string>& args)
   // create the data
   data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
 
-  // initialize the network_data_nodes_list struct
-  INITIALIZE_NETWORK_DATA_NODES_LIST_STRUCT;
+  // ask the network data nodes, in random order, until one of them sends the vote of this wallet
+  string = xcash_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
 
-  // send the message to a random network data node
-  for (count = 0; string.find("delegate_name: ") == std::string::npos && count < NETWORK_DATA_NODES_AMOUNT; count++)
-  {
-    // check if they need to reset the network_data_nodes_array
-    if (network_data_nodes_array[NETWORK_DATA_NODES_AMOUNT-1] != 0)
-    {
-      std::fill(network_data_nodes_array, network_data_nodes_array+NETWORK_DATA_NODES_AMOUNT, 0);
-    }
-
-    do
-    {
-      // get a random network data node
-      random_network_data_node = (int)(rand() % NETWORK_DATA_NODES_AMOUNT + 1);
-    } while (std::any_of(std::begin(network_data_nodes_array), std::end(network_data_nodes_array), [&](int number){return number == random_network_data_node;}));
-
-    network_data_nodes_array[count] = random_network_data_node;
-
-    // get the block verifiers list from the network data node
-    string = send_and_receive_data(network_data_nodes_list.network_data_nodes_IP_address[random_network_data_node-1],data2);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-  }
-
-  if (count == NETWORK_DATA_NODES_AMOUNT)
+  if (string.empty())
   {
     fail_msg_writer() << tr("Failed to revote");
     return true;
@@ -3919,7 +3787,7 @@ bool simple_wallet::revote(const std::vector<std::string>& args)
   sync_minutes_and_seconds(1);
 
   // get the current block verifiers list
-  if ((string = get_current_block_verifiers_list()) == "")
+  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
   {
     fail_msg_writer() << tr("Failed to revote\n");
     return true; 

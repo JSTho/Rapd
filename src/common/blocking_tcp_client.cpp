@@ -1,9 +1,15 @@
 #include "blocking_tcp_client.h"
 
 
+// The most that is read while a reply has not ended. The longest reply a wallet asks for, the list of the
+// block verifiers, is some tens of kilobytes; without a limit a server could make the wallet buffer
+// whatever it sends until the read time limit.
+static constexpr std::size_t MAX_REPLY_SIZE = 1024 * 1024;
+
 client::client()
     : socket_(io_context_),
-      deadline_(io_context_)
+      deadline_(io_context_),
+      input_buffer_(MAX_REPLY_SIZE)
 {
   deadline_.expires_at(boost::asio::steady_timer::time_point::max());
   check_deadline();

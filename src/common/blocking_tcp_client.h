@@ -1,18 +1,16 @@
 #include <boost/asio/connect.hpp>
-#include <boost/asio/deadline_timer.hpp>
-#include <boost/asio/io_service.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read_until.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/streambuf.hpp>
 #include <boost/system/system_error.hpp>
 #include <boost/asio/write.hpp>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <boost/lambda/bind.hpp>
-#include <boost/lambda/lambda.hpp>
 
-using boost::asio::deadline_timer;
 using boost::asio::ip::tcp;
 
 //----------------------------------------------------------------------
@@ -37,17 +35,17 @@ class client
 public:
     client();
 
-    void connect(const std::string &host, const std::string &service, boost::posix_time::time_duration timeout);
+    void connect(const std::string &host, const std::string &service, std::chrono::milliseconds timeout);
 
-    std::string read_until(char until, boost::posix_time::time_duration timeout);
+    std::string read_until(char until, std::chrono::milliseconds timeout);
 
-    void write_line(const std::string &line, boost::posix_time::time_duration timeout);
+    void write_line(const std::string &line, std::chrono::milliseconds timeout);
 
 private:
     void check_deadline();
 
-    boost::asio::io_service io_service_;
+    boost::asio::io_context io_context_;
     tcp::socket socket_;
-    deadline_timer deadline_;
+    boost::asio::steady_timer deadline_;
     boost::asio::streambuf input_buffer_;
 };

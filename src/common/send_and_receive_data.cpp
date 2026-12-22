@@ -15,8 +15,8 @@ std::string send_and_receive_data(std::string IP_address,std::string data2, int 
 {
   // Variables
   std::string string;
-  auto connection_timeout = boost::posix_time::milliseconds(CONNECTION_TIMEOUT_SETTINGS);
-  auto send_and_receive_data_timeout = boost::posix_time::milliseconds(send_or_receive_socket_data_timeout_settings);
+  auto connection_timeout = std::chrono::milliseconds(CONNECTION_TIMEOUT_SETTINGS);
+  auto send_and_receive_data_timeout = std::chrono::milliseconds(send_or_receive_socket_data_timeout_settings);
 
   try
   {

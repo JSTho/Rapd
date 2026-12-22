@@ -27,6 +27,8 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/regex.hpp>
+#include <chrono>
+#include <thread>
 #include <boost/lexical_cast.hpp>
 #include "http_protocol_handler.h"
 #include "string_tools.h"
@@ -40,6 +42,9 @@
 #define HTTP_MAX_URI_LEN		 9000 
 #define HTTP_MAX_HEADER_LEN		 100000
 #define HTTP_MAX_STARTING_NEWLINES       8
+// a reply body larger than this is written after a pause behind the header (see handle_request_and_send_response)
+#define HTTP_REPLY_BODY_PAUSE_MIN_SIZE   16384
+#define HTTP_REPLY_BODY_PAUSE_US         100
 
 namespace epee
 {
@@ -670,11 +675,26 @@ namespace net_utils
 
     LOG_PRINT_L3("HTTP_RESPONSE_HEAD: << \r\n" << response_data);
 		
-		if ((response.m_body.size() && (query_info.m_http_method != http::http_method_head)) || (query_info.m_http_method == http::http_method_options))
-			response_data += response.m_body;
-
+		// The header and the body go out as two writes, as the original XCash programs send them. The
+		// delegate software (xcash-dpops) reads a reply with its own loop of non-blocking recv calls:
+		// it drops a piece that holds the end of the header unless that piece also holds the end of
+		// the body, so a large reply whose first piece carries the header together with the start of
+		// the body reaches it without that start. With the header written first it gets the header
+		// as a piece of its own and then the whole body.
 		if(!m_psnd_hndlr->do_send(byte_slice{std::move(response_data)}))
 			return false;
+		if(!response.m_body.empty() && query_info.m_http_method != http::http_method_head)
+		{
+			// The original XCash programs start the body write from the completion handler of the
+			// header write, on another thread; here that handler runs right after this function
+			// returns, and a reader then gets the header and the start of a large body together more
+			// often. A short pause gives the header the same head start. A body up to the size
+			// below reaches a local reader in one piece, for which the order does not matter.
+			if(response.m_body.size() > HTTP_REPLY_BODY_PAUSE_MIN_SIZE)
+				std::this_thread::sleep_for(std::chrono::microseconds(HTTP_REPLY_BODY_PAUSE_US));
+			if(!m_psnd_hndlr->do_send(byte_slice{std::move(response.m_body)}))
+				return false;
+		}
 		m_psnd_hndlr->send_done();
 		return res;
 	}

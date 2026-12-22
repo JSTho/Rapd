@@ -82,6 +82,33 @@ TEST(AddressFromTXT, Failure)
   ASSERT_STREQ("", res.c_str());
 }
 
+TEST(AddressFromTXT, KindsOfAddress)
+{
+  const auto resolve = [](const std::string &addr)
+  {
+    return tools::dns_utils::address_from_txt_record("oa1:xcash recipient_address=" + addr + "; recipient_name=x;");
+  };
+
+  cryptonote::account_base account;
+  account.generate();
+  const cryptonote::account_public_address &keys = account.get_keys().m_account_address;
+  crypto::hash8 payment_id = crypto::null_hash8;
+  payment_id.data[0] = 1;
+  for (cryptonote::network_type nettype: {cryptonote::MAINNET, cryptonote::TESTNET, cryptonote::STAGENET})
+  {
+    const std::string standard = cryptonote::get_account_address_as_str(nettype, false, keys);
+    const std::string subaddress = cryptonote::get_account_address_as_str(nettype, true, keys);
+    const std::string integrated = cryptonote::get_account_integrated_address_as_str(nettype, keys, payment_id);
+    EXPECT_EQ(standard, resolve(standard));
+    EXPECT_EQ(subaddress, resolve(subaddress));
+    EXPECT_EQ(integrated, resolve(integrated));
+  }
+
+  // no address has one of these lengths
+  for (size_t length: {0, 1, 94, 96, 97, 99, 105, 107, 109, 111, 200})
+    EXPECT_EQ("", resolve(std::string(length, 'X')));
+}
+
 TEST(AddressFromURL, Success)
 {
   const std::string addr = XCASH_DONATION_ADDR;

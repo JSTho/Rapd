@@ -43,6 +43,7 @@ set(unit_tests_sources
   cryptonote_format_utils.cpp
   decompose_amount_into_digits.cpp
   device.cpp
+  difficulty.cpp
   dns_resolver.cpp
   download.cpp
   epee_boosted_tcp_server.cpp

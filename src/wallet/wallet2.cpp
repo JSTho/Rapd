@@ -4489,6 +4489,19 @@ bool wallet2::get_rct_distribution(uint64_t &start_height, std::vector<uint64_t>
   m_daemon_rpc_mutex.unlock();
   if (!r)
   {
+    // The daemon of the original XCash software has no binary call for this, only the JSON RPC one.
+    // The reply is asked as plain numbers: a binary field inside a JSON reply is not read the same
+    // way by every build.
+    MDEBUG("No binary output distribution call, asking through JSON RPC");
+    req.binary = false;
+    req.compress = false;
+    res = AUTO_VAL_INIT(res);
+    m_daemon_rpc_mutex.lock();
+    r = invoke_http_json_rpc("/json_rpc", "get_output_distribution", req, res, rpc_timeout);
+    m_daemon_rpc_mutex.unlock();
+  }
+  if (!r)
+  {
     MWARNING("Failed to request output distribution: no connection to daemon");
     return false;
   }
@@ -4512,8 +4525,19 @@ bool wallet2::get_rct_distribution(uint64_t &start_height, std::vector<uint64_t>
     MWARNING("Failed to request output distribution: results are not for amount 0");
     return false;
   }
-  for (size_t i = 1; i < res.distributions[0].data.distribution.size(); ++i)
-    res.distributions[0].data.distribution[i] += res.distributions[0].data.distribution[i-1];
+  // The daemon counts from data.start_height on, and data.base is the number of outputs before that
+  // height. The offsets are used as global output indices, so they have to start from that number.
+  uint64_t n_outputs = res.distributions[0].data.base;
+  for (uint64_t &n: res.distributions[0].data.distribution)
+  {
+    if (n > std::numeric_limits<uint64_t>::max() - n_outputs)
+    {
+      MWARNING("Failed to request output distribution: the number of outputs overflows");
+      return false;
+    }
+    n_outputs += n;
+    n = n_outputs;
+  }
   start_height = res.distributions[0].data.start_height;
   distribution = std::move(res.distributions[0].data.distribution);
   return true;

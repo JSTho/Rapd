@@ -64,7 +64,11 @@ using namespace epee;
 #define RESTRICTED_SPENT_KEY_IMAGES_COUNT 5000
 #define RESTRICTED_BLOCK_COUNT 1000
 #define RESTRICTED_OUTPUT_HISTOGRAM_AMOUNTS_COUNT 100
-#define MAX_RESTRICTED_GLOBAL_FAKE_OUTS_COUNT 5000
+// The original XCash wallet asks for the decoys of a whole transaction in one request: 91 outputs per input at
+// ring size 21, so about 6,100 for a transaction filled to the wallet's size target (and about 9,200 at ring
+// size 11). XCash had lifted Monero's cap of 5000 for that reason. This cap admits those wallets and is still a
+// bound; Rapd's own wallet asks in chunks of 1000.
+#define MAX_RESTRICTED_GLOBAL_FAKE_OUTS_COUNT 10000
 
 #define OUTPUT_HISTOGRAM_RECENT_CUTOFF_RESTRICTION (3 * 86400) // 3 days max, the wallet requests 1.8 days
 

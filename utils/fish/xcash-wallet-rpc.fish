@@ -61,7 +61,7 @@ complete -c xcash-wallet-rpc -l max-log-file-size -r -d "Specify maximum log fil
 complete -c xcash-wallet-rpc -l max-log-files -r -d "Specify maximum number of rotated log files to be saved (no limit by setting to 0). Default: 10"
 complete -c xcash-wallet-rpc -l max-concurrency -d "Max number of threads to use for a parallel job. Default: 0"
 complete -c xcash-wallet-rpc -l config-file -r -F -d "Config file"
-complete -c xcash-wallet-rpc -l rpc-user-agent -r -d "Specify the User-Agent to have the RPC server use, for secured RPC connections"
+complete -c xcash-wallet-rpc -l rpc-user-agent -r -d "Accept only RPC requests whose User-Agent header is exactly this text"
 complete -c xcash-wallet-rpc -l disable-md5 -d "Disable MD5 algorithm for HTTP Digest authentication (only SHA-256 will be offered and accepted)"
 complete -c xcash-wallet-rpc -l no-initial-sync -d "Skips the initial sync before listening for connections"
 complete -c xcash-wallet-rpc -l rpc-max-connections-per-public-ip -r -d "Max RPC connections permitted per public IPv4 address or shared across a public IPv6 /64 subnet. Default: 3"

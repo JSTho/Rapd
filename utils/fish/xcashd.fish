@@ -107,6 +107,6 @@ complete -c xcashd -l xcash-dpops-delegates-public-address -r -d "The public add
 complete -c xcashd -l xcash-dpops-delegates-secret-key -r -d "The block verifiers ECDSA secret key the block verifier is running on the server. Used for signing the message to download network block data from the block verifiers. This parameter is only needed if you are a registered delegate, for XCASH_DPOPS."
 complete -c xcashd -l batch-max-weight -r -d "How many megabytes to sync in one batch during chain synchronization, default is 10"
 complete -c xcashd -l rpc-restricted-no-login -d "Do not require --rpc-login on the separate restricted RPC port"
-complete -c xcashd -l user-agent -r -d "Restrict RPC to clients using this user agent"
-complete -c xcashd -l rpc-user-agent -r -d "Specify the User-Agent to have the RPC server use, for secured RPC connections"
+complete -c xcashd -l user-agent -r -d "Has no effect (accepted so that existing command lines keep working); see --rpc-user-agent"
+complete -c xcashd -l rpc-user-agent -r -d "Accept only RPC requests whose User-Agent header is exactly this text"
 complete -c xcashd -l disable-md5 -d "Disable MD5 algorithm for HTTP Digest authentication (only SHA-256 will be offered and accepted)"

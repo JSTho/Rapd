@@ -2566,7 +2566,7 @@ namespace cryptonote
 
   const command_line::arg_descriptor<std::string> core_rpc_server::arg_user_agent = {
       "user-agent"
-    , "Restrict RPC to clients using this user agent"
+    , "Has no effect (accepted so that existing command lines keep working); see --rpc-user-agent"
     , ""
     };
 }  // namespace cryptonote

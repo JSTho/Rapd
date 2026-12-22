@@ -7182,13 +7182,10 @@ bool simple_wallet::transfer_main(int transfer_type, const std::vector<std::stri
   SCOPED_WALLET_UNLOCK();
 
   std::vector<std::string> local_args = args_;
-  std::string tx_privacy_settings = local_args[0];
-  if (tx_privacy_settings != "private" && tx_privacy_settings != "public")
+  std::string tx_privacy_settings = "private";
+  if (!local_args.empty() && (local_args[0] == "private" || local_args[0] == "public"))
   {
-    tx_privacy_settings = "private";
-  }
-  else
-  {
+    tx_privacy_settings = local_args[0];
     local_args.erase(local_args.begin() + 0);
   }
 

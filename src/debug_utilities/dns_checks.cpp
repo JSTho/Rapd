@@ -121,7 +121,7 @@ int main(int argc, char* argv[])
 
   if (command_line::get_arg(vm, command_line::arg_help))
   {
-    std::cout << "Monero '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")" << ENDL << ENDL;
+    std::cout << "X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")" << ENDL << ENDL;
     std::cout << desc_options << std::endl;
     return 1;
   }
@@ -129,20 +129,15 @@ int main(int argc, char* argv[])
   mlog_configure("", true);
   mlog_set_categories("+" XCASH_DEFAULT_LOG_CATEGORY ":INFO");
 
-  lookup(LOOKUP_A, {"seeds.moneroseeds.se", "seeds.moneroseeds.ae.org", "seeds.moneroseeds.ch", "seeds.moneroseeds.li"});
+  // the names the daemon and the wallet look up (src/common/updates.cpp, src/checkpoints/checkpoints.cpp);
+  // the seed nodes are plain host names, not a DNS seed list, and there is no segregation height record
+  lookup(LOOKUP_TXT, {"updates.xcashpulse.org", "updates.xcashpulse.net", "updates.xcashpulse.co", "updates.xcashpulse.se"});
 
-  lookup(LOOKUP_TXT, {"updates.moneropulse.org", "updates.moneropulse.net", "updates.moneropulse.co", "updates.moneropulse.se"});
+  lookup(LOOKUP_TXT, {"checkpoints.xcashpulse.org", "checkpoints.xcashpulse.net", "checkpoints.xcashpulse.co", "checkpoints.xcashpulse.se"});
 
-  lookup(LOOKUP_TXT, {"checkpoints.moneropulse.org", "checkpoints.moneropulse.net", "checkpoints.moneropulse.co", "checkpoints.moneropulse.se"});
+  lookup(LOOKUP_TXT, {"testpoints.xcashpulse.org", "testpoints.xcashpulse.net", "testpoints.xcashpulse.co", "testpoints.xcashpulse.se"});
 
-  // those are in the code, but don't seem to actually exist
-#if 0
-  lookup(LOOKUP_TXT, {"testpoints.moneropulse.org", "testpoints.moneropulse.net", "testpoints.moneropulse.co", "testpoints.moneropulse.se");
-
-  lookup(LOOKUP_TXT, {"stagenetpoints.moneropulse.org", "stagenetpoints.moneropulse.net", "stagenetpoints.moneropulse.co", "stagenetpoints.moneropulse.se"});
-#endif
-
-  lookup(LOOKUP_TXT, {"segheights.moneropulse.org", "segheights.moneropulse.net", "segheights.moneropulse.co", "segheights.moneropulse.se"});
+  lookup(LOOKUP_TXT, {"stagenetpoints.xcashpulse.org", "stagenetpoints.xcashpulse.net", "stagenetpoints.xcashpulse.co", "stagenetpoints.xcashpulse.se"});
 
   return 0;
   CATCH_ENTRY_L0("main", 1);

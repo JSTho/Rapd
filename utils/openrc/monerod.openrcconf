@@ -1,7 +1,7 @@
-MONEROD_USER="monero"
-MONEROD_GROUP="monero"
+XCASHD_USER="xcash"
+XCASHD_GROUP="xcash"
 
-MONEROD_DATA_DIR="/var/lib/monero"
-MONEROD_CONFIG="/etc/monerod.conf"
+XCASHD_DATA_DIR="/var/lib/xcash"
+XCASHD_CONFIG="/etc/xcashd.conf"
 
-MONEROD_OPTS="--data-dir ${MONEROD_DATA_DIR}"
+XCASHD_OPTS="--data-dir ${XCASHD_DATA_DIR}"

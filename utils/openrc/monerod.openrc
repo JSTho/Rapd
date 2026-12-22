@@ -1,16 +1,16 @@
 #!/sbin/openrc-run
 
-name="Monero Daemon"
-description="Monero cryptocurrency node"
+name="X-CASH Daemon"
+description="X-CASH cryptocurrency node"
 
-command="/usr/bin/monerod"
+command="/usr/bin/xcashd"
 
-command_args="--non-interactive ${MONEROD_OPTS}"
-if [ -n "${MONEROD_CONFIG}" ] && [ -f "${MONEROD_CONFIG}" ]; then
-    command_args="${command_args} --config-file ${MONEROD_CONFIG}"
+command_args="--non-interactive ${XCASHD_OPTS}"
+if [ -n "${XCASHD_CONFIG}" ] && [ -f "${XCASHD_CONFIG}" ]; then
+    command_args="${command_args} --config-file ${XCASHD_CONFIG}"
 fi
 
-command_user="${MONEROD_USER}:${MONEROD_GROUP}"
+command_user="${XCASHD_USER}:${XCASHD_GROUP}"
 
 supervisor="supervise-daemon"
 
@@ -25,11 +25,11 @@ depend() {
 start_pre() {
     checkpath \
         --directory \
-        --owner "${MONEROD_USER}:${MONEROD_GROUP}" \
+        --owner "${XCASHD_USER}:${XCASHD_GROUP}" \
         --mode 0750 \
-        "${MONEROD_DATA_DIR}"
+        "${XCASHD_DATA_DIR}"
 
-    if [ -n "${MONEROD_CONFIG}" ] && [ ! -f "${MONEROD_CONFIG}" ]; then
-        ewarn "Config file not found: ${MONEROD_CONFIG}"
+    if [ -n "${XCASHD_CONFIG}" ] && [ ! -f "${XCASHD_CONFIG}" ]; then
+        ewarn "Config file not found: ${XCASHD_CONFIG}"
     fi
 }

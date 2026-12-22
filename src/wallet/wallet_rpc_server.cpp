@@ -3612,7 +3612,7 @@ namespace tools
           }
           if (addresses.empty())
           {
-            er.message = std::string("No Monero address found at ") + url;
+            er.message = std::string("No X-CASH address found at ") + url;
             return {};
           }
           return addresses[0];
@@ -4967,7 +4967,7 @@ namespace tools
             }
             if (addresses.empty())
             {
-              er.message = std::string("No Monero address found at ") + url;
+              er.message = std::string("No X-CASH address found at ") + url;
               return {};
             }
             address = addresses[0];

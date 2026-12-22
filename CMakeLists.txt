@@ -577,8 +577,6 @@ endif()
 
 find_package(Unbound REQUIRED)
 
-find_package(PCSC)
-
 add_definition_if_library_exists(c memset_s "string.h" HAVE_MEMSET_S)
 add_definition_if_library_exists(c explicit_bzero "strings.h" HAVE_EXPLICIT_BZERO)
 add_definition_if_function_found(strptime HAVE_STRPTIME)
@@ -659,15 +657,10 @@ include_directories(BEFORE ${LMDB_INCLUDE})
 include_directories(${LIBUNWIND_INCLUDE})
 link_directories(${LIBUNWIND_LIBRARY_DIRS})
 
-# Final setup for libpcsc
-if (PCSC_FOUND) 
-  message(STATUS "Using PCSC include dir at ${PCSC_INCLUDE_DIR}")
-  add_definitions(-DHAVE_PCSC)
-  include_directories(${PCSC_INCLUDE_DIR})
-  link_directories(${LIBPCSC_LIBRARY_DIRS})
-else (PCSC_FOUND)
-  message(STATUS "Could not find PCSC")
-endif()
+# Hardware wallets: src/device builds its Ledger code only with HIDAPI_FOUND and HAVE_HIDAPI, and nothing
+# here looks for HIDAPI, so the programs are built without it, as the original XCash programs are (the lookup
+# of PCSC that stood here had no find module, found nothing and defined a macro no source file reads).
+# The Ledger code has not been run against a device application that signs XCash transactions.
 
   include(TestCXXAcceptsFlag)
   message(STATUS "Building on ${CMAKE_SYSTEM_PROCESSOR} for ${ARCH}")

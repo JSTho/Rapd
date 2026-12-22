@@ -5328,7 +5328,17 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 
         if (command_line::is_yes(confirm))
         {
-          m_wallet->set_refresh_from_block_height(m_wallet->estimate_blockchain_height() > 0 ? m_wallet->estimate_blockchain_height() - 1 : 0);
+          // the estimate throws when no daemon answers; then the wallet scans from the start
+          uint64_t estimate_height = 0;
+          try
+          {
+            estimate_height = m_wallet->estimate_blockchain_height();
+          }
+          catch (const std::exception &e)
+          {
+            MDEBUG("No estimate of the blockchain height: " << e.what());
+          }
+          m_wallet->set_refresh_from_block_height(estimate_height > 0 ? estimate_height - 1 : 0);
           m_wallet->explicit_refresh_from_block_height(true);
           m_restore_height = m_wallet->get_refresh_from_block_height();
         }
@@ -5454,8 +5464,21 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
     }
     if (m_restoring)
     {
-      uint64_t estimate_height = m_wallet->estimate_blockchain_height();
-      if (m_restore_height >= estimate_height)
+      // The estimate asks the daemon which rules are in force and throws when no daemon answers. A wallet
+      // can be restored without one: then there is no height to compare the restore height with. Before,
+      // the exception ended the program here, after the wallet files had been written and without a message.
+      uint64_t estimate_height = 0;
+      bool have_estimate = true;
+      try
+      {
+        estimate_height = m_wallet->estimate_blockchain_height();
+      }
+      catch (const std::exception &e)
+      {
+        have_estimate = false;
+        MDEBUG("No estimate of the blockchain height: " << e.what());
+      }
+      if (have_estimate && m_restore_height >= estimate_height)
       {
         success_msg_writer() << tr("Restore height ") << m_restore_height << (" is not yet reached. The current estimated height is ") << estimate_height;
         std::string confirm = input_line(tr("Still apply restore height?"), true);

@@ -978,7 +978,17 @@ uint64_t WalletImpl::approximateBlockChainHeight() const
 
 uint64_t WalletImpl::estimateBlockChainHeight() const
 {
-    return m_wallet->estimate_blockchain_height();
+    // the estimate asks the daemon which rules are in force and throws when no daemon answers;
+    // an exception must not leave the API: 0 means that there is no estimate
+    try
+    {
+        return m_wallet->estimate_blockchain_height();
+    }
+    catch (const std::exception &e)
+    {
+        LOG_ERROR("Error estimating the blockchain height: " << e.what());
+        return 0;
+    }
 }
 
 uint64_t WalletImpl::daemonBlockChainHeight() const

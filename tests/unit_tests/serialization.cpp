@@ -783,11 +783,13 @@ static std::string address_keys_hex(const cryptonote::account_public_address &ad
   return epee::string_tools::pod_to_hex(addr.m_spend_public_key) + epee::string_tools::pod_to_hex(addr.m_view_public_key);
 }
 
+// A wallet file written by the original X-CASH command line wallet (version 2.2.0) on a private testnet chain. The expected
+// values are the ones that program showed for it.
 TEST(Serialization, portability_wallet)
 {
   const cryptonote::network_type nettype = cryptonote::TESTNET;
   tools::wallet2 w(nettype);
-  const boost::filesystem::path wallet_file = unit_test::data_dir / "wallet_9svHk1";
+  const boost::filesystem::path wallet_file = unit_test::data_dir / "wallet_XCA1di";
   string password = "test";
   bool r = false;
   try
@@ -796,113 +798,166 @@ TEST(Serialization, portability_wallet)
     r = true;
   }
   catch (const exception& e)
-  {}
-  ASSERT_TRUE(r);
-  /*
-  fields of tools::wallet2 to be checked: 
-    std::vector<crypto::hash>                                       m_blockchain
-    std::vector<transfer_details>                                   m_transfers               // TODO
-    cryptonote::account_public_address                              m_account_public_address
-    std::unordered_map<crypto::key_image, size_t>                   m_key_images
-    std::unordered_map<crypto::hash, unconfirmed_transfer_details>  m_unconfirmed_txs
-    std::unordered_multimap<crypto::hash, payment_details>          m_payments
-    std::unordered_map<crypto::hash, crypto::secret_key>            m_tx_keys
-    std::unordered_map<crypto::hash, confirmed_transfer_details>    m_confirmed_txs
-    std::unordered_map<crypto::hash, std::string>                   m_tx_notes
-    std::unordered_map<crypto::hash, payment_details>               m_unconfirmed_payments
-    std::unordered_map<crypto::public_key, size_t>                  m_pub_keys
-    std::vector<tools::wallet2::address_book_row>                   m_address_book
-  */
-  // blockchain
-  ASSERT_TRUE(w.m_blockchain.size() == 1);
-  ASSERT_TRUE(epee::string_tools::pod_to_hex(w.m_blockchain[0]) == "48ca7cd3c8de5b6a4d53d2861fbdaedca141553559f9be9520068053cda8430b");
-  // transfers (TODO)
-  ASSERT_TRUE(w.m_transfers.size() == 3);
-  // account public address
-  ASSERT_TRUE(epee::string_tools::pod_to_hex(w.m_account_public_address.m_view_public_key) == "e47d4b6df6ab7339539148c2a03ad3e2f3434e5ab2046848e1f21369a3937cad");
-  ASSERT_TRUE(epee::string_tools::pod_to_hex(w.m_account_public_address.m_spend_public_key) == "13daa2af00ad26a372d317195de0bdd716f7a05d33bc4d7aff1664b6ee93c060");
-  // key images
-  ASSERT_TRUE(w.m_key_images.size() == 3);
   {
-    crypto::key_image ki[3];
-    epee::string_tools::hex_to_pod("c5680d3735b90871ca5e3d90cd82d6483eed1151b9ab75c2c8c3a7d89e00a5a8", ki[0]);
-    epee::string_tools::hex_to_pod("d54cbd435a8d636ad9b01b8d4f3eb13bd0cf1ce98eddf53ab1617f9b763e66c0", ki[1]);
-    epee::string_tools::hex_to_pod("6c3cd6af97c4070a7aef9b1344e7463e29c7cd245076fdb65da447a34da3ca76", ki[2]);
-    ASSERT_EQ_MAP(0, w.m_key_images, ki[0]);
-    ASSERT_EQ_MAP(1, w.m_key_images, ki[1]);
-    ASSERT_EQ_MAP(2, w.m_key_images, ki[2]);
+    std::cout << e.what() << std::endl;
   }
-  // unconfirmed txs
-  ASSERT_TRUE(w.m_unconfirmed_txs.size() == 0);
-  // payments
-  ASSERT_TRUE(w.m_payments.size() == 2);
+  ASSERT_TRUE(r);
+  // blockchain
+  ASSERT_EQ(303, w.m_blockchain.size());
+  ASSERT_EQ("557393c3e80695e94603e92b4dbf7a2b974c16cf12d1b470d2882916cbfee468", epee::string_tools::pod_to_hex(w.m_blockchain[0]));
+  ASSERT_EQ("6eabf64826a1ca10c3f3ba14a5c45e3a1491ecf6ff18a43a41d78531b8434147", epee::string_tools::pod_to_hex(w.m_blockchain[299]));
+  ASSERT_EQ("5ff142138bfa243bf941677cc84d3d965aa48dd59fcd3bb30fe0180a3b777da0", epee::string_tools::pod_to_hex(w.m_blockchain[302]));
+  // account public address
+  ASSERT_EQ("9f87d4c0f4ccef74f2e804e6442e32f8c523e81511185c87468ac9d8695e5e4b", epee::string_tools::pod_to_hex(w.m_account_public_address.m_view_public_key));
+  ASSERT_EQ("6a3b77058af75f78b080e4dff09f71bdedc18bca3377bbe4149b3118138562d6", epee::string_tools::pod_to_hex(w.m_account_public_address.m_spend_public_key));
+  // transfers, key images and pub keys
+  static const struct
   {
-    auto pd0 = w.m_payments.begin();
-    auto pd1 = pd0;
-    ++pd1;
-    ASSERT_TRUE(epee::string_tools::pod_to_hex(pd0->first) == "0000000000000000000000000000000000000000000000000000000000000000");
-    ASSERT_TRUE(epee::string_tools::pod_to_hex(pd1->first) == "0000000000000000000000000000000000000000000000000000000000000000");
-    if (epee::string_tools::pod_to_hex(pd0->second.m_tx_hash) == "ec34c9bb12b99af33d49691384eee5bed9171498ff04e59516505f35d1fc5efc")
-      swap(pd0, pd1);
-    ASSERT_TRUE(epee::string_tools::pod_to_hex(pd0->second.m_tx_hash) == "15024343b38e77a1a9860dfed29921fa17e833fec837191a6b04fa7cb9605b8e");
-    ASSERT_TRUE(epee::string_tools::pod_to_hex(pd1->second.m_tx_hash) == "ec34c9bb12b99af33d49691384eee5bed9171498ff04e59516505f35d1fc5efc");
-    ASSERT_TRUE(pd0->second.m_amount == 13400845012231);
-    ASSERT_TRUE(pd1->second.m_amount == 1200000000000);
-    ASSERT_TRUE(pd0->second.m_block_height == 818424);
-    ASSERT_TRUE(pd1->second.m_block_height == 818522);
-    ASSERT_TRUE(pd0->second.m_unlock_time == 818484);
-    ASSERT_TRUE(pd1->second.m_unlock_time == 0);
-    ASSERT_TRUE(pd0->second.m_timestamp == 1483263366);
-    ASSERT_TRUE(pd1->second.m_timestamp == 1483272963);
+    uint64_t amount;
+    bool spent;
+    uint64_t global_index;
+    const char *txid, *pubkey, *key_image;
+  } transfers[] = {
+    {1000000000, true, 201,
+      "e8bb15f5ceaa8e5db7b4c68f97a9783ede7d6c74b4b95d8b35848bb0b7c94e7a",
+      "dbfc47e1cc669f89b6db4daa4de4de6fb8ffb47607206d22c7e8be177bccfcd7", "d22ae3fc50ff3b61e9e452ef955d2bf851ad3b63925a39c8adc243539ad861ab"},
+    {2000000000, true, 203,
+      "e3d39a3de16cb0853ec8013ba00c9a5105fc8ad3670e36841601013d8d7e4b79",
+      "3dde13cdfb468f0f87dbd44d9dd1789ae6db8f749e5a6e83666ffd653d7b58c3", "e4019d7487204098cbe3bb9a9aa44f1476ee944d2eb2b2d4d8dc16955a3d62fc"},
+    {1000000000, true, 207,
+      "b6fb3154a8fa16fc6430f57914038d9b39f5ee27e1a5e69ed67ce5a32c0c06d4",
+      "63d7f940e7efd1ce8b63e96768dc14002a08f59aac2d1e385c22a3ec0089eed9", "5004fda8aa625629bbe23ed119a8300659d991d2ef7a643c1b03b51ac1fe720b"},
+    {3000000000, false, 209,
+      "b6fb3154a8fa16fc6430f57914038d9b39f5ee27e1a5e69ed67ce5a32c0c06d4",
+      "226a20e73e0934701fa4795bbfa171f850a72f92236e831922183c6354d15214", "d95ff3dc88c04ba63efd6a7c9afe246d8382c54aa05a992040593d0c68eda35a"},
+    {1000000000, false, 213,
+      "d05aae051e4b74888657faa1069c343b528d3d7ac26bf98ef839512a9080c4be",
+      "4346f2c700c3e1145f0afe51888c948f7342571459bef98a2114c887947eabce", "a8c799571256dede8acb3b0b12d431c69659fc963947cd98f8c34d7232a4fcb8"},
+    {1000000000, false, 214,
+      "d05aae051e4b74888657faa1069c343b528d3d7ac26bf98ef839512a9080c4be",
+      "fedb3f72992ef17eb3070d64079a383c9ad6e2abb87f23c88636157161287355", "42a7da3621f52c448ffb5b063921e95e7f432fd04e3402feb7cd36d1f9652904"},
+    {1000000000, false, 215,
+      "d05aae051e4b74888657faa1069c343b528d3d7ac26bf98ef839512a9080c4be",
+      "ab4d8cadbf1a54d6781031d635c8c9facf6b0605bb38a788b05d78b06e292af5", "ac65dfa5131225e53ac52e528360cce92dbf4397ccd937821e888df46630e1fc"},
+    {1000000000, false, 217,
+      "d05aae051e4b74888657faa1069c343b528d3d7ac26bf98ef839512a9080c4be",
+      "e4061a95dfa590f57f54f19968224f6f407b72f2e2f846b264e28261280217f7", "9c65193c7a62c79c568f580eb9b628228fde595a298e341a7ba9e819815f8b4a"},
+    {1000000000, false, 218,
+      "d05aae051e4b74888657faa1069c343b528d3d7ac26bf98ef839512a9080c4be",
+      "c2be2b0d6cfbacf5e7c1ce5e09f49cfa3b9e22d68c648dc27c780d3231ce27aa", "74bb7b2b4f8a12aeef4a6c9f00bf17b470afa9fafe1281979a839e00ae447bd4"},
+    {1000000000, false, 220,
+      "d05aae051e4b74888657faa1069c343b528d3d7ac26bf98ef839512a9080c4be",
+      "6635a9ab3b0d7bc8d12249679d97550198ac13db0f7d4907ae59c6432f84c4a6", "4cd17eb63b007c8845580c2fdbe3ad6a5686ecdd79c8cd9d2363d3408253244b"},
+    {1000000000, false, 221,
+      "d05aae051e4b74888657faa1069c343b528d3d7ac26bf98ef839512a9080c4be",
+      "b2d8b4d71435c952eedd711fe042c03ef670ca387db45f9e9c05b07e44934fce", "b04c4fe32d68e0ad0236e1b68f96ed6e4ae83fc26f557206af69695cb954f383"},
+    {618360000, true, 236,
+      "abd24516f6baf0aa56114dff3da88c819d8ae3bc379f75aa3c65c1a95a91faf7",
+      "6fb0a8b6a0a1482faff1ef6604aa53af2594e50577a676782bd7733687e88254", "8ec65882b2bd36deb366e9fb649f1da1ff771d08f2801688ee62b8983af4deef"},
+    {2513712000, true, 322,
+      "31877c0bae3f2e50ce4134d8103f84370340b93a89270b1b9f7a11d0e3502c4c",
+      "6e1773d12d18d871b09cc2a381269c9f90ad66d748b8d53283c65dbc7736ac67", "e2345d5006673faea023f83248a77254364ab5912094051769668010d3a0b24d"},
+  };
+  static const size_t N = sizeof(transfers) / sizeof(transfers[0]);
+  ASSERT_EQ(N, w.m_transfers.size());
+  ASSERT_EQ(N, w.m_key_images.size());
+  ASSERT_EQ(N, w.m_pub_keys.size());
+  for (size_t i = 0; i < N; ++i)
+  {
+    const tools::wallet2::transfer_details &td = w.m_transfers[i];
+    ASSERT_EQ(transfers[i].amount, td.amount());
+    ASSERT_EQ(transfers[i].spent, td.m_spent);
+    ASSERT_EQ(transfers[i].global_index, td.m_global_output_index);
+    ASSERT_EQ(transfers[i].txid, epee::string_tools::pod_to_hex(td.m_txid));
+    ASSERT_EQ(transfers[i].pubkey, epee::string_tools::pod_to_hex(td.get_public_key()));
+    ASSERT_TRUE(td.m_key_image_known);
+    ASSERT_EQ(transfers[i].key_image, epee::string_tools::pod_to_hex(td.m_key_image));
+    ASSERT_EQ_MAP(i, w.m_key_images, td.m_key_image);
+    ASSERT_EQ_MAP(i, w.m_pub_keys, td.get_public_key());
+  }
+  // payments
+  static const struct
+  {
+    const char *txid;
+    uint64_t amount, height, timestamp;
+  } payments[] = {
+    {"e8bb15f5ceaa8e5db7b4c68f97a9783ede7d6c74b4b95d8b35848bb0b7c94e7a", 1000000000, 200, 1797944618},
+    {"e3d39a3de16cb0853ec8013ba00c9a5105fc8ad3670e36841601013d8d7e4b79", 2000000000, 201, 1797944619},
+    {"b6fb3154a8fa16fc6430f57914038d9b39f5ee27e1a5e69ed67ce5a32c0c06d4", 4000000000, 202, 1797944620},
+    {"d05aae051e4b74888657faa1069c343b528d3d7ac26bf98ef839512a9080c4be", 7000000000, 203, 1797944621},
+  };
+  ASSERT_EQ(4, w.m_payments.size());
+  for (const auto &expected: payments)
+  {
+    size_t found = 0;
+    for (const auto &p: w.m_payments)
+    {
+      if (epee::string_tools::pod_to_hex(p.second.m_tx_hash) != expected.txid)
+        continue;
+      ++found;
+      ASSERT_TRUE(p.first == crypto::null_hash);
+      ASSERT_EQ(expected.amount, p.second.m_amount);
+      ASSERT_EQ(expected.height, p.second.m_block_height);
+      ASSERT_EQ(expected.timestamp, p.second.m_timestamp);
+      ASSERT_EQ(0, p.second.m_unlock_time);
+      ASSERT_FALSE(p.second.m_coinbase);
+    }
+    ASSERT_EQ(1, found);
   }
   // tx keys
-  ASSERT_TRUE(w.m_tx_keys.size() == 2);
+  static const std::string tx1 = "31877c0bae3f2e50ce4134d8103f84370340b93a89270b1b9f7a11d0e3502c4c";
+  static const std::string tx2 = "b9d7da62ba5795860ea2157535f99280e0dee63ca8f463e2bdd5e76fcc2b4864";
+  ASSERT_EQ(2, w.m_tx_keys.size());
   {
     const std::vector<std::pair<std::string, std::string>> txid_txkey =
     {
-      {"b9aac8c020ab33859e0c0b6331f46a8780d349e7ac17b067116e2d87bf48daad", "bf3614c6de1d06c09add5d92a5265d8c76af706f7bc6ac830d6b0d109aa87701"},
-      {"6e7013684d35820f66c6679197ded9329bfe0e495effa47e7b25258799858dba", "e556884246df5a787def6732c6ea38f1e092fa13e5ea98f732b99c07a6332003"},
+      {tx1, "dfd7e2919975d2b8afe2206c0ab693d0c4eeb49b9c9f6fbf52e0f135de8ab207"},
+      {tx2, "ccf99bb929ba82988e050f9b27d45c7d5bcbbbb4a615b9826c4204d4a7122d0d"},
     };
     for (size_t i = 0; i < txid_txkey.size(); ++i)
     {
       crypto::hash txid;
       crypto::secret_key txkey;
-      epee::string_tools::hex_to_pod(txid_txkey[i].first, txid);
-      epee::string_tools::hex_to_pod(txid_txkey[i].second, txkey);
+      ASSERT_TRUE(epee::string_tools::hex_to_pod(txid_txkey[i].first, txid));
+      ASSERT_TRUE(epee::string_tools::hex_to_pod(txid_txkey[i].second, txkey));
       ASSERT_EQ_MAP(txkey, w.m_tx_keys, txid);
     }
   }
-  // confirmed txs
-  ASSERT_TRUE(w.m_confirmed_txs.size() == 1);
+  // confirmed txs: one that the wallet found while it scanned the chain, and one that it made
+  ASSERT_EQ(2, w.m_confirmed_txs.size());
+  for (const auto &c: w.m_confirmed_txs)
+  {
+    const bool own = epee::string_tools::pod_to_hex(c.first) == tx1;
+    if (!own)
+      ASSERT_EQ("abd24516f6baf0aa56114dff3da88c819d8ae3bc379f75aa3c65c1a95a91faf7", epee::string_tools::pod_to_hex(c.first));
+    ASSERT_EQ(own ? 2618360000 : 1000000000, c.second.m_amount_in);
+    ASSERT_EQ(own ? 2513712000 : 618360000, c.second.m_change);
+    ASSERT_EQ(own ? 2613712000 : 993360000, c.second.m_amount_out);
+    ASSERT_EQ(own ? 300 : 216, c.second.m_block_height);
+    ASSERT_EQ(own ? 1 : 0, c.second.m_dests.size());
+  }
+  // unconfirmed txs
+  ASSERT_EQ(1, w.m_unconfirmed_txs.size());
+  ASSERT_EQ(tx2, epee::string_tools::pod_to_hex(w.m_unconfirmed_txs.begin()->first));
+  ASSERT_EQ(13309064000, w.balance(0, false));
   // tx notes
-  ASSERT_TRUE(w.m_tx_notes.size() == 2);
+  ASSERT_EQ(2, w.m_tx_notes.size());
   {
     crypto::hash h[2];
-    epee::string_tools::hex_to_pod("15024343b38e77a1a9860dfed29921fa17e833fec837191a6b04fa7cb9605b8e", h[0]);
-    epee::string_tools::hex_to_pod("6e7013684d35820f66c6679197ded9329bfe0e495effa47e7b25258799858dba", h[1]);
+    ASSERT_TRUE(epee::string_tools::hex_to_pod(tx1, h[0]));
+    ASSERT_TRUE(epee::string_tools::hex_to_pod(tx2, h[1]));
     ASSERT_EQ_MAP("sample note", w.m_tx_notes, h[0]);
     ASSERT_EQ_MAP("sample note 2", w.m_tx_notes, h[1]);
   }
   // unconfirmed payments
-  ASSERT_TRUE(w.m_unconfirmed_payments.size() == 0);
-  // pub keys
-  ASSERT_TRUE(w.m_pub_keys.size() == 3);
-  {
-    crypto::public_key pubkey[3];
-    epee::string_tools::hex_to_pod("33f75f264574cb3a9ea5b24220a5312e183d36dc321c9091dfbb720922a4f7b0", pubkey[0]);
-    epee::string_tools::hex_to_pod("5066ff2ce9861b1d131cf16eeaa01264933a49f28242b97b153e922ec7b4b3cb", pubkey[1]);
-    epee::string_tools::hex_to_pod("0d8467e16e73d16510452b78823e082e05ee3a63788d40de577cf31eb555f0c8", pubkey[2]);
-    ASSERT_EQ_MAP(0, w.m_pub_keys, pubkey[0]);
-    ASSERT_EQ_MAP(1, w.m_pub_keys, pubkey[1]);
-    ASSERT_EQ_MAP(2, w.m_pub_keys, pubkey[2]);
-  }
+  ASSERT_EQ(0, w.m_unconfirmed_payments.size());
   // address book
-  ASSERT_TRUE(w.m_address_book.size() == 1);
+  ASSERT_EQ(1, w.m_address_book.size());
   {
-    auto address_book_row = w.m_address_book.begin();
-    ASSERT_TRUE(epee::string_tools::pod_to_hex(address_book_row->m_address.m_spend_public_key) == "9bc53a6ff7b0831c9470f71b6b972dbe5ad1e8606f72682868b1dda64e119fb3");
-    ASSERT_TRUE(epee::string_tools::pod_to_hex(address_book_row->m_address.m_view_public_key) == "49fece1ef97dc0c0f7a5e2106e75e96edd910f7e86b56e1e308cd0cf734df191");
-    ASSERT_TRUE(address_book_row->m_description == "testnet wallet 9y52S6");
+    const auto &row = w.m_address_book.front();
+    ASSERT_EQ("XCA1Yd7YasFgJ6YhUvSKHtSWhRUo5XoBVWMQL5FNJeqARphnxB8i4haD8ek43SJK9kUyT9seHXudHNBAkPoJgK875kqSgfHeMu",
+        cryptonote::get_account_address_as_str(nettype, row.m_is_subaddress, row.m_address));
+    ASSERT_EQ("testnet wallet C", row.m_description);
   }
 }
 

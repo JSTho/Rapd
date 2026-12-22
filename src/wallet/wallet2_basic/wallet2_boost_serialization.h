@@ -336,12 +336,19 @@ void serialize(Archive& a, wallet2_basic::payment_details& x, const unsigned int
     a & x.m_block_height;
     a & x.m_unlock_time;
     if (ver < 1)
+    {
+        x.m_timestamp = 0;
+        x.m_coinbase = false;
+        x.m_subaddr_index = {};
+        x.m_fee = 0;
         return;
+    }
     a & x.m_timestamp;
     if (ver < 2)
     {
         x.m_coinbase = false;
         x.m_subaddr_index = {};
+        x.m_fee = 0;
         return;
     }
     a & x.m_subaddr_index;

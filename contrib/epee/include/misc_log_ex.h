@@ -44,17 +44,14 @@
 
 // The message is built before the logger lock is taken: evaluating it can take
 // other locks, and code holding those locks may itself log (deadlock otherwise).
-// When the level is disabled the expression is still evaluated (into a null
-// stream), so log statements keep any side effects they had before.
+// When the level is disabled the expression is not evaluated at all, so a log
+// statement must not be relied on for side effects.
 #define XCASH_LOG_WRITE(level,cat,color,action,x) \
   do { \
     if (el::Loggers::allowed(level, cat)) { \
       std::stringstream xcash_log_ss_; \
       xcash_log_ss_ << x; \
       el::base::Writer(level, color, __FILE__, __LINE__, ELPP_FUNC, action).construct(1, cat) << xcash_log_ss_.str(); \
-    } else { \
-      std::ostream xcash_log_null_(nullptr); \
-      xcash_log_null_ << x; \
     } \
   } while (0)
 

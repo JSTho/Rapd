@@ -39,7 +39,30 @@ std::string send_and_receive_data(std::string IP_address,std::string data2, int 
 
 
 namespace xcash_net {
-// Function to send a message and receive a reply from a single server asynchronously
+namespace {
+// The most that is read from one server while its reply has not ended. A reply to XCASH_GET_BLOCK_HASH
+// is a few hundred bytes; without a limit a server could make the daemon buffer whatever it sends
+// until the read time limit.
+constexpr std::size_t MAX_REPLY_SIZE = 1024 * 1024;
+
+// Everything one request owns. The handlers of the request keep it alive.
+struct request_state {
+    tcp::socket socket;
+    boost::asio::steady_timer timer;
+    boost::asio::streambuf reply_buffer;
+    XcashResult result;
+    std::string message;
+    bool done = false;      // the result of this request has been recorded
+    unsigned step = 0;      // counts the time limits set so far
+
+    explicit request_state(boost::asio::io_context& io_context)
+        : socket(io_context), timer(io_context), reply_buffer(MAX_REPLY_SIZE) {}
+};
+} // namespace
+
+// Function to send a message and receive a reply from a single server asynchronously.
+// Every request records exactly one result and calls on_complete exactly once, whichever of its
+// steps ends it (name lookup, connection, write, read, or the time limit of one of the last three).
 void xcash_send_msg_async(
     const std::string& server,
     const std::string& port,
@@ -49,92 +72,104 @@ void xcash_send_msg_async(
     std::function<void()> on_complete,
     const std::string& message_ender = "|END|"
 ) {
-    auto socket = std::make_shared<tcp::socket>(io_context);
-    auto timer = std::make_shared<boost::asio::steady_timer>(io_context);
-    auto reply_buffer = std::make_shared<boost::asio::streambuf>();
-    auto result = std::make_shared<XcashResult>();
-
-    result->server_info = server + ":" + port;
-
-    const std::string xcash_message = message + "|END|";
-
+    std::shared_ptr<request_state> state;
     try {
-        tcp::resolver resolver(io_context);
-        auto endpoints = resolver.resolve(server, port);
-    
-        // Start timer for timeout
-        timer->expires_after(std::chrono::milliseconds(300));
-        timer->async_wait([=](const boost::system::error_code& ec) mutable {
-            if (!ec) {
-                socket->close(); // Timeout occurred
-                result->reply = "Error: Connection Timeout occurred";
-                results->push_back(*result);
-                on_complete();
+        state = std::make_shared<request_state>(io_context);
+    } catch (const std::exception& ex) {
+        XcashResult result;
+        result.server_info = server + ":" + port;
+        result.reply = "Error: " + std::string(ex.what());
+        results->push_back(result);
+        on_complete();
+        return;
+    }
+    state->result.server_info = server + ":" + port;
+    state->message = message + "|END|";
+
+    // Ends the request. Only the first call counts: a time limit closes the socket, and the
+    // operation it interrupts then reports its own error for a request that is already over.
+    const auto finish = [state, results, on_complete](const std::string& reply) {
+        if (state->done) {
+            return;
+        }
+        state->done = true;
+        try {
+            state->timer.cancel();
+        } catch (const std::exception&) {
+        }
+        boost::system::error_code ignored;
+        state->socket.close(ignored);
+        state->result.reply = reply;
+        results->push_back(state->result);
+        on_complete();
+    };
+
+    // Sets the time limit of the step that starts now. A limit that was set for an earlier step
+    // can still be delivered after that step has ended; it is told apart by its number.
+    const auto set_time_limit = [state, finish](std::chrono::milliseconds limit, const char* error) {
+        const unsigned step = ++state->step;
+        state->timer.expires_after(limit);
+        state->timer.async_wait([state, finish, step, error](const boost::system::error_code& ec) {
+            if (!ec && step == state->step) {
+                finish(error);
             }
         });
+    };
 
+    // The name lookup blocks, as it always did here.
+    tcp::endpoint endpoint;
+    try {
+        tcp::resolver resolver(io_context);
+        const auto endpoints = resolver.resolve(server, port);
+        if (endpoints.begin() == endpoints.end()) {
+            finish("Error: no address");
+            return;
+        }
+        endpoint = *endpoints.begin();
+    } catch (const std::exception& ex) {
+        finish("Error: " + std::string(ex.what()));
+        return;
+    }
 
-        // Start connection
-        socket->async_connect(*endpoints.begin(), [=](const boost::system::error_code& ec) mutable {
-            timer->cancel(); // Cancel timer on successful connection
-
+    // The connection and its time limit start when the caller runs the io_context. Started here, the
+    // limit of this server would already be running while the names of the servers after it are
+    // looked up, and a slow lookup would count as a connection timeout of the servers before it.
+    boost::asio::post(io_context, [state, finish, set_time_limit, message_ender, endpoint]() {
+        set_time_limit(std::chrono::milliseconds(300), "Error: Connection Timeout occurred");
+        state->socket.async_connect(endpoint, [state, finish, set_time_limit, message_ender](const boost::system::error_code& ec) {
+            if (state->done) {
+                return;
+            }
             if (ec) {
-                result->reply = "Error: " + ec.message();
-                results->push_back(*result);
-                on_complete();
+                finish("Error: " + ec.message());
                 return;
             }
 
-            timer->expires_after(std::chrono::milliseconds(600));
-            timer->async_wait([=](const boost::system::error_code& ec) mutable {
-                if (!ec) {
-                    socket->close(); // Timeout occurred
-                    result->reply = "Error: Write Timeout occurred";
-                    results->push_back(*result);
-                    on_complete();
+            set_time_limit(std::chrono::milliseconds(600), "Error: Write Timeout occurred");
+            boost::asio::async_write(state->socket, boost::asio::buffer(state->message), [state, finish, set_time_limit, message_ender](const boost::system::error_code& ec, std::size_t) {
+                if (state->done) {
+                    return;
                 }
-            });
-
-            // Send message
-            boost::asio::async_write(*socket, boost::asio::buffer(xcash_message), [=](const boost::system::error_code& ec, std::size_t) mutable {
-                timer->cancel(); // Cancel timer on successful read
                 if (ec) {
-                    result->reply = "Error: " + ec.message();
-                    results->push_back(*result);
-                    on_complete();
+                    finish("Error: " + ec.message());
                     return;
                 }
 
-                // Start timer for timeout
-                timer->expires_after(std::chrono::seconds(6));
-                timer->async_wait([=](const boost::system::error_code& ec) mutable {
-                    if (!ec) {
-                        socket->close(); // Timeout occurred
-                        result->reply = "Error: Read Timeout occurred";
-                        results->push_back(*result);
-                        on_complete();
+                set_time_limit(std::chrono::seconds(6), "Error: Read Timeout occurred");
+                boost::asio::async_read_until(state->socket, state->reply_buffer, message_ender, [state, finish](const boost::system::error_code& ec, std::size_t bytes_transferred) {
+                    if (state->done) {
+                        return;
                     }
-                });
-
-                // Receive reply
-                boost::asio::async_read_until(*socket, *reply_buffer, message_ender, [=](const boost::system::error_code& ec, std::size_t bytes_transferred) mutable {
-                    timer->cancel(); // Cancel timer on successful read
-                    if (!ec) {
-                        result->reply = std::string(boost::asio::buffers_begin(reply_buffer->data()),
-                                                    boost::asio::buffers_begin(reply_buffer->data()) + bytes_transferred);
-                    } else {
-                        result->reply = "Error: " + ec.message();
+                    if (ec) {
+                        finish("Error: " + ec.message());
+                        return;
                     }
-                    results->push_back(*result);
-                    on_complete();
+                    finish(std::string(boost::asio::buffers_begin(state->reply_buffer.data()),
+                                       boost::asio::buffers_begin(state->reply_buffer.data()) + bytes_transferred));
                 });
             });
         });
-    } catch (const std::exception& ex) {
-        result->reply = "Error: " + std::string(ex.what());
-        results->push_back(*result);
-        on_complete();
-    }
+    });
 }
 
 
@@ -152,12 +187,10 @@ void xcash_send_multi_msg_async(
         std::cerr << "Error: No servers provided." << std::endl;
         return;
     }
-    bool all_done = false;
 
-    // Completion handler
+    // Completion handler: called once for every server
     auto on_complete = [&]() {
-        if (--pending_operations == 0) {
-            all_done = true;
+        if (pending_operations > 0 && --pending_operations == 0) {
             io_context.stop();
         }
     };
@@ -167,12 +200,8 @@ void xcash_send_multi_msg_async(
         xcash_send_msg_async(server, "18283", message, io_context, &all_results, on_complete, message_ender);
     }
 
+    // Returns when the last server has completed
     io_context.run();
-    while (!all_done) {
-        // io_context.run_one(); // Run only one asynchronous operation at a time
-        // Optionally, add a small delay to avoid tight looping
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
 
     for (auto result : all_results) {
     // std::cout << "Server: " << result.server_info << "\n";

@@ -1045,18 +1045,48 @@ uint64_t get_outgoing_amount(const cryptonote::transaction &tx, const uint64_t a
   return tx.version == 1 ? get_outs_money_amount(tx) : (amount_spent - tx.rct_signatures.txnFee);
 }
 
+// An XCash public transaction carries four nonces in its extra: "|<transaction key>|", "|SigV1<signature of
+// that key by the sender's spend key>|" and "|<address>|" for each of its two destinations
+// (cryptonote::construct_tx_with_tx_key). Takes them out of an extra and returns true when exactly this set is
+// there, and leaves the extra as it is otherwise.
+bool remove_public_tx_data(std::vector<uint8_t> &extra)
+{
+  std::vector<uint8_t> rest = extra;
+  std::vector<std::string> data;
+  const bool r = cryptonote::rewrite_tx_extra_nonces(rest, [&data](std::string &nonce) {
+    if (nonce.size() < 2 || nonce.front() != '|' || nonce.back() != '|')
+      return true;
+    data.push_back(nonce);
+    return false;
+  });
+  static const std::string signature_start = std::string("|") + XCASH_SIGN_DATA_PREFIX;
+  if (!r || data.size() != 4 || data[0].size() != sizeof(crypto::secret_key) + 2 || data[1].compare(0, signature_start.size(), signature_start) != 0)
+    return false;
+  extra = std::move(rest);
+  return true;
+}
+
 tools::wallet2::tx_construction_data get_construction_data_with_decrypted_short_payment_id(const tools::wallet2::pending_tx &ptx, hw::device &hwdev)
 {
   tools::wallet2::tx_construction_data construction_data = ptx.construction_data;
   crypto::hash8 payment_id = null_hash8;
   if (get_short_payment_id(payment_id, ptx, hwdev))
   {
-    // Remove encrypted
-    remove_field_from_tx_extra(construction_data.extra, typeid(cryptonote::tx_extra_nonce));
-    // Add decrypted
+    // The decrypted payment ID takes the place of the encrypted one. The other nonces stay: a public
+    // transaction has four more.
     std::string extra_nonce;
     set_encrypted_payment_id_to_tx_extra_nonce(extra_nonce, payment_id);
-    THROW_WALLET_EXCEPTION_IF(!add_extra_nonce_to_tx_extra(construction_data.extra, extra_nonce),
+    bool replaced = false;
+    const bool r = cryptonote::rewrite_tx_extra_nonces(construction_data.extra, [&](std::string &nonce) {
+      crypto::hash8 encrypted_payment_id;
+      if (!replaced && get_encrypted_payment_id_from_tx_extra_nonce(nonce, encrypted_payment_id))
+      {
+        nonce = extra_nonce;
+        replaced = true;
+      }
+      return true;
+    });
+    THROW_WALLET_EXCEPTION_IF(!r || !replaced,
         tools::error::wallet_internal_error, "Failed to add decrypted payment id to tx extra");
     LOG_PRINT_L1("Decrypted payment ID: " << payment_id);
   }
@@ -6595,6 +6625,12 @@ bool wallet2::parse_long_payment_id(const std::string& payment_id_str, crypto::h
   return true;
 }
 //----------------------------------------------------------------------------------------------------
+bool wallet2::has_public_tx_data(const std::vector<uint8_t> &extra)
+{
+  std::vector<uint8_t> copy = extra;
+  return remove_public_tx_data(copy);
+}
+//----------------------------------------------------------------------------------------------------
 bool wallet2::parse_short_payment_id(const std::string& payment_id_str, crypto::hash8& payment_id)
 {
   cryptonote::blobdata payment_id_data;
@@ -8326,7 +8362,12 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
     crypto::secret_key tx_key;
     std::vector<crypto::secret_key> additional_tx_keys;
     rct::multisig_out msout;
-    bool r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sd.sources, sd.splitted_dsts, sd.change_dts.addr, sd.extra, ptx.tx, sd.unlock_time, "private", 0, tx_key, additional_tx_keys, sd.use_rct, range_proof_type, m_multisig ? &msout : NULL);
+    // The public data of a public transaction in the set was written by the wallet that prepared it: with a
+    // transaction key that is not the one made here, and without the spend key for the signature. It is taken
+    // out and made again with this transaction's key and this wallet's spend key.
+    std::vector<uint8_t> extra = sd.extra;
+    const bool is_public = remove_public_tx_data(extra);
+    bool r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sd.sources, sd.splitted_dsts, sd.change_dts.addr, extra, ptx.tx, sd.unlock_time, is_public ? "public" : "private", (uint8_t)m_nettype, tx_key, additional_tx_keys, sd.use_rct, range_proof_type, m_multisig ? &msout : NULL);
     THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sd.sources, sd.splitted_dsts, sd.unlock_time, m_nettype);
     // we don't test tx size, because we don't know the current limit, due to not having a blockchain,
     // and it's a bit pointless to fail there anyway, since it'd be a (good) guess only. We sign anyway,
@@ -9079,7 +9120,10 @@ bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs_inout, std::vector<
     }
 
     std::vector<rct::key> amount_keys;
-    bool r = cryptonote::construct_tx_with_tx_key(m_account.get_keys(), m_subaddresses, sources, sd.splitted_dsts, ptx.change_dts.addr, sd.extra, tx, sd.unlock_time, "private", 0, ptx.tx_key, ptx.additional_tx_keys, sd.use_rct, range_proof_type, &msout, false, &amount_keys);
+    // a public transaction is made again as one: its public data comes out the same from the same transaction key
+    std::vector<uint8_t> extra = sd.extra;
+    const bool is_public = remove_public_tx_data(extra);
+    bool r = cryptonote::construct_tx_with_tx_key(m_account.get_keys(), m_subaddresses, sources, sd.splitted_dsts, ptx.change_dts.addr, extra, tx, sd.unlock_time, is_public ? "public" : "private", (uint8_t)m_nettype, ptx.tx_key, ptx.additional_tx_keys, sd.use_rct, range_proof_type, &msout, false, &amount_keys);
     THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sd.sources, sd.splitted_dsts, sd.unlock_time, m_nettype);
 
     THROW_WALLET_EXCEPTION_IF(get_transaction_prefix_hash (tx) != get_transaction_prefix_hash(ptx.tx),

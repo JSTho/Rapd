@@ -29,6 +29,7 @@
 // Parts of this file are originally copyright (c) 2012-2013 The Cryptonote developers
 
 #include <optional>
+#include <cstring>
 #include <unordered_set>
 #include "misc_log_ex.h"
 #include "string_tools.h"
@@ -382,13 +383,6 @@ namespace cryptonote
     }
     remove_field_from_tx_extra(tx.extra, typeid(tx_extra_pub_key));
 
-    std::string tx_key_str = string_tools::pod_to_hex(unwrap(unwrap(tx_key)));
-    crypto::hash hash;
-    crypto::cn_fast_hash(tx_key_str.data(), tx_key_str.size(), hash);
-    crypto::signature signature;
-    crypto::generate_signature(hash, sender_account_keys.m_account_address.m_spend_public_key, sender_account_keys.m_spend_secret_key, signature);
-    std::string tx_key_data = std::string(XCASH_SIGN_DATA_PREFIX) + tools::base58::encode(std::string((const char *)&signature, sizeof(signature)));
-
     // add the data to the transaction if the user has chosen a public transaction
     if (tx_privacy_settings == "public")
     {
@@ -398,6 +392,20 @@ namespace cryptonote
         LOG_ERROR("Invalid public transaction. Public transactions can only be sent to one address.");
         return false;
       }
+      // The transaction key, and a signature of its hex text by the spend key of the sender's address. A wallet
+      // that does not hold that key cannot sign: a watch-only wallet, whose transaction is made again by the
+      // wallet that signs it, and a multisig wallet, where no participant holds the key. Zeros then keep the
+      // place and the size of the signature.
+      const std::string tx_key_str = string_tools::pod_to_hex(unwrap(unwrap(tx_key)));
+      crypto::hash hash;
+      crypto::cn_fast_hash(tx_key_str.data(), tx_key_str.size(), hash);
+      crypto::signature signature;
+      crypto::public_key spend_public_key;
+      if (crypto::secret_key_to_public_key(sender_account_keys.m_spend_secret_key, spend_public_key) && spend_public_key == sender_account_keys.m_account_address.m_spend_public_key)
+        crypto::generate_signature(hash, sender_account_keys.m_account_address.m_spend_public_key, sender_account_keys.m_spend_secret_key, signature);
+      else
+        memset(&signature, 0, sizeof(signature));
+      const std::string tx_key_data = std::string(XCASH_SIGN_DATA_PREFIX) + tools::base58::encode(std::string((const char *)&signature, sizeof(signature)));
       add_extra_nonce_to_tx_extra(tx.extra,"|" + t_serializable_object_to_blob(tx_key) + "|");
       add_extra_nonce_to_tx_extra(tx.extra,"|" + tx_key_data + "|");
       for (const auto &addresses: destinations)

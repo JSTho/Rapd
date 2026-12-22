@@ -680,6 +680,32 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------
+  bool rewrite_tx_extra_nonces(std::vector<uint8_t>& tx_extra, const std::function<bool(std::string&)>& f)
+  {
+    if (tx_extra.empty())
+      return true;
+    const std::string extra_str(reinterpret_cast<const char*>(tx_extra.data()), tx_extra.size());
+    binary_archive<false> ar{epee::strspan<std::uint8_t>(extra_str)};
+    std::ostringstream oss;
+    binary_archive<true> newar(oss);
+
+    do
+    {
+      tx_extra_field field;
+      if (!::do_serialize(ar, field))
+        return false;
+      if (field.type() == typeid(tx_extra_nonce) && !f(boost::get<tx_extra_nonce>(field).nonce))
+        continue;
+      if (!::do_serialize(newar, field))
+        return false;
+    } while (!ar.eof());
+    if (!::serialization::check_stream_state(ar))
+      return false;
+    const std::string s = oss.str();
+    tx_extra.assign(s.begin(), s.end());
+    return true;
+  }
+  //---------------------------------------------------------------
   void set_payment_id_to_tx_extra_nonce(blobdata& extra_nonce, const crypto::hash& payment_id)
   {
     extra_nonce.clear();

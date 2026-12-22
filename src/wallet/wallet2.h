@@ -1138,6 +1138,8 @@ private:
     static std::string make_background_keys_file_name(const std::string &wallet_file);
     static bool parse_long_payment_id(const std::string& payment_id_str, crypto::hash& payment_id);
     static bool parse_short_payment_id(const std::string& payment_id_str, crypto::hash8& payment_id);
+    // true when a transaction's extra holds the data of an XCash public transaction
+    static bool has_public_tx_data(const std::vector<uint8_t> &extra);
     static bool parse_payment_id(const std::string& payment_id_str, crypto::hash& payment_id);
 
     bool always_confirm_transfers() const { return m_always_confirm_transfers; }

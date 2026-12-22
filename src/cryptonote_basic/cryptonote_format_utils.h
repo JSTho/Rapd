@@ -36,6 +36,7 @@
 #include "include_base_utils.h"
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
+#include <functional>
 #include <unordered_map>
 #include <boost/multiprecision/cpp_int.hpp>
 
@@ -89,6 +90,10 @@ namespace cryptonote
   bool add_additional_tx_pub_keys_to_extra(std::vector<uint8_t>& tx_extra, const std::vector<crypto::public_key>& additional_pub_keys);
   bool add_extra_nonce_to_tx_extra(std::vector<uint8_t>& tx_extra, const blobdata& extra_nonce);
   bool remove_field_from_tx_extra(std::vector<uint8_t>& tx_extra, const std::type_info &type);
+  // Copies the fields of a transaction's extra in their order. Every nonce field is given to f first, which may
+  // change it, or return false to leave it out. Returns false, with the extra unchanged, when the extra cannot
+  // be read.
+  bool rewrite_tx_extra_nonces(std::vector<uint8_t>& tx_extra, const std::function<bool(std::string&)>& f);
   void set_payment_id_to_tx_extra_nonce(blobdata& extra_nonce, const crypto::hash& payment_id);
   void set_encrypted_payment_id_to_tx_extra_nonce(blobdata& extra_nonce, const crypto::hash8& payment_id);
   bool get_payment_id_from_tx_extra_nonce(const blobdata& extra_nonce, crypto::hash& payment_id);

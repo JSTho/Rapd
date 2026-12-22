@@ -299,7 +299,6 @@ bool temp_consensus_leader_service::generate_block(uint64_t slot_timestamp)
   unsigned char sig_bytes[64];
   unsigned long long sig_len = 64;
   
-  MINFO("Signing with libsodium seckey (first 32 bytes): " << epee::string_tools::buff_to_hex_nodelimer(std::string((char*)m_config.libsodium_seckey, 32)));
   MINFO("Expected pubkey: " << epee::string_tools::pod_to_hex(m_config.leader_ed25519_pubkey));
   
   if (crypto_sign_detached(sig_bytes, &sig_len,

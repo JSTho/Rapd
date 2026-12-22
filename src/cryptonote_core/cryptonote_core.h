@@ -248,6 +248,13 @@ namespace cryptonote
      static network_type get_network_type_from_args(const boost::program_options::variables_map& vm);
 
      /**
+      * @brief the parameters Blockchain::init() needs for a --regtest chain
+      * @param nettype network type
+      * @return the hard forks of a regtest chain for FAKECHAIN, NULL for the other networks, which have their own tables
+      */
+     static const cryptonote::test_options *get_regtest_options(network_type nettype);
+
+     /**
       * @brief initializes the core as needed
       *
       * This function initializes the transaction pool, the Blockchain, and

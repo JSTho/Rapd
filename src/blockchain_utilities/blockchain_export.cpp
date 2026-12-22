@@ -149,7 +149,7 @@ int main(int argc, char* argv[])
     return 1;
   }
   const network_type net_type = core::get_network_type_from_args(vm);
-  r = core_storage->blockchain.init(db, net_type);
+  r = core_storage->blockchain.init(db, net_type, false, core::get_regtest_options(net_type));
 
   CHECK_AND_ASSERT_MES(r, 1, "Failed to initialize source blockchain storage");
   LOG_PRINT_L0("Source blockchain storage initialized OK");

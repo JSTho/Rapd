@@ -232,7 +232,8 @@ using testing::Types;
 
 typedef Types<BlockchainLMDB> implementations;
 
-TYPED_TEST_SUITE(BlockchainDBTest, implementations);
+// Rapd's bundled gtest has no TYPED_TEST_SUITE
+TYPED_TEST_CASE(BlockchainDBTest, implementations);
 
 TYPED_TEST(BlockchainDBTest, OpenAndClose)
 {

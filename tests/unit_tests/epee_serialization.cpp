@@ -164,30 +164,38 @@ TEST(epee_json, escape_control_characters)
 {
   using epee::misc_utils::parse::transform_to_escape_sequence;
 
-  // control characters must be escaped (RFC 8259): the short escapes are used
-  // where JSON defines them and \u00xx otherwise. \v is not a valid JSON escape.
-  EXPECT_EQ(transform_to_escape_sequence(std::string("\x01")), "\\u0001");
-  EXPECT_EQ(transform_to_escape_sequence(std::string("\x07")), "\\u0007");
-  EXPECT_EQ(transform_to_escape_sequence(std::string("\x0b")), "\\u000b");
-  EXPECT_EQ(transform_to_escape_sequence(std::string("\x1f")), "\\u001f");
-  EXPECT_EQ(transform_to_escape_sequence(std::string("a\x00" "b", 3)), "a\\u0000b");
+  // control characters without a short escape are written as they are, and \v keeps its short
+  // escape: wallets of the original XCash software read binary fields in JSON replies with a
+  // parser that does not know \u escapes
+  EXPECT_EQ(transform_to_escape_sequence(std::string("\x01")), "\x01");
+  EXPECT_EQ(transform_to_escape_sequence(std::string("\x07")), "\x07");
+  EXPECT_EQ(transform_to_escape_sequence(std::string("\x0b")), "\\v");
+  EXPECT_EQ(transform_to_escape_sequence(std::string("\x1f")), "\x1f");
+  EXPECT_EQ(transform_to_escape_sequence(std::string("a\x00" "b", 3)), std::string("a\x00" "b", 3));
 
   // short escapes and printable text are unchanged
   EXPECT_EQ(transform_to_escape_sequence(std::string("a\tb\n\r\f\b")), "a\\tb\\n\\r\\f\\b");
   EXPECT_EQ(transform_to_escape_sequence(std::string("plain text")), "plain text");
+  EXPECT_EQ(transform_to_escape_sequence(std::string("a\"b\\c/d")), "a\\\"b\\\\c\\/d");
 
-  // control characters round trip through the json serialiser and parser, and
-  // never appear verbatim in the serialised output
+  // every byte value round trips through the json serialiser and parser
   ObjWithString o{};
-  o.s = std::string("x\x01\x0b" "y", 4);
+  for (int c = 0; c < 256; ++c)
+    o.s.push_back(char(c));
+  o.s += std::string("x\x01\x0b" "y", 4);
   std::string j;
   EXPECT_TRUE(epee::serialization::store_t_to_json(o, j));
-  EXPECT_EQ(j.find('\x01'), std::string::npos);
-  EXPECT_EQ(j.find('\x0b'), std::string::npos);
+  EXPECT_NE(j.find('\x01'), std::string::npos);
+  EXPECT_EQ(j.find("\\u00"), std::string::npos);
 
   ObjWithString o2{};
   EXPECT_TRUE(epee::serialization::load_t_from_json(o2, j));
   EXPECT_EQ(o2.s, o.s);
+
+  // the escaped form, which builds between 263fff179 and this change wrote, is read too
+  ObjWithString o3{};
+  EXPECT_TRUE(epee::serialization::load_t_from_json(o3, "{\"s\": \"x\\u0001\\u000b\\u0000y\"}"));
+  EXPECT_EQ(o3.s, std::string("x\x01\x0b\x00y", 5));
 }
 
 TEST(epee_binary, serialize_deserialize)

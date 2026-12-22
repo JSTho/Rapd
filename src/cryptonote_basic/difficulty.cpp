@@ -213,7 +213,11 @@ for ( int64_t i = 1; i <= N; i++) {
 }
 // Calculate next_D = avgD * T / LWMA(STs) using integer math
 // Do a cast in case L goes negative. Do not limit L. That's done by limiting next_D below.
-    next_D = (static_cast<int64_t>(cumulative_difficulties[N] - cumulative_difficulties[0])*T*(N+1)*99)/(100*2*L);
+// L is 0 when the weighted solve times cancel out, which no block of the chain did but which a
+// made-up alternative chain can do. The division then stopped the program on x86. The quotient taken
+// for that case is 0, the result of the same division on AArch64, so that every chain the program
+// could work through before gives the same difficulty as before.
+    next_D = L == 0 ? 0 : (static_cast<int64_t>(cumulative_difficulties[N] - cumulative_difficulties[0])*T*(N+1)*99)/(100*2*L);
 // implement LWMA-2 changes from LWMA. 
 prev_D = cumulative_difficulties[N] - cumulative_difficulties[N-1];
 // The following limits are the generous max that should reasonably occur.  

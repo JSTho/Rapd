@@ -116,7 +116,7 @@ TEST(select_outputs, gamma)
   MKOFFSETS(300000, 1);
   tools::gamma_picker picker(offsets);
   std::vector<double> ages(100000);
-  double age_scale = 120. * (offsets.size() / (double)n_outs);
+  double age_scale = (double)DIFFICULTY_TARGET_V13 * (offsets.size() / (double)n_outs);
   for (size_t i = 0; i < ages.size(); )
   {
     uint64_t o = picker.pick();
@@ -124,54 +124,62 @@ TEST(select_outputs, gamma)
       continue;
     ages[i] = (n_outs - 1 - o) * age_scale;
     ASSERT_GE(ages[i], 0);
-    ASSERT_LE(ages[i], offsets.size() * 120);
+    ASSERT_LE(ages[i], offsets.size() * (uint64_t)DIFFICULTY_TARGET_V13);
     ++i;
   }
   double median = epee::misc_utils::median(ages);
   MDEBUG("median age: " << median / 86400. << " days");
-  ASSERT_GE(median, 1.3 * 86400);
-  ASSERT_LE(median, 1.4 * 86400);
+  // a little above Monero's 1.3 to 1.4 days: 300000 five minute blocks reach further back, so fewer old picks are dropped
+  ASSERT_GE(median, 1.35 * 86400);
+  ASSERT_LE(median, 1.48 * 86400);
 }
 
 TEST(select_outputs, density)
 {
   static const size_t NPICKS = 1000000;
-  std::vector<uint64_t> offsets;
+  // Half of the picks fall into the last 400 blocks (five minutes each), too few for the blocks of one
+  // density to be as frequent there as in the whole chain. So the picks are spread over several chains.
+  static const size_t NCHAINS = 20;
+  size_t count_selected[0x21] = {0}, count_chain[0x21] = {0}, total_outs = 0;
 
-  MKOFFSETS(300000, 1 + (crypto::rand<size_t>() & 0x1f));
-  tools::gamma_picker picker(offsets);
-
-  std::vector<int> picks(/*n_outs*/offsets.size(), 0);
-  for (int i = 0; i < NPICKS; )
+  for (size_t chain = 0; chain < NCHAINS; ++chain)
   {
-    uint64_t o = picker.pick();
-    if (o >= n_outs)
-      continue;
-    auto it = std::lower_bound(offsets.begin(), offsets.end(), o);
-    auto idx = std::distance(offsets.begin(), it);
-    ASSERT_LT(idx, picks.size());
-    ++picks[idx];
-    ++i;
+    std::vector<uint64_t> offsets;
+
+    MKOFFSETS(300000, 1 + (crypto::rand<size_t>() & 0x1f));
+    tools::gamma_picker picker(offsets);
+
+    std::vector<int> picks(/*n_outs*/offsets.size(), 0);
+    for (size_t i = 0; i < NPICKS / NCHAINS; )
+    {
+      uint64_t o = picker.pick();
+      if (o >= n_outs)
+        continue;
+      auto it = std::lower_bound(offsets.begin(), offsets.end(), o);
+      auto idx = std::distance(offsets.begin(), it);
+      ASSERT_LT(idx, picks.size());
+      ++picks[idx];
+      ++i;
+    }
+
+    // count the number of times an output in a block of d outputs was selected
+    // count how many outputs are in a block of d outputs
+    for (size_t i = 0; i < offsets.size(); ++i)
+    {
+      const size_t d = offsets[i] - (i == 0 ? 0 : offsets[i - 1]);
+      ASSERT_LT(d, 0x21);
+      count_selected[d] += picks[i];
+      count_chain[d] += d;
+    }
+    total_outs += n_outs;
   }
 
   for (int d = 1; d < 0x20; ++d)
   {
-    // count the number of times an output in a block of d outputs was selected
-    // count how many outputs are in a block of d outputs
-    size_t count_selected = 0, count_chain = 0;
-    for (size_t i = 0; i < offsets.size(); ++i)
-    {
-      size_t n_outputs = offsets[i] - (i == 0 ? 0 : offsets[i - 1]);
-      if (n_outputs == d)
-      {
-        count_selected += picks[i];
-        count_chain += d;
-      }
-    }
-    float selected_ratio = count_selected / (float)NPICKS;
-    float chain_ratio = count_chain / (float)n_outs;
-    MDEBUG(count_selected << "/" << NPICKS << " outputs selected in blocks of density " << d << ", " << 100.0f * selected_ratio << "%");
-    MDEBUG(count_chain << "/" << offsets.size() << " outputs in blocks of density " << d << ", " << 100.0f * chain_ratio << "%");
+    float selected_ratio = count_selected[d] / (float)NPICKS;
+    float chain_ratio = count_chain[d] / (float)total_outs;
+    MDEBUG(count_selected[d] << "/" << NPICKS << " outputs selected in blocks of density " << d << ", " << 100.0f * selected_ratio << "%");
+    MDEBUG(count_chain[d] << "/" << total_outs << " outputs in blocks of density " << d << ", " << 100.0f * chain_ratio << "%");
     ASSERT_LT(fabsf(selected_ratio - chain_ratio), 0.025f);
   }
 }

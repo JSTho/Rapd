@@ -55,49 +55,61 @@ namespace
 
   // try with blocks ~ 1GB. Passing 2 GB will break on 32 bit systems
 
-  TEST_F(fee, 10xmr)
+  // The fee per kB of versions 6 to 9. X-CASH's base is 2000 atomic units per kB for a block reward of 1 X-CASH.
+  TEST_F(fee, 10xcash)
   {
     // CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 and lower are clamped
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(2000000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 2, 3), clamp_fee(2000000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 100, 3), clamp_fee(2000000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000000, 1, 3), 2000000000);
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(20000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 2, 3), clamp_fee(20000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 100, 3), clamp_fee(20000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, 1, 3), 20000);
 
     // higher is inverse proportional
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 2, 3), clamp_fee(2000000000 / 2));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 10, 3), clamp_fee(2000000000 / 10));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 1000, 3), clamp_fee(2000000000 / 1000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 20000ull, 3), clamp_fee(2000000000 / 20000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 2, 3), clamp_fee(20000 / 2));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 10, 3), clamp_fee(20000 / 10));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 1000, 3), clamp_fee(20000 / 1000));
+    // the base divided by 20000 is less than one atomic unit
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 20000ull, 3), 0);
   }
 
-  TEST_F(fee, 1xmr)
+  TEST_F(fee, 1xcash)
   {
     // CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 and lower are clamped
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(200000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 2, 3), clamp_fee(200000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 100, 3), clamp_fee(200000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000000000, 1, 3), 200000000);
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(2000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 2, 3), clamp_fee(2000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 100, 3), clamp_fee(2000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, 1, 3), 2000);
 
     // higher is inverse proportional
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 2, 3), clamp_fee(200000000 / 2));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 10, 3), clamp_fee(200000000 / 10));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 1000, 3), clamp_fee(200000000 / 1000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 20000ull, 3), clamp_fee(200000000 / 20000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 2, 3), clamp_fee(2000 / 2));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 10, 3), clamp_fee(2000 / 10));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 1000, 3), clamp_fee(2000 / 1000));
   }
 
-  TEST_F(fee, dot3xmr)
+  TEST_F(fee, dot3xcash)
   {
     // CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 and lower are clamped
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(60000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 2, 3), clamp_fee(60000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 100, 3), clamp_fee(60000000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000000000, 1, 3), 60000000);
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(600));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 2, 3), clamp_fee(600));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 / 100, 3), clamp_fee(600));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000, 1, 3), 600);
 
     // higher is inverse proportional
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 2, 3), clamp_fee(60000000 / 2));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 10, 3), clamp_fee(60000000 / 10));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 1000, 3), clamp_fee(60000000 / 1000));
-    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 20000ull, 3), clamp_fee(60000000 / 20000));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 2, 3), clamp_fee(600 / 2));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 10, 3), clamp_fee(600 / 10));
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 1000, 3), clamp_fee(600 / 1000));
+  }
+
+  // The fee per byte, in force from version 10 on: reward * 3000 / 300000 / median / 5.
+  TEST_F(fee, per_byte)
+  {
+    // 152587.890625 X-CASH, the reward of a five minute block with 60% of all coins made
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(152587890625, 1, 13), 1017);
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(152587890625, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5, 13), 1017);
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(152587890625, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5 * 2, 13), 508);
+    // the lowest reward of a five minute block, 10000 X-CASH
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5, 13), 66);
+    ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5, 10), 66);
   }
 
   static bool is_more_or_less(double x, double y)
@@ -105,16 +117,18 @@ namespace
     return fabs(y - x) < 0.001;
   }
 
-  static const double MAX_MULTIPLIER = 166.f;
+  // Monero's is 166. X-CASH's base fee is ten times Monero's share of the block reward, so a tenth of the
+  // multiplier makes the fees of a full block as large as the reward it loses.
+  static const double MAX_MULTIPLIER = 16.6;
 
   TEST_F(fee, double_at_full)
   {
     static const uint64_t block_rewards[] = {
-      20000000000000ull, // 20 xcash
-      13000000000000ull,
-      1000000000000ull,
-      600000000000ull, // .6 xcash, minimum reward per block at 2min
-      300000000000ull, // .3 xcash, minimum reward per block at 1min
+      190734863281ull, // the first block
+      95367431640ull,
+      10000000000ull, // minimum reward per block at 5min
+      4000000000ull, // minimum reward per block at 2min
+      2000000000ull, // minimum reward per block at 1min
     };
     static const uint64_t median_block_weights[] = {
       CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2,

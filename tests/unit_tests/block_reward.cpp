@@ -54,10 +54,33 @@ namespace
 
   TEST_F(block_reward_and_already_generated_coins, handles_first_values)
   {
-  	// 17592186044415 from neozaru, confirmed by fluffypony
-    TEST_ALREADY_GENERATED_COINS(0, UINT64_C(17592186044415));
-    TEST_ALREADY_GENERATED_COINS(m_block_reward, UINT64_C(17592169267200));
-    TEST_ALREADY_GENERATED_COINS(UINT64_C(2756434948434199641), UINT64_C(14963444829249));
+    // (10^17 - generated) / 2^19
+    TEST_ALREADY_GENERATED_COINS(0, UINT64_C(190734863281));
+    TEST_ALREADY_GENERATED_COINS(m_block_reward, UINT64_C(190734499483));
+    TEST_ALREADY_GENERATED_COINS(UINT64_C(50000000000000000), UINT64_C(95367431640));
+  }
+
+  // the reward of each kind of block that the X-CASH chain has: a change here splits the chain
+  TEST_F(block_reward_and_already_generated_coins, follows_the_rules_of_each_version)
+  {
+    #define TEST_REWARD(version, height, already_generated_coins, expected_reward)                              \
+      m_block_not_too_big = get_block_reward(0, current_block_weight, already_generated_coins, m_block_reward, version, height); \
+      ASSERT_TRUE(m_block_not_too_big);                                                                         \
+      ASSERT_EQ(m_block_reward, expected_reward);
+
+    // the premine, once, in block 1
+    TEST_REWARD(1, PREMINE_BLOCK_HEIGHT, UINT64_C(190734863281), UINT64_C(40000000000000000));
+    TEST_REWARD(1, PREMINE_BLOCK_HEIGHT + 1, UINT64_C(40000190734863281), UINT64_C(114440554170));
+    // one minute blocks up to version 11, two minute blocks in version 12 with the same share of the remaining coins
+    TEST_REWARD(11, 280999, UINT64_C(60000000000000000), UINT64_C(76293945312));
+    TEST_REWARD(12, 281000, UINT64_C(60000000000000000), UINT64_C(76293945312));
+    // five minute blocks from version 13 on, with twice the share
+    TEST_REWARD(13, 800000, UINT64_C(60000000000000000), UINT64_C(152587890625));
+    // the lower bound is 2000 X-CASH per minute
+    TEST_REWARD(11, 280999, MONEY_SUPPLY, UINT64_C(2000000000));
+    TEST_REWARD(12, 281000, MONEY_SUPPLY, UINT64_C(4000000000));
+    TEST_REWARD(13, 800000, MONEY_SUPPLY, UINT64_C(10000000000));
+    #undef TEST_REWARD
   }
 
   TEST_F(block_reward_and_already_generated_coins, correctly_steps_from_2_to_1)

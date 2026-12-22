@@ -1455,7 +1455,7 @@ namespace tools
       // convert the tx privacy settings to lower case
       for (int count = 0; tx_privacy_settings[count]; count++)
       {
-      tx_privacy_settings[count] = tolower(tx_privacy_settings[count]);
+      tx_privacy_settings[count] = static_cast<char>(tolower(static_cast<unsigned char>(tx_privacy_settings[count])));
       }
  
       if (tx_privacy_settings != "private" && tx_privacy_settings != "public")
@@ -1525,7 +1525,7 @@ namespace tools
       // convert the tx privacy settings to lower case
       for (int count = 0; tx_privacy_settings[count]; count++)
       {
-      tx_privacy_settings[count] = tolower(tx_privacy_settings[count]);
+      tx_privacy_settings[count] = static_cast<char>(tolower(static_cast<unsigned char>(tx_privacy_settings[count])));
       }
  
       if (tx_privacy_settings != "private" && tx_privacy_settings != "public")

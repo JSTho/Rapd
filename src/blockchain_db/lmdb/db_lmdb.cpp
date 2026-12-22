@@ -202,20 +202,22 @@ namespace cryptonote
 
 int BlockchainLMDB::compare_uint64(const MDB_val *a, const MDB_val *b)
 {
-  const uint64_t va = *(const uint64_t *)a->mv_data;
-  const uint64_t vb = *(const uint64_t *)b->mv_data;
+  uint64_t va, vb;
+  memcpy(&va, a->mv_data, sizeof(va));
+  memcpy(&vb, b->mv_data, sizeof(vb));
   return (va < vb) ? -1 : va > vb;
 }
 
 int BlockchainLMDB::compare_hash32(const MDB_val *a, const MDB_val *b)
 {
-  uint32_t *va = (uint32_t*) a->mv_data;
-  uint32_t *vb = (uint32_t*) b->mv_data;
   for (int n = 7; n >= 0; n--)
   {
-    if (va[n] == vb[n])
+    uint32_t va, vb;
+    memcpy(&va, (const char*)a->mv_data + n * sizeof(va), sizeof(va));
+    memcpy(&vb, (const char*)b->mv_data + n * sizeof(vb), sizeof(vb));
+    if (va == vb)
       continue;
-    return va[n] < vb[n] ? -1 : 1;
+    return va < vb ? -1 : 1;
   }
 
   return 0;
@@ -2941,7 +2943,8 @@ bool BlockchainLMDB::for_blocks_range(const uint64_t& h1, const uint64_t& h2, st
       break;
     if (ret)
       throw0(DB_ERROR("Failed to enumerate blocks"));
-    uint64_t height = *(const uint64_t*)k.mv_data;
+    uint64_t height;
+    memcpy(&height, k.mv_data, sizeof(height));
     blobdata_ref bd{reinterpret_cast<char*>(v.mv_data), v.mv_size};
     block b;
     if (!parse_and_validate_block_from_blob(bd, b))

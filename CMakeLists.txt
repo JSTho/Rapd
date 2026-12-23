@@ -58,6 +58,9 @@ endif()
 
 project(xcash)
 
+# external/blst has an assembly file
+enable_language(C ASM)
+
 set (COMPILER_CACHE "auto" CACHE STRING "Compiler cache to use: auto, ccache, sccache, or none")
 set_property(CACHE COMPILER_CACHE PROPERTY STRINGS auto ccache sccache none)
 if (COMPILER_CACHE STREQUAL "none")

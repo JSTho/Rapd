@@ -12,12 +12,12 @@ This guide provides detailed instructions for building Xcash Tech Core on variou
 
 | Dependency | Min. Version | Ubuntu/Debian | macOS (Homebrew) | Purpose |
 |------------|--------------|---------------|------------------|---------|  
-| GCC/Clang | 4.7.3+ | `build-essential` | Xcode CLI tools | C++ compiler |
-| CMake | 3.0.0 | `cmake` | `cmake` | Build system |
-| Boost | 1.58 | `libboost-all-dev` | `boost` | C++ libraries |
-| OpenSSL | 1.1+ | `libssl-dev` | `openssl` | Cryptography |
+| GCC/Clang | GCC 7 (C++17) | `build-essential` | Xcode CLI tools | C++ compiler |
+| CMake | 3.10 | `cmake` | `cmake` | Build system |
+| Boost | 1.69 | `libboost-all-dev` | `boost` | C++ libraries |
+| OpenSSL | 1.1.1 | `libssl-dev` | `openssl` | Cryptography |
 | libsodium | 1.0+ | `libsodium-dev` | `libsodium` | Ed25519 signatures |
-| libzmq | 3.0.0 | `libzmq3-dev` | `zeromq` | ZeroMQ messaging |
+| libzmq | 4.2.0 | `libzmq3-dev` | `zeromq` | ZeroMQ messaging |
 | libunbound | 1.4.16 | `libunbound-dev` | `unbound` | DNS resolution |
 
 ## Build Instructions
@@ -32,8 +32,8 @@ sudo apt update && sudo apt install -y \
   libsodium-dev libunbound-dev
 
 # Clone and build
-git clone https://github.com/Xcash-Tech/xcash-tech-core.git
-cd xcash-tech-core
+git clone https://github.com/JSTho/Rapd.git
+cd Rapd
 make release -j$(nproc)
 
 # Binaries in: build/release/bin/xcashd
@@ -68,8 +68,8 @@ xcode-select --install
 brew install cmake boost openssl@3 zeromq libsodium unbound
 
 # Clone and build
-git clone https://github.com/Xcash-Tech/xcash-tech-core.git
-cd xcash-tech-core
+git clone https://github.com/JSTho/Rapd.git
+cd Rapd
 make release -j$(sysctl -n hw.ncpu)
 
 # Binaries in: build/release/bin/xcashd
@@ -86,12 +86,6 @@ export OPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3
 make release -j$(sysctl -n hw.ncpu)
 ```
 
-If CMake cannot find `zmq.hpp`:
-
-```bash
-brew reinstall zeromq cppzmq
-```
-
 ### Windows (MSYS2)
 
 #### Install MSYS2
@@ -106,17 +100,18 @@ brew reinstall zeromq cppzmq
 pacman -Syu
 
 # Install build tools and dependencies
-pacman -S mingw-w64-x86_64-toolchain mingw-w64-x86_64-cmake \
+pacman -S mingw-w64-x86_64-toolchain make mingw-w64-x86_64-cmake \
   mingw-w64-x86_64-boost mingw-w64-x86_64-openssl \
-  mingw-w64-x86_64-zeromq mingw-w64-x86_64-libsodium
+  mingw-w64-x86_64-zeromq mingw-w64-x86_64-libsodium \
+  mingw-w64-x86_64-unbound
 ```
 
 #### Build
 
 ```bash
 # Clone repository
-git clone https://github.com/Xcash-Tech/xcash-tech-core.git
-cd xcash-tech-core
+git clone https://github.com/JSTho/Rapd.git
+cd Rapd
 
 # Build for 64-bit Windows
 make release-static-win64
@@ -232,14 +227,16 @@ Run with configuration:
 
 ### SystemD Service (Linux)
 
-1. Copy service file:
+1. Copy the program and the service file:
 ```bash
+sudo cp build/release/bin/xcashd /usr/local/bin/
 sudo cp utils/systemd/xcashd.service /etc/systemd/system/
 ```
 
-2. Copy configuration:
+2. Copy configuration (the service file reads `/etc/xcash/xcashd.conf`):
 ```bash
-sudo cp utils/conf/xcashd.conf /etc/
+sudo mkdir -p /etc/xcash
+sudo cp utils/conf/xcashd.conf /etc/xcash/
 ```
 
 3. Create xcash user:
@@ -251,6 +248,7 @@ sudo chown xcash:xcash /var/lib/xcash
 
 4. Enable and start service:
 ```bash
+sudo systemctl daemon-reload
 sudo systemctl enable xcashd
 sudo systemctl start xcashd
 sudo systemctl status xcashd
@@ -272,22 +270,9 @@ make release-test
 
 ### Common Issues
 
-**Issue**: `fatal error: zmq.hpp: No such file or directory`
-
-**Solution**: Install cppzmq headers:
-```bash
-# Ubuntu/Debian
-sudo apt install libzmq3-dev libcppzmq-dev
-
-# macOS
-brew install cppzmq
-```
-
----
-
 **Issue**: Build fails with "Boost not found"
 
-**Solution**: Ensure Boost is properly installed:
+**Solution**: Ensure Boost 1.69 or newer is installed (Ubuntu 18.04 has 1.65, which is too old):
 ```bash
 # Ubuntu/Debian
 sudo apt install libboost-all-dev

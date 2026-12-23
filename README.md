@@ -28,18 +28,19 @@ This branch implements a **temporary consensus mechanism** that allows controlle
 
 ```bash
 # Clone repository
-git clone https://github.com/Xcash-Tech/xcash-tech-core.git
-cd xcash-tech-core/scripts
+git clone https://github.com/JSTho/Rapd.git
+cd Rapd/scripts
 
 # Configure environment
 cp .env.prod.example .env
 nano .env  # Set NODE_ROLE=leader and add your credentials
 
-# Start node
+# Build the image from this source tree and start the node
+docker compose -f docker-compose.migration.prod.yml build
 docker compose -f docker-compose.migration.prod.yml up -d
 
 # View logs
-docker compose logs -f
+docker compose -f docker-compose.migration.prod.yml logs -f
 ```
 
 #### Deploy Follower Node
@@ -49,7 +50,8 @@ docker compose logs -f
 cp .env.prod.example .env
 nano .env  # Set NODE_ROLE=follower
 
-# Start node
+# Build the image and start the node
+docker compose -f docker-compose.migration.prod.yml build
 docker compose -f docker-compose.migration.prod.yml up -d
 ```
 

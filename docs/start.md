@@ -19,7 +19,7 @@ The Migration Network uses a **temporary leader-based consensus** mechanism for 
 
 The leader node is responsible for generating new blocks:
 
-- **Block Generation**: Creates blocks on fixed 30-second intervals (configurable)
+- **Block Generation**: Creates blocks on fixed 30-second intervals (`slot_duration_seconds` in `src/daemon/temp_consensus.cpp`)
 - **Block Signing**: Signs each block with Ed25519 private key
 - **Authorization**: Must be one of 4 authorized seed addresses
 - **Requirements**: 
@@ -34,7 +34,7 @@ Follower nodes validate and sync blocks from the leader:
 - **Signature Verification**: Verify Ed25519 signatures against authorized public keys
 - **Security**: Reject blocks from unauthorized leaders
 - **Synchronization**: Sync blockchain from leader and other peers
-- **No Credentials Required**: Follower nodes don't need delegate keys
+- **No Credentials Required**: Follower nodes need neither a delegate address nor a delegate key
 
 ### Network Configuration
 
@@ -44,7 +44,7 @@ Follower nodes validate and sync blocks from the leader:
 | **P2P Port** | 18280 | Peer-to-peer communication |
 | **RPC Port** | 18281 | RPC API endpoint |
 | **ZMQ Port** | 18282 | ZeroMQ messaging |
-| **Activation Height** | 1085612 | Block height when consensus activates |
+| **Activation Height** | 1085620 | Block height when consensus activates |
 | **Block Time** | 30 seconds | Time between blocks (leader) |
 
 ### Authorized Leaders
@@ -75,14 +75,13 @@ NODE_ROLE=leader
 DELEGATE_PUBLIC_ADDRESS=<your-delegate-public-address>
 DELEGATE_SECRET_KEY=<your-delegate-secret-key>
 
-# Data directories
+# Data directory (the log file is in its subdirectory logs)
 DATA_DIR=/var/lib/xcash
-LOG_DIR=/var/log/xcash
 
-# Optional: Customize ports if needed
-# P2P_PORT=18280
-# RPC_PORT=18281
-# ZMQ_PORT=18282
+# Optional: other ports on the host
+# P2P_BIND_PORT=18280
+# RPC_BIND_PORT=18281
+# ZMQ_RPC_BIND_PORT=18282
 ```
 
 #### Follower Node Configuration
@@ -92,9 +91,8 @@ LOG_DIR=/var/log/xcash
 NODE_NAME=seed2
 NODE_ROLE=follower
 
-# Data directories
+# Data directory (the log file is in its subdirectory logs)
 DATA_DIR=/var/lib/xcash
-LOG_DIR=/var/log/xcash
 
 # No delegate credentials needed for followers
 ```
@@ -106,6 +104,9 @@ LOG_DIR=/var/log/xcash
 For production deployment, use `docker-compose.migration.prod.yml`:
 
 ```bash
+# Build the image from this source tree
+docker compose -f docker-compose.migration.prod.yml build
+
 # Start node
 docker compose -f docker-compose.migration.prod.yml up -d
 
@@ -180,20 +181,21 @@ docker exec xcash-migration-seed1 xcashd status
 
 #### Log Monitoring
 
-Monitor logs in real-time:
+Monitor logs in real-time. The messages about blocks and about the consensus are written from log level 1 on
+(`LOG_LEVEL=1` in `.env`), errors at every level:
 
 ```bash
 # Docker logs
 docker logs -f xcash-migration-seed1
 
 # File logs
-tail -f /var/log/xcash/xcash-migration.log
+tail -f /var/lib/xcash/logs/xcash-migration.log
 
 # Filter for errors
-tail -f /var/log/xcash/xcash-migration.log | grep ERROR
+tail -f /var/lib/xcash/logs/xcash-migration.log | grep ERROR
 
 # Filter for consensus events
-tail -f /var/log/xcash/xcash-migration.log | grep "CONSENSUS\|LEADER\|SIGNATURE"
+tail -f /var/lib/xcash/logs/xcash-migration.log | grep -i "consensus\|leader\|signature"
 ```
 
 ### Key Metrics to Monitor
@@ -206,7 +208,7 @@ tail -f /var/log/xcash/xcash-migration.log | grep "CONSENSUS\|LEADER\|SIGNATURE"
 
 ```bash
 # Watch for block generation
-tail -f /var/log/xcash/xcash-migration.log | grep "Block generated"
+tail -f /var/lib/xcash/logs/xcash-migration.log | grep "Block generated"
 ```
 
 #### Block Validation (Follower)
@@ -217,7 +219,7 @@ tail -f /var/log/xcash/xcash-migration.log | grep "Block generated"
 
 ```bash
 # Watch for block validation
-tail -f /var/log/xcash/xcash-migration.log | grep "Block validated\|REJECT"
+tail -f /var/lib/xcash/logs/xcash-migration.log | grep "Block ACCEPTED\|REJECT"
 ```
 
 #### Network Health
@@ -227,8 +229,8 @@ tail -f /var/log/xcash/xcash-migration.log | grep "Block validated\|REJECT"
 - **Network latency**: Monitor P2P communication delays
 
 ```bash
-# Check peer connections
-curl http://localhost:18281/get_connections | jq
+# Check peer connections (not on an RPC port with --restricted-rpc, as in the Docker setup)
+curl -s http://localhost:18281/json_rpc -d '{"jsonrpc":"2.0","id":"0","method":"get_connections"}' | jq
 ```
 
 #### System Resources
@@ -248,19 +250,6 @@ top -p $(pgrep xcashd)
 
 ### Monitoring Tools
 
-#### Prometheus + Grafana (Recommended)
-
-Set up monitoring stack for production:
-
-```bash
-# Example prometheus configuration
-# Add to prometheus.yml
-scrape_configs:
-  - job_name: 'xcash-node'
-    static_configs:
-      - targets: ['localhost:18281']
-```
-
 #### Simple Health Check Script
 
 ```bash
@@ -268,10 +257,11 @@ scrape_configs:
 # health-check.sh
 
 RESPONSE=$(curl -s http://localhost:18281/get_info)
-HEIGHT=$(echo $RESPONSE | jq -r '.height')
-TARGET=$(echo $RESPONSE | jq -r '.target_height')
+HEIGHT=$(echo "$RESPONSE" | jq -r '.height')
+TARGET=$(echo "$RESPONSE" | jq -r '.target_height')
+SYNCED=$(echo "$RESPONSE" | jq -r '.synchronized')
 
-if [ "$HEIGHT" -eq "$TARGET" ]; then
+if [ "$SYNCED" = "true" ]; then
     echo "✓ Node is synced: $HEIGHT"
     exit 0
 else
@@ -356,7 +346,13 @@ firewall-cmd --reload
 
 #### TLS/SSL for RPC
 
-> Note: Native TLS support is planned. Currently, use reverse proxy.
+The RPC server of the daemon has TLS built in:
+
+```bash
+xcashd --rpc-ssl enabled --rpc-ssl-certificate /path/fullchain.pem --rpc-ssl-private-key /path/privkey.pem
+```
+
+A reverse proxy in front of it works as well:
 
 ```nginx
 # Nginx reverse proxy with TLS
@@ -411,7 +407,7 @@ Monitor for suspicious connection patterns:
 
 ```bash
 # Watch for connection failures
-tail -f /var/log/xcash/xcash-migration.log | grep "connection failed\|refused"
+tail -f /var/lib/xcash/logs/xcash-migration.log | grep -i "connect failed\|handshake failed\|blocked"
 ```
 
 #### Unauthorized Block Attempts
@@ -420,7 +416,7 @@ Alert on unauthorized leader blocks:
 
 ```bash
 # Monitor for signature validation failures
-tail -f /var/log/xcash/xcash-migration.log | grep "REJECT\|Invalid signature"
+tail -f /var/lib/xcash/logs/xcash-migration.log | grep "REJECT\|Invalid signature"
 ```
 
 ### Incident Response

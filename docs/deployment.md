@@ -24,8 +24,8 @@ This guide explains how to deploy X-CASH nodes with temporary leader consensus o
 
 ```bash
 # Clone repository
-git clone https://github.com/Xcash-Tech/xcash-tech-core.git
-cd xcash-tech-core/scripts
+git clone https://github.com/JSTho/Rapd.git
+cd Rapd/scripts
 
 # Copy environment template
 cp .env.prod.example .env
@@ -45,7 +45,6 @@ NODE_ROLE=leader
 DELEGATE_PUBLIC_ADDRESS=YOUR_DELEGATE_PUBLIC_ADDRESS
 DELEGATE_SECRET_KEY=YOUR_DELEGATE_SECRET_KEY
 DATA_DIR=/var/lib/xcash
-LOG_DIR=/var/log/xcash
 ```
 
 **For Follower Node (seed2/3/4):**
@@ -53,14 +52,13 @@ LOG_DIR=/var/log/xcash
 NODE_NAME=seed2
 NODE_ROLE=follower
 DATA_DIR=/var/lib/xcash
-LOG_DIR=/var/log/xcash
 ```
 
 ### 3. Start Node
 
 ```bash
-# Pull latest image
-docker pull xcashtech/xcash-core-migration:latest
+# Build the image from this source tree
+docker compose -f docker-compose.migration.prod.yml build
 
 # Start node
 docker compose -f docker-compose.migration.prod.yml up -d
@@ -83,7 +81,7 @@ docker compose -f docker-compose.migration.prod.yml logs -f
 ### Node Roles
 
 #### Leader Node
-- Generates blocks on 30-second slots (configurable)
+- Generates blocks on 30-second slots
 - Signs blocks with Ed25519 keypair
 - Requires `DELEGATE_PUBLIC_ADDRESS` and `DELEGATE_SECRET_KEY`
 - Must be one of authorized seed addresses (1-4)
@@ -107,25 +105,27 @@ Only these addresses can act as leaders (defined in `cryptonote_config.h`):
 
 ### Build Multi-Architecture Image
 
+Run the script in the top directory of the source tree. It pushes to the image name set in `IMAGE_NAME`.
+
 ```bash
 # Build and push to Docker Hub
-./build-and-push.sh
+scripts/build-and-push.sh
 
 # Build with custom tag
-./build-and-push.sh --tag v1.0.0
+scripts/build-and-push.sh --tag v1.0.0
 
 # Build without cache
-./build-and-push.sh --no-cache
+scripts/build-and-push.sh --no-cache
 ```
 
 ### Build for Single Architecture
 
 ```bash
 # For amd64 only
-./build-and-push.sh --platform linux/amd64
+scripts/build-and-push.sh --platform linux/amd64
 
 # For arm64 only (e.g., AWS Graviton)
-./build-and-push.sh --platform linux/arm64
+scripts/build-and-push.sh --platform linux/arm64
 ```
 
 ## Monitoring
@@ -137,7 +137,7 @@ Only these addresses can act as leaders (defined in `cryptonote_config.h`):
 docker compose -f docker-compose.migration.prod.yml ps
 
 # Check RPC endpoint
-curl http://localhost:58281/get_info
+curl http://localhost:18281/get_info
 ```
 
 ### Log Monitoring
@@ -147,7 +147,7 @@ curl http://localhost:58281/get_info
 docker logs -f xcash-migration-seed1
 
 # View specific log files
-tail -f /var/log/xcash/xcash-migration.log
+tail -f /var/lib/xcash/logs/xcash-migration.log
 ```
 
 ### Key Metrics to Monitor
@@ -165,7 +165,7 @@ tail -f /var/log/xcash/xcash-migration.log
 1. Check delegate credentials in `.env`
 2. Verify address is authorized (one of seed1-4)
 3. Check system time synchronization (NTP)
-4. Review logs for signature test failures
+4. Review logs for signature test failures (log level 1: `LOG_LEVEL=1` in `.env`)
 
 ```bash
 docker logs xcash-migration-seed1 | grep "Signature test"
@@ -173,7 +173,7 @@ docker logs xcash-migration-seed1 | grep "Signature test"
 
 ### Follower Rejecting Blocks
 
-1. Check `TEMPORARY_CONSENSUS_ACTIVATION_HEIGHT` (default: 1085612)
+1. Check `TEMPORARY_CONSENSUS_ACTIVATION_HEIGHT` (1085620)
 2. Verify Ed25519 pubkeys match in `cryptonote_config.h`
 3. Check logs for signature verification errors
 
@@ -207,7 +207,7 @@ ls -la /var/lib/xcash
 ### Network Security
 
 1. Use firewall rules to restrict RPC access
-2. Enable TLS for RPC endpoints (not yet implemented)
+2. Enable TLS for RPC endpoints (`--rpc-ssl`, see [start.md](start.md))
 3. Monitor for unauthorized access attempts
 4. Keep Docker images updated
 
@@ -254,8 +254,9 @@ cp .env .env.backup-$(date +%Y%m%d)
 ### Upgrade Docker Image
 
 ```bash
-# Pull latest image
-docker pull xcashtech/xcash-core-migration:latest
+# Get the new source and build the image
+git pull
+docker compose -f docker-compose.migration.prod.yml build
 
 # Recreate container
 docker compose -f docker-compose.migration.prod.yml up -d --force-recreate
@@ -264,17 +265,15 @@ docker compose -f docker-compose.migration.prod.yml up -d --force-recreate
 ### Rollback
 
 ```bash
-# Use specific version
-docker pull xcashtech/xcash-core-migration:COMMIT_HASH
-
-# Update docker-compose.yml to use specific tag
-# Then recreate container
+# Build an earlier version and recreate the container
+git checkout COMMIT_HASH
+docker compose -f docker-compose.migration.prod.yml build
 docker compose -f docker-compose.migration.prod.yml up -d --force-recreate
 ```
 
 ## Support
 
-- **Documentation**: See `openspec/changes/add-temp-leader-consensus-migration-net/`
+- **Documentation**: See [start.md](start.md) and [build.md](build.md)
 - **Issues**: https://github.com/Xcash-Tech/xcash-tech-core/issues
 - **Discord**: https://discord.gg/xcash
 

@@ -2540,6 +2540,8 @@ bool BlockchainLMDB::get_blocks_from(uint64_t start_height, size_t min_block_cou
   MDB_val_copy<uint64_t> key(start_height);
   MDB_val v, val_tx_id;
   uint64_t tx_id = ~0;
+  // MDB_NEXT leaves the key at its place in a page, which need not be aligned, but LMDB wants an aligned key to search for
+  const auto align_tx_id = [&tx_id, &val_tx_id]() { memmove(&tx_id, val_tx_id.mv_data, sizeof(tx_id)); val_tx_id.mv_data = &tx_id; };
   for (uint64_t h = start_height; h < blockchain_height && blocks.size() < max_block_count && (size < max_size || blocks.size() < min_block_count); ++h)
   {
     MDB_cursor_op op = h == start_height ? MDB_SET : MDB_NEXT;
@@ -2581,6 +2583,7 @@ bool BlockchainLMDB::get_blocks_from(uint64_t start_height, size_t min_block_cou
         throw0(DB_ERROR(lmdb_error("Error attempting to retrieve transaction data from the db: ", result).c_str()));
       if (!pruned)
       {
+        align_tx_id();
         result = mdb_cursor_get(m_cur_txs_prunable, &val_tx_id, &v, MDB_SET);
         if (result)
           throw0(DB_ERROR(lmdb_error("Error attempting to retrieve transaction data from the db: ", result).c_str()));
@@ -2602,6 +2605,7 @@ bool BlockchainLMDB::get_blocks_from(uint64_t start_height, size_t min_block_cou
 
       if (!pruned)
       {
+        align_tx_id();
         result = mdb_cursor_get(m_cur_txs_prunable, &val_tx_id, &v, MDB_SET);
         if (result)
           throw0(DB_ERROR(lmdb_error("Error attempting to retrieve transaction data from the db: ", result).c_str()));

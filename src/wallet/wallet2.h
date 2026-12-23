@@ -303,8 +303,8 @@ private:
 
     struct address_tx : payment_details
     {
-      bool m_mempool;
-      bool m_incoming;
+      bool m_mempool = false;
+      bool m_incoming = false;
     };
 
     using pool_payment_details = wallet2_basic::pool_payment_details;
@@ -320,11 +320,11 @@ private:
       std::vector<cryptonote::tx_destination_entry> splitted_dsts; // split, includes change
       std::vector<size_t> selected_transfers;
       std::vector<uint8_t> extra;
-      uint64_t unlock_time;
-      bool use_rct;
-      bool use_bulletproofs;
+      uint64_t unlock_time = 0;
+      bool use_rct = false;
+      bool use_bulletproofs = false;
       std::vector<cryptonote::tx_destination_entry> dests; // original setup, does not include change
-      uint32_t subaddr_account;   // subaddress account of your wallet to be used in this transfer
+      uint32_t subaddr_account = 0;   // subaddress account of your wallet to be used in this transfer
       std::set<uint32_t> subaddr_indices;  // set of address indices used as inputs in this transfer
 
       BEGIN_SERIALIZE_OBJECT()
@@ -370,8 +370,8 @@ private:
     struct pending_tx
     {
       cryptonote::transaction tx;
-      uint64_t dust, fee;
-      bool dust_added_to_fee;
+      uint64_t dust = 0, fee = 0;
+      bool dust_added_to_fee = false;
       cryptonote::tx_destination_entry change_dts;
       std::vector<size_t> selected_transfers;
       std::string key_images;

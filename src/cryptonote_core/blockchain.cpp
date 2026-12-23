@@ -613,6 +613,12 @@ void Blockchain::pop_blocks(uint64_t nblocks, const bool keep_txs)
       pop_block_from_blockchain(keep_txs);
       ++i;
     }
+
+    // make sure the hard fork object updates its current version, as after every
+    // other run of pops: without this a daemon that popped below a fork height
+    // went on with the version of the old height until its next start
+    if (i > 0)
+      m_hardfork->reorganize_from_chain_height(m_db->height());
   }
   catch (const std::exception& e)
   {

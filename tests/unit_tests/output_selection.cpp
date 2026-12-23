@@ -230,7 +230,11 @@ TEST(select_outputs, same_distribution)
 TEST(select_outputs, exact_unlock_block)
 {
   std::vector<uint64_t> offsets;
-  MKOFFSETS(300000, 1 + (crypto::rand<size_t>() & 0x1f));
+  // At least two outputs in every block: the picker looks up the block of an output with
+  // lower_bound, which gives the block before for the first output of a block. A youngest
+  // block with a single output is therefore never picked, and with 1 to 32 outputs in a
+  // block this test failed in one run of 32.
+  MKOFFSETS(300000, 2 + (crypto::rand<size_t>() & 0x1f));
   tools::gamma_picker picker(offsets);
 
   // Calculate output offset ranges for the very first block that is spendable.

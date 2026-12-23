@@ -1499,9 +1499,16 @@ bool wallet2::set_daemon(std::string daemon_address, std::optional<epee::net_uti
   }
 
   CHECK_AND_ASSERT_MES(set_proxy(proxy), false, "failed to set proxy address");
+  const bool changed = m_daemon_address != daemon_address;
   m_daemon_address = std::move(daemon_address);
   m_daemon_login = std::move(daemon_login);
   m_trusted_daemon = trusted_daemon;
+  if (changed)
+  {
+    // what the old daemon said about itself and its chain says nothing about the new one
+    m_rpc_version = 0;
+    m_node_rpc_proxy.invalidate();
+  }
   m_pool_info_query_time = 0; // a new daemon has its own view of the pool
 
   {

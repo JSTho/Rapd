@@ -90,6 +90,12 @@ namespace daemonize
     cryptonote::temp_consensus_validator* get_validator() { return m_validator.get(); }
 
   private:
+    /**
+     * @brief Create the validator, which leader and followers use alike
+     * @param leader_pubkey Public key of the leader or of the given address, null_pkey without an address
+     */
+    void init_validator(const crypto::public_key& leader_pubkey);
+
     bool m_enabled;
     bool m_is_leader;
     bool m_config_error;  // Set to true if configuration failed

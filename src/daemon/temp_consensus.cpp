@@ -67,9 +67,18 @@ t_temp_consensus::t_temp_consensus(
   std::string delegate_public_address = command_line::get_arg(vm, cryptonote::arg_xcash_dpops_delegates_public_address);
   std::string delegate_secret_key = command_line::get_arg(vm, cryptonote::arg_xcash_dpops_delegates_secret_key);
 
+  if (delegate_public_address.empty() && !m_is_leader)
+  {
+    // A follower only checks blocks, against the addresses and keys of the seed nodes in cryptonote_config.h.
+    // It has no use for an address of its own.
+    MINFO("No delegate public address provided (not needed by a follower)");
+    init_validator(crypto::null_pkey);
+    return;
+  }
+
   if (delegate_public_address.empty())
   {
-    MERROR("Temporary consensus enabled but --xcash-dpops-delegates-public-address not provided");
+    MERROR("Leader mode enabled but --xcash-dpops-delegates-public-address not provided");
     m_enabled = false;
     m_config_error = true;
     return;
@@ -99,7 +108,7 @@ t_temp_consensus::t_temp_consensus(
   if (!is_authorized)
   {
     MERROR("SECURITY: Delegate address is NOT one of the authorized seed nodes!");
-    MERROR("Only the 5 hardcoded seed nodes can act as temporary consensus leader");
+    MERROR("Only the 4 hardcoded seed nodes can act as temporary consensus leader");
     m_enabled = false;
     m_config_error = true;
     return;
@@ -342,10 +351,15 @@ t_temp_consensus::t_temp_consensus(
   }
 
   // Initialize validator (for both leader and followers) - AFTER key derivation for leader
+  init_validator(leader_pubkey);
+}
+
+void t_temp_consensus::init_validator(const crypto::public_key& leader_pubkey)
+{
   cryptonote::temp_consensus_validator::config validator_cfg;
   // Note: Do NOT set expected_leader_id - we accept blocks from any authorized seed
   // The whitelist check in validator ensures only authorized seeds can be leaders
-  validator_cfg.leader_pubkey = leader_pubkey;  // Use derived pubkey if leader, address pubkey if follower
+  validator_cfg.leader_pubkey = leader_pubkey;  // Derived pubkey if leader, pubkey of the address (if one is given) if follower
   
   m_validator.reset(new cryptonote::temp_consensus_validator(validator_cfg));
   m_validator->set_enabled(true);

@@ -7,8 +7,9 @@
 #   1. Copy .env.prod.example to .env and configure for your node
 #   2. Set NODE_ROLE=leader or NODE_ROLE=follower
 #   3. Set DELEGATE_PUBLIC_ADDRESS and DELEGATE_SECRET_KEY (leader only)
-#   4. docker compose -f docker-compose.migration.prod.yml build
-#   5. docker compose -f docker-compose.migration.prod.yml up -d
+#   4. Give DATA_DIR to the container's user: sudo chown -R 1000:1000 /var/lib/xcash
+#   5. docker compose -f docker-compose.migration.prod.yml build
+#   6. docker compose -f docker-compose.migration.prod.yml up -d
 
 services:
   xcash-migration-node:
@@ -70,6 +71,14 @@ services:
         echo 'RPC port: 18281'
         echo ''
         
+        # The data directory comes from the host, and this script does not run as root
+        for DIR in /data /data/bc /data/bc/lmdb /data/logs; do
+          if [ -e "$$DIR" ] && [ ! -w "$$DIR" ]; then
+            echo "ERROR: user id $$(id -u) cannot write to $$DIR. Run on the host: sudo chown -R $$(id -u):$$(id -g) <DATA_DIR>"
+            exit 1
+          fi
+        done
+
         # Build command arguments
         ARGS='--log-file /data/logs/xcash-migration.log'
         ARGS="$$ARGS --log-level $${LOG_LEVEL:-0}"

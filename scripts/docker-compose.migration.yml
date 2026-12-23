@@ -1,5 +1,7 @@
 # XCash Migration Network - 3 Node Testnet Cluster
 # Usage:
+#   cp .env.example .env, and set the address and the key of node 1 in it
+#   mkdir -p data/seed1 data/seed2 data/seed3 && sudo chown 1000:1000 data/seed*   (the containers run as user id 1000)
 #   docker-compose -f docker-compose.migration.yml build
 #   docker-compose -f docker-compose.migration.yml up -d
 #   docker-compose -f docker-compose.migration.yml logs -f
@@ -92,8 +94,6 @@ services:
       --restricted-rpc
       --log-file=/data/logs/xcash-daemon.log
       --log-level=0
-      --xcash-dpops-delegates-public-address=${NODE2_PUB_ADDR}
-      --xcash-dpops-delegates-secret-key=${NODE2_SEC_KEY}
       --add-priority-node=seed1.xcash.testnet:58280
       --temp-consensus-enabled
     restart: unless-stopped
@@ -143,8 +143,6 @@ services:
       --restricted-rpc
       --log-file=/data/logs/xcash-daemon.log
       --log-level=0
-      --xcash-dpops-delegates-public-address=${NODE3_PUB_ADDR}
-      --xcash-dpops-delegates-secret-key=${NODE3_SEC_KEY}
       --add-priority-node=seed1.xcash.testnet:58280
       --temp-consensus-enabled
     restart: unless-stopped

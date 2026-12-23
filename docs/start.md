@@ -104,6 +104,10 @@ DATA_DIR=/var/lib/xcash
 For production deployment, use `docker-compose.migration.prod.yml`:
 
 ```bash
+# The program in the container runs as user id 1000 and has to own the data directory
+sudo mkdir -p /var/lib/xcash
+sudo chown -R 1000:1000 /var/lib/xcash
+
 # Build the image from this source tree
 docker compose -f docker-compose.migration.prod.yml build
 

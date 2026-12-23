@@ -54,7 +54,17 @@ NODE_ROLE=follower
 DATA_DIR=/var/lib/xcash
 ```
 
-### 3. Start Node
+### 3. Prepare the Data Directory
+
+The program in the container runs as user id 1000 and has to own the data directory. An existing block database
+belongs in its subdirectory `bc/lmdb`.
+
+```bash
+sudo mkdir -p /var/lib/xcash
+sudo chown -R 1000:1000 /var/lib/xcash
+```
+
+### 4. Start Node
 
 ```bash
 # Build the image from this source tree
@@ -183,8 +193,8 @@ docker logs xcash-migration-seed2 | grep "REJECT"
 
 ### Data Directory Issues
 
-1. Ensure LMDB data exists at `DATA_DIR`
-2. Check directory permissions (Docker needs read/write)
+1. Ensure LMDB data exists at `DATA_DIR/bc/lmdb`
+2. Check directory permissions (user id 1000 needs read/write)
 3. Verify sufficient disk space
 
 ```bash
@@ -192,7 +202,7 @@ docker logs xcash-migration-seed2 | grep "REJECT"
 df -h /var/lib/xcash
 
 # Check permissions
-ls -la /var/lib/xcash
+ls -lan /var/lib/xcash
 ```
 
 ## Security Considerations

@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 14
+#define CORE_RPC_VERSION_MINOR 15
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -2296,6 +2296,207 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(status)
         KV_SERIALIZE(txids)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  // ---- validator proof of stake ----
+
+  struct COMMAND_RPC_GET_POS_INFO
+  {
+    struct request_t
+    {
+      BEGIN_KV_SERIALIZE_MAP()
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      std::string status;
+      bool enabled;                     // this network has a start height for deposits
+      bool started;                     // the chain's next block is a proof of stake block
+      uint64_t deposit_start_height;
+      std::string stake_address;        // deposits are transfers to this address
+      std::string nettype;              // mainnet, testnet, stagenet or fakechain (a test chain)
+      // the rules that a staker has to know
+      uint64_t seconds_per_slot;
+      uint64_t slots_per_epoch;
+      uint64_t min_deposit_amount;
+      uint64_t min_stake;               // what a validator needs to become active
+      uint64_t max_stake;               // the most that one validator's stake counts
+      uint64_t min_genesis_validators;  // proof of stake starts with this many validators with a full stake
+      // before the start
+      uint64_t deposits_before_start;
+      uint64_t validators_before_start;
+      // since the start
+      uint64_t anchor_height;           // the last block of the old kind
+      std::string anchor_id;
+      uint64_t genesis_time;
+      uint64_t current_slot;
+      uint64_t current_epoch;
+      std::string head_id;
+      uint64_t head_slot;
+      uint64_t head_height;
+      uint64_t justified_epoch;
+      std::string justified_root;
+      uint64_t finalized_epoch;
+      std::string finalized_root;
+      uint64_t finalized_height;
+      uint64_t validators;
+      uint64_t active_validators;
+      uint64_t total_active_balance;
+      uint64_t pending_deposits;
+      uint64_t supply;                  // coins in existence: those at the start and the rewards paid since
+      uint64_t rewards_paid;
+      uint64_t fork_choice_blocks;      // blocks that are not final yet
+      uint64_t pooled_votes;
+      uint64_t pooled_exits;
+      uint64_t pooled_proofs;
+      uint64_t own_validator_keys;      // keys that this node proposes and votes with
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(status)
+        KV_SERIALIZE(enabled)
+        KV_SERIALIZE(started)
+        KV_SERIALIZE(deposit_start_height)
+        KV_SERIALIZE(stake_address)
+        KV_SERIALIZE(nettype)
+        KV_SERIALIZE(seconds_per_slot)
+        KV_SERIALIZE(slots_per_epoch)
+        KV_SERIALIZE(min_deposit_amount)
+        KV_SERIALIZE(min_stake)
+        KV_SERIALIZE(max_stake)
+        KV_SERIALIZE(min_genesis_validators)
+        KV_SERIALIZE(deposits_before_start)
+        KV_SERIALIZE(validators_before_start)
+        KV_SERIALIZE(anchor_height)
+        KV_SERIALIZE(anchor_id)
+        KV_SERIALIZE(genesis_time)
+        KV_SERIALIZE(current_slot)
+        KV_SERIALIZE(current_epoch)
+        KV_SERIALIZE(head_id)
+        KV_SERIALIZE(head_slot)
+        KV_SERIALIZE(head_height)
+        KV_SERIALIZE(justified_epoch)
+        KV_SERIALIZE(justified_root)
+        KV_SERIALIZE(finalized_epoch)
+        KV_SERIALIZE(finalized_root)
+        KV_SERIALIZE(finalized_height)
+        KV_SERIALIZE(validators)
+        KV_SERIALIZE(active_validators)
+        KV_SERIALIZE(total_active_balance)
+        KV_SERIALIZE(pending_deposits)
+        KV_SERIALIZE(supply)
+        KV_SERIALIZE(rewards_paid)
+        KV_SERIALIZE(fork_choice_blocks)
+        KV_SERIALIZE(pooled_votes)
+        KV_SERIALIZE(pooled_exits)
+        KV_SERIALIZE(pooled_proofs)
+        KV_SERIALIZE(own_validator_keys)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_GET_POS_VALIDATORS
+  {
+    struct request_t
+    {
+      std::vector<std::string> pubkeys;     // these validators; if empty:
+      std::string withdrawal_address;       //   those that pay out to this address; if empty:
+      uint64_t start_index;                 //   `count` validators from this index on
+      uint64_t count;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(pubkeys)
+        KV_SERIALIZE(withdrawal_address)
+        KV_SERIALIZE_OPT(start_index, (uint64_t)0)
+        KV_SERIALIZE_OPT(count, (uint64_t)100)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct entry
+    {
+      std::string pubkey;
+      // "unknown", "deposited" (waits for the start of proof of stake or for its turn to be
+      // taken in), "pending" (waits to become active), "active", "exiting", "exited" (waits
+      // for its payout), "withdrawn"; "slashed" comes after the word if it applies
+      std::string state;
+      bool known;                           // the validator is in the registry (index and the fields below are set)
+      uint64_t index;
+      std::string withdrawal_address;
+      uint64_t staked;
+      uint64_t balance;
+      uint64_t effective_balance;
+      bool slashed;
+      uint64_t activation_eligibility_epoch;
+      uint64_t activation_epoch;
+      uint64_t exit_epoch;
+      uint64_t withdrawable_epoch;
+      uint64_t pending_deposits;            // deposited and not taken in yet
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(pubkey)
+        KV_SERIALIZE(state)
+        KV_SERIALIZE(known)
+        KV_SERIALIZE(index)
+        KV_SERIALIZE(withdrawal_address)
+        KV_SERIALIZE(staked)
+        KV_SERIALIZE(balance)
+        KV_SERIALIZE(effective_balance)
+        KV_SERIALIZE(slashed)
+        KV_SERIALIZE(activation_eligibility_epoch)
+        KV_SERIALIZE(activation_epoch)
+        KV_SERIALIZE(exit_epoch)
+        KV_SERIALIZE(withdrawable_epoch)
+        KV_SERIALIZE(pending_deposits)
+      END_KV_SERIALIZE_MAP()
+    };
+
+    struct response_t
+    {
+      std::string status;
+      bool started;
+      uint64_t current_epoch;
+      uint64_t total;                       // validators in the registry
+      std::vector<entry> validators;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(status)
+        KV_SERIALIZE(started)
+        KV_SERIALIZE(current_epoch)
+        KV_SERIALIZE(total)
+        KV_SERIALIZE(validators)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_SUBMIT_POS_EXIT
+  {
+    struct request_t
+    {
+      uint64_t validator_index;
+      uint64_t epoch;                       // the exit is not valid before this epoch
+      std::string signature;                // by the validator's key
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(validator_index)
+        KV_SERIALIZE(epoch)
+        KV_SERIALIZE(signature)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      std::string status;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(status)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;

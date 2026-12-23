@@ -31,6 +31,8 @@
 #include <boost/preprocessor/stringize.hpp>
 #include <sstream>
 #include <algorithm>
+#include <map>
+#include <set>
 #include <boost/filesystem.hpp>
 #include "string_tools.h"
 using namespace epee;
@@ -50,6 +52,8 @@ using namespace epee;
 #include "storages/http_abstract_invoke.h"
 #include "crypto/hash-ops.h"
 #include "rpc/rpc_args.h"
+#include "cryptonote_core/pos_tx.h"
+#include "pos/pos_state.h"
 #include "rpc/rpc_handler.h"
 #include "core_rpc_server_error_codes.h"
 #include "p2p/net_node.h"
@@ -2320,6 +2324,353 @@ namespace cryptonote
       return true;
     });
 
+    res.status = CORE_RPC_STATUS_OK;
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool core_rpc_server::on_get_pos_info(const COMMAND_RPC_GET_POS_INFO::request& req, COMMAND_RPC_GET_POS_INFO::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx)
+  {
+    PERF_TIMER(on_get_pos_info);
+    const network_type nettype = m_core.get_nettype();
+    const Blockchain &bc = m_core.get_blockchain_storage();
+    res = {};
+    crypto::hash head = crypto::null_hash, final_root = crypto::null_hash;
+    bc.with_pos([&](const pos_chain &p) {
+      const pos::config &c = p.config();
+      res.enabled = p.enabled();
+      res.started = p.started();
+      res.deposit_start_height = c.deposit_start_height;
+      res.seconds_per_slot = c.seconds_per_slot;
+      res.slots_per_epoch = c.slots_per_epoch;
+      res.min_deposit_amount = c.min_deposit_amount;
+      res.min_stake = c.min_activation_balance;
+      res.max_stake = c.max_effective_balance;
+      res.min_genesis_validators = c.min_genesis_active_validator_count;
+      res.deposits_before_start = p.old_deposit_count();
+      res.validators_before_start = p.old_validator_count();
+      if (!p.started())
+        return true;
+      const pos::fork_choice *fc = p.fork_choice();
+      res.anchor_height = p.anchor().height;
+      res.anchor_id = epee::string_tools::pod_to_hex(p.anchor().id);
+      res.genesis_time = p.anchor().timestamp;
+      res.current_slot = fc->current_slot();
+      res.current_epoch = fc->current_epoch();
+      head = p.get_head();
+      res.head_id = epee::string_tools::pod_to_hex(head);
+      const pos::fork_choice::node *n = fc->get_node(head);
+      res.head_slot = n ? n->slot : 0;
+      res.justified_epoch = fc->justified_checkpoint().epoch;
+      res.justified_root = epee::string_tools::pod_to_hex(fc->justified_checkpoint().root);
+      res.finalized_epoch = fc->finalized_checkpoint().epoch;
+      final_root = fc->finalized_checkpoint().root;
+      res.finalized_root = epee::string_tools::pod_to_hex(final_root);
+      res.fork_choice_blocks = fc->block_count();
+      if (n && n->post_state)
+      {
+        const pos::state &s = *n->post_state;
+        res.validators = s.validators().size();
+        res.active_validators = pos::get_active_validator_indices(s, s.current_epoch(c)).size();
+        res.total_active_balance = pos::get_total_active_balance(s, c);
+        res.pending_deposits = s.pending_deposits.size();
+        res.rewards_paid = s.rewards_paid;
+        res.supply = s.genesis_supply + s.rewards_paid;
+      }
+      size_t votes = 0, exits = 0, proofs = 0;
+      p.get_pool_sizes(votes, exits, proofs);
+      res.pooled_votes = votes;
+      res.pooled_exits = exits;
+      res.pooled_proofs = proofs;
+      return true;
+    });
+    res.stake_address = get_account_address_as_str(nettype, false, get_pos_stake_address());
+    res.nettype = get_network_type_name(nettype);
+    if (res.started)
+    {
+      uint64_t height = 0;
+      if (head != crypto::null_hash && m_core.get_blockchain_storage().get_db().block_exists(head, &height))
+        res.head_height = height;
+      if (final_root != crypto::null_hash && m_core.get_blockchain_storage().get_db().block_exists(final_root, &height))
+        res.finalized_height = height;
+    }
+    res.own_validator_keys = m_core.get_pos_validator() ? m_core.get_pos_validator()->key_count() : 0;
+    res.status = CORE_RPC_STATUS_OK;
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool core_rpc_server::on_get_pos_validators(const COMMAND_RPC_GET_POS_VALIDATORS::request& req, COMMAND_RPC_GET_POS_VALIDATORS::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx)
+  {
+    PERF_TIMER(on_get_pos_validators);
+    const network_type nettype = m_core.get_nettype();
+    const size_t max_count = m_restricted ? 256 : 4096;
+    if (req.pubkeys.size() > max_count)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "Too many validators asked for";
+      return false;
+    }
+    std::vector<pos::bls_public_key> pubkeys;
+    for (const std::string &hex: req.pubkeys)
+    {
+      pos::bls_public_key pk;
+      if (hex.size() != 2 * sizeof(pk.data) || !epee::string_tools::hex_to_pod(hex, pk))
+      {
+        error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+        error_resp.message = "A validator's public key is 96 hexadecimal digits";
+        return false;
+      }
+      pubkeys.push_back(pk);
+    }
+    bool by_address = false;
+    pos::withdrawal_address address;
+    if (pubkeys.empty() && !req.withdrawal_address.empty())
+    {
+      address_parse_info info;
+      if (!get_account_address_from_str(info, nettype, req.withdrawal_address) || info.is_subaddress || info.has_payment_id)
+      {
+        error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+        error_resp.message = "The withdrawal address has to be a standard address of this network";
+        return false;
+      }
+      address.spend = info.address.m_spend_public_key;
+      address.view = info.address.m_view_public_key;
+      by_address = true;
+    }
+
+    typedef COMMAND_RPC_GET_POS_VALIDATORS::entry entry;
+    res.total = 0;
+    res.current_epoch = 0;
+    res.started = false;
+    m_core.get_blockchain_storage().with_pos([&](const pos_chain &p) {
+      const pos::config &c = p.config();
+      const auto address_of = [&](const pos::withdrawal_address &w) {
+        account_public_address a;
+        a.m_spend_public_key = w.spend;
+        a.m_view_public_key = w.view;
+        return get_account_address_as_str(nettype, false, a);
+      };
+      if (!p.started())
+      {
+        // Before the start there are only deposits. They count as they will at the start: the
+        // first deposit of a key whose signature holds makes the validator and names its address
+        // for good, one before it is lost, and the ones after it add to the stake.
+        const std::set<pos::bls_public_key> asked(pubkeys.begin(), pubkeys.end());
+        std::vector<entry> entries;
+        std::vector<pos::withdrawal_address> addresses;
+        std::map<pos::bls_public_key, size_t> index;
+        for (const auto &d: p.old_deposits())
+        {
+          const pos::deposit &dep = d.second;
+          if (!asked.empty() && !asked.count(dep.pubkey))
+            continue;
+          auto it = index.find(dep.pubkey);
+          if (it == index.end())
+          {
+            if (!pos::is_valid_deposit_signature(dep, c))
+              continue;
+            it = index.insert(std::make_pair(dep.pubkey, entries.size())).first;
+            entries.push_back(entry());
+            entries.back().pubkey = epee::string_tools::pod_to_hex(dep.pubkey);
+            entries.back().state = "deposited";
+            entries.back().withdrawal_address = address_of(dep.withdrawal);
+            addresses.push_back(dep.withdrawal);
+          }
+          entries[it->second].pending_deposits += dep.amount;
+        }
+        if (!pubkeys.empty())
+        {
+          for (const pos::bls_public_key &pk: pubkeys)
+          {
+            const auto it = index.find(pk);
+            if (it != index.end())
+            {
+              res.validators.push_back(entries[it->second]);
+              continue;
+            }
+            res.validators.push_back(entry());
+            res.validators.back().pubkey = epee::string_tools::pod_to_hex(pk);
+            res.validators.back().state = "unknown";
+          }
+        }
+        else if (by_address)
+        {
+          for (size_t i = 0; i < entries.size() && res.validators.size() < max_count; ++i)
+            if (addresses[i] == address)
+              res.validators.push_back(entries[i]);
+        }
+        else
+        {
+          const size_t first = std::min<uint64_t>(req.start_index, entries.size());
+          const size_t last = std::min<uint64_t>(entries.size(), first + std::min<uint64_t>(req.count, max_count));
+          res.validators.assign(entries.begin() + first, entries.begin() + last);
+        }
+        return true;
+      }
+
+      res.started = true;
+      const auto pending_deposit_holds = [&c](const pos::pending_deposit &pd) {
+        pos::deposit d;
+        d.pubkey = pd.pubkey;
+        d.withdrawal = pd.withdrawal;
+        d.amount = pd.amount;
+        d.signature = pd.signature;
+        return pos::is_valid_deposit_signature(d, c);
+      };
+      const pos::fork_choice *fc = p.fork_choice();
+      const std::shared_ptr<const pos::state> sp = fc->get_state(p.get_head());
+      if (!sp)
+        return false;
+      const pos::state &s = *sp;
+      const uint64_t epoch = s.current_epoch(c);
+      res.current_epoch = epoch;
+      res.total = s.validators().size();
+      const auto fill = [&](uint64_t index) {
+        const pos::validator &v = s.validators()[index];
+        entry e = AUTO_VAL_INIT(e);
+        e.pubkey = epee::string_tools::pod_to_hex(v.pubkey);
+        e.known = true;
+        e.index = index;
+        e.withdrawal_address = address_of(v.withdrawal);
+        e.staked = v.staked;
+        e.balance = s.balances[index];
+        e.effective_balance = v.effective_balance;
+        e.slashed = v.slashed;
+        e.activation_eligibility_epoch = v.activation_eligibility_epoch;
+        e.activation_epoch = v.activation_epoch;
+        e.exit_epoch = v.exit_epoch;
+        e.withdrawable_epoch = v.withdrawable_epoch;
+        if (epoch < v.activation_epoch)
+          e.state = "pending";
+        else if (epoch < v.exit_epoch)
+          e.state = v.exit_epoch == pos::FAR_FUTURE_EPOCH ? "active" : "exiting";
+        else if (epoch < v.withdrawable_epoch || e.balance > 0)
+          e.state = "exited";
+        else
+          e.state = "withdrawn";
+        if (v.slashed)
+          e.state += " slashed";
+        for (const auto &pd: s.pending_deposits)
+          if (pd.pubkey == v.pubkey)
+            e.pending_deposits += pd.amount;
+        return e;
+      };
+      if (!pubkeys.empty())
+      {
+        for (const pos::bls_public_key &pk: pubkeys)
+        {
+          bool found = false;
+          for (uint64_t i = 0; i < s.validators().size() && !found; ++i)
+          {
+            if (s.validators()[i].pubkey == pk)
+            {
+              res.validators.push_back(fill(i));
+              found = true;
+            }
+          }
+          if (!found)
+          {
+            entry e = AUTO_VAL_INIT(e);
+            e.pubkey = epee::string_tools::pod_to_hex(pk);
+            for (const auto &pd: s.pending_deposits)
+            {
+              if (!(pd.pubkey == pk))
+                continue;
+              // The first deposit with a valid signature makes the validator and names its
+              // address for good. One before it is lost; the ones after it add to the stake.
+              if (e.withdrawal_address.empty())
+              {
+                if (!pending_deposit_holds(pd))
+                  continue;
+                e.withdrawal_address = address_of(pd.withdrawal);
+              }
+              e.pending_deposits += pd.amount;
+            }
+            e.state = e.pending_deposits ? "deposited" : "unknown";
+            res.validators.push_back(e);
+          }
+        }
+      }
+      else if (by_address)
+      {
+        for (uint64_t i = 0; i < s.validators().size() && res.validators.size() < max_count; ++i)
+          if (s.validators()[i].withdrawal == address)
+            res.validators.push_back(fill(i));
+        // Validators to be: keys that are no validators yet and whose first deposit that holds
+        // names the address. (That deposit makes the validator; later ones add to its stake.)
+        bool any = false;
+        for (const auto &pd: s.pending_deposits)
+          any = any || pd.withdrawal == address;
+        if (any)
+        {
+          std::set<pos::bls_public_key> others;   // validators, and keys whose first deposit that holds names another address
+          for (const pos::validator &v: s.validators())
+            others.insert(v.pubkey);
+          std::map<pos::bls_public_key, entry> waiting;
+          for (const auto &pd: s.pending_deposits)
+          {
+            if (others.count(pd.pubkey))
+              continue;
+            auto w = waiting.find(pd.pubkey);
+            if (w == waiting.end())
+            {
+              if (!pending_deposit_holds(pd))
+                continue;
+              if (!(pd.withdrawal == address))
+              {
+                others.insert(pd.pubkey);
+                continue;
+              }
+              entry e = AUTO_VAL_INIT(e);
+              e.pubkey = epee::string_tools::pod_to_hex(pd.pubkey);
+              e.state = "deposited";
+              e.withdrawal_address = address_of(pd.withdrawal);
+              w = waiting.insert(std::make_pair(pd.pubkey, e)).first;
+            }
+            w->second.pending_deposits += pd.amount;
+          }
+          for (const auto &w: waiting)
+            if (res.validators.size() < max_count)
+              res.validators.push_back(w.second);
+        }
+      }
+      else
+      {
+        const uint64_t last = std::min<uint64_t>(s.validators().size(), req.start_index + std::min<uint64_t>(req.count, max_count));
+        for (uint64_t i = req.start_index; i < last; ++i)
+          res.validators.push_back(fill(i));
+      }
+      return true;
+    });
+    res.status = CORE_RPC_STATUS_OK;
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool core_rpc_server::on_submit_pos_exit(const COMMAND_RPC_SUBMIT_POS_EXIT::request& req, COMMAND_RPC_SUBMIT_POS_EXIT::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx)
+  {
+    PERF_TIMER(on_submit_pos_exit);
+    pos::signed_voluntary_exit e;
+    e.message.validator_index = req.validator_index;
+    e.message.epoch = req.epoch;
+    if (req.signature.size() != 2 * sizeof(e.signature.data) || !epee::string_tools::hex_to_pod(req.signature, e.signature))
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "The signature is 192 hexadecimal digits";
+      return false;
+    }
+    std::string err;
+    const pos_chain::message_result r = m_core.get_blockchain_storage().add_pos_voluntary_exit(e, err);
+    if (r == pos_chain::message_result::accepted)
+    {
+      NOTIFY_POS_MESSAGES::request arg = AUTO_VAL_INIT(arg);
+      arg.voluntary_exits.push_back(t_serializable_object_to_blob(e));
+      m_core.relay_pos_messages(arg);
+    }
+    else if (r != pos_chain::message_result::known)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "The exit is not taken: " + (err.empty() ? std::string("it cannot be checked now") : err);
+      return false;
+    }
     res.status = CORE_RPC_STATUS_OK;
     return true;
   }

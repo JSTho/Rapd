@@ -1,0 +1,276 @@
+// Copyright (c) 2026, The Rapd Project
+//
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without modification, are
+// permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this list of
+//    conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice, this list
+//    of conditions and the following disclaimer in the documentation and/or other
+//    materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its contributors may be
+//    used to endorse or promote products derived from this software without specific
+//    prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+// THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+// STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+// THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+#include <cstring>
+
+#include "pos_tx.h"
+#include "pos/pos_state.h"
+#include "cryptonote_basic/cryptonote_format_utils.h"
+#include "cryptonote_basic/tx_extra.h"
+#include "cryptonote_config.h"
+#include "ringct/rctOps.h"
+#include "common/varint.h"
+
+extern "C"
+{
+#include "crypto/crypto-ops.h"
+}
+
+#undef XCASH_DEFAULT_LOG_CATEGORY
+#define XCASH_DEFAULT_LOG_CATEGORY "pos"
+
+namespace cryptonote
+{
+  namespace
+  {
+    // The texts that the keys of the stake address and of the miner transactions are made of.
+    // Changing one of them changes the rules of the chain.
+    const char stake_spend_text[] = "Rapd proof of stake: stake address, spend key";
+    const char stake_view_text[] = "Rapd proof of stake: stake address, view key";
+    const char miner_tx_key_text[] = "Rapd proof of stake: miner transaction key";
+
+    // the first bytes of a deposit's extra: nonce tag, length 209 as a varint, deposit tag
+    const uint8_t deposit_prefix[4] = {TX_EXTRA_NONCE, 0xd1, 0x01, TX_EXTRA_NONCE_STAKE_DEPOSIT};
+    const size_t deposit_data_offset = sizeof(deposit_prefix);
+    const size_t deposit_tx_key_offset = 3 + POS_DEPOSIT_NONCE_SIZE;
+
+    struct stake_address_keys
+    {
+      account_public_address address;
+      crypto::secret_key view_secret_key;
+
+      stake_address_keys()
+      {
+        // the spend key: eight times the point that the hash of the text maps to, as key images
+        // are made. A secret key for it would be a discrete logarithm that nobody has computed.
+        crypto::hash seed;
+        crypto::cn_fast_hash(stake_spend_text, sizeof(stake_spend_text) - 1, seed);
+        ge_p3 point;
+        rct::hash_to_p3(point, rct::hash2rct(seed));
+        ge_p3_tobytes(reinterpret_cast<unsigned char*>(&address.m_spend_public_key), &point);
+
+        crypto::hash_to_scalar(stake_view_text, sizeof(stake_view_text) - 1, view_secret_key);
+        if (!crypto::secret_key_to_public_key(view_secret_key, address.m_view_public_key))
+          throw std::runtime_error("failed to make the view key of the stake address");
+      }
+    };
+
+    const stake_address_keys &stake_keys()
+    {
+      static const stake_address_keys keys;
+      return keys;
+    }
+
+    // What output `index` of a transaction pays, if it is an output for the stake address: the
+    // amount in the clear for transactions of version 1, the amount that the output's commitment
+    // holds otherwise. 0 if it is no such output or the amount cannot be read.
+    uint64_t get_stake_output_amount(const transaction &tx, size_t index, const crypto::key_derivation &derivation)
+    {
+      const tx_out &out = tx.vout[index];
+      if (out.target.type() != typeid(txout_to_key))
+        return 0;
+      crypto::public_key expected;
+      if (!crypto::derive_public_key(derivation, index, stake_keys().address.m_spend_public_key, expected))
+        return 0;
+      if (expected != boost::get<txout_to_key>(out.target).key)
+        return 0;
+
+      if (tx.version == 1)
+        return out.amount;
+
+      const rct::rctSig &rv = tx.rct_signatures;
+      if (rv.type != rct::RCTTypeFull && rv.type != rct::RCTTypeSimple && rv.type != rct::RCTTypeBulletproof)
+        return 0;
+      if (index >= rv.ecdhInfo.size() || index >= rv.outPk.size())
+        return 0;
+
+      // the amount and its mask, as the sender encrypted them for the holder of the view key
+      crypto::secret_key shared;
+      crypto::derivation_to_scalar(derivation, index, shared);
+      rct::ecdhTuple info = rv.ecdhInfo[index];
+      rct::ecdhDecode(info, rct::sk2rct(shared));
+      if (sc_check(info.mask.bytes) != 0 || sc_check(info.amount.bytes) != 0)
+        return 0;
+      // they count only if they open the commitment that the transaction's sums were checked with
+      rct::key commitment;
+      rct::addKeys2(commitment, info.mask, info.amount, rct::H);
+      if (!rct::equalKeys(commitment, rv.outPk[index].mask))
+        return 0;
+      for (size_t i = 8; i < 32; ++i)
+        if (info.amount.bytes[i] != 0)
+          return 0;
+      uint64_t amount = 0;
+      for (size_t i = 0; i < 8; ++i)
+        amount |= (uint64_t)info.amount.bytes[i] << (8 * i);
+      return amount;
+    }
+  }
+  //---------------------------------------------------------------
+  const account_public_address &get_pos_stake_address()
+  {
+    return stake_keys().address;
+  }
+  //---------------------------------------------------------------
+  pos::config get_pos_network_config(network_type nettype)
+  {
+    pos::config c = pos::mainnet_config();
+    const boost::uuids::uuid network_id = get_config(nettype).NETWORK_ID;
+    static_assert(sizeof(c.network_id) == sizeof(network_id.data), "the network id has 16 bytes");
+    memcpy(c.network_id, network_id.data, sizeof(c.network_id));
+    c.deposit_start_height = get_config(nettype).POS_DEPOSIT_START_HEIGHT;
+    return c;
+  }
+  //---------------------------------------------------------------
+  const crypto::secret_key &get_pos_stake_view_secret_key()
+  {
+    return stake_keys().view_secret_key;
+  }
+  //---------------------------------------------------------------
+  void make_pos_deposit_extra(const pos::bls_public_key &pubkey, const pos::withdrawal_address &withdrawal, const pos::bls_signature &signature, std::vector<uint8_t> &extra)
+  {
+    extra.assign(deposit_prefix, deposit_prefix + sizeof(deposit_prefix));
+    extra.insert(extra.end(), pubkey.data, pubkey.data + sizeof(pubkey.data));
+    const uint8_t *spend = reinterpret_cast<const uint8_t*>(&withdrawal.spend);
+    extra.insert(extra.end(), spend, spend + sizeof(crypto::public_key));
+    const uint8_t *view = reinterpret_cast<const uint8_t*>(&withdrawal.view);
+    extra.insert(extra.end(), view, view + sizeof(crypto::public_key));
+    extra.insert(extra.end(), signature.data, signature.data + sizeof(signature.data));
+  }
+  //---------------------------------------------------------------
+  bool make_pos_deposit_extra(const pos::bls_secret_key &validator_key, const pos::withdrawal_address &withdrawal, const pos::config &c, std::vector<uint8_t> &extra)
+  {
+    pos::bls_public_key pubkey;
+    if (!pos::bls::secret_key_to_public_key(validator_key, pubkey))
+      return false;
+    pos::bls_signature signature;
+    if (!pos::bls::sign(validator_key, pos::deposit_signing_root(pubkey, withdrawal, c), signature))
+      return false;
+    make_pos_deposit_extra(pubkey, withdrawal, signature, extra);
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool get_pos_deposit_from_tx(const transaction &tx, const pos::config &c, pos::deposit &d)
+  {
+    const std::vector<uint8_t> &extra = tx.extra;
+    if (extra.size() < POS_DEPOSIT_EXTRA_SIZE)
+      return false;
+    if (memcmp(extra.data(), deposit_prefix, sizeof(deposit_prefix)) != 0)
+      return false;
+    if (extra[deposit_tx_key_offset] != TX_EXTRA_TAG_PUBKEY)
+      return false;
+    // a miner transaction cannot deposit
+    if (tx.vin.empty() || tx.vin[0].type() != typeid(txin_to_key))
+      return false;
+
+    const uint8_t *p = extra.data() + deposit_data_offset;
+    memcpy(d.pubkey.data, p, sizeof(d.pubkey.data));
+    p += sizeof(d.pubkey.data);
+    memcpy(&d.withdrawal.spend, p, sizeof(crypto::public_key));
+    p += sizeof(crypto::public_key);
+    memcpy(&d.withdrawal.view, p, sizeof(crypto::public_key));
+    p += sizeof(crypto::public_key);
+    memcpy(d.signature.data, p, sizeof(d.signature.data));
+    crypto::public_key tx_pub_key;
+    memcpy(&tx_pub_key, extra.data() + deposit_tx_key_offset + 1, sizeof(crypto::public_key));
+
+    // payouts are made by deriving output keys from the withdrawal address: both keys have to be
+    // points of the curve, or no miner transaction could be built once this validator is paid
+    if (!crypto::check_key(d.withdrawal.spend) || !crypto::check_key(d.withdrawal.view))
+      return false;
+
+    crypto::key_derivation derivation;
+    if (!crypto::generate_key_derivation(tx_pub_key, stake_keys().view_secret_key, derivation))
+      return false;
+
+    uint64_t amount = 0;
+    for (size_t i = 0; i < tx.vout.size(); ++i)
+    {
+      const uint64_t a = get_stake_output_amount(tx, i, derivation);
+      if (a > UINT64_MAX - amount)
+        return false;
+      amount += a;
+    }
+    if (amount == 0 || amount < c.min_deposit_amount)
+      return false;
+    d.amount = amount;
+    return true;
+  }
+  //---------------------------------------------------------------
+  crypto::secret_key get_pos_miner_tx_key(uint64_t height, const crypto::hash &prev_id)
+  {
+    std::string data(miner_tx_key_text, sizeof(miner_tx_key_text) - 1);
+    data.append(prev_id.data, sizeof(prev_id.data));
+    for (size_t i = 0; i < 8; ++i)
+      data.push_back((char)((height >> (8 * i)) & 0xff));
+    crypto::secret_key key;
+    crypto::hash_to_scalar(data.data(), data.size(), key);
+    return key;
+  }
+  //---------------------------------------------------------------
+  bool construct_pos_miner_tx(uint64_t height, const crypto::hash &prev_id, const std::vector<pos::withdrawal> &withdrawals, uint64_t fee_amount, const pos::withdrawal_address &fee_address, transaction &tx)
+  {
+    tx.set_null();
+    tx.version = 2;
+    tx.unlock_time = height + CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW;
+
+    txin_gen in;
+    in.height = height;
+    tx.vin.push_back(in);
+
+    const crypto::secret_key tx_key = get_pos_miner_tx_key(height, prev_id);
+    crypto::public_key tx_pub_key;
+    CHECK_AND_ASSERT_MES(crypto::secret_key_to_public_key(tx_key, tx_pub_key), false, "failed to make the key of a proof of stake miner transaction");
+    add_tx_pub_key_to_extra(tx, tx_pub_key);
+
+    const auto add_output = [&tx, &tx_key](const pos::withdrawal_address &address, uint64_t amount) -> bool
+    {
+      crypto::key_derivation derivation;
+      crypto::public_key out_key;
+      if (!crypto::generate_key_derivation(address.view, tx_key, derivation))
+        return false;
+      if (!crypto::derive_public_key(derivation, tx.vout.size(), address.spend, out_key))
+        return false;
+      txout_to_key target;
+      target.key = out_key;
+      tx_out out;
+      out.amount = amount;
+      out.target = target;
+      tx.vout.push_back(out);
+      return true;
+    };
+
+    for (const pos::withdrawal &w: withdrawals)
+      CHECK_AND_ASSERT_MES(add_output(w.address, w.amount), false, "failed to make the output of payout " << w.index << " to validator " << w.validator_index);
+    if (fee_amount > 0)
+      CHECK_AND_ASSERT_MES(add_output(fee_address, fee_amount), false, "failed to make the fee output of a proof of stake miner transaction");
+
+    tx.invalidate_hashes();
+    return true;
+  }
+}

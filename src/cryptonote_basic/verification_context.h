@@ -57,5 +57,8 @@ namespace cryptonote
     bool m_marked_as_orphaned;
     bool m_already_exists;
     bool m_partial_block_reward;
+    bool m_pos_side_block;      // a valid proof of stake block that is not on the main chain (now): to be passed on like one that is
+    bool m_pos_do_not_relay;    // a proof of stake block that is not the first one of its proposer for its slot: not passed on unasked
+    bool m_pos_conflicts_with_final; // a proof of stake block that builds on a block before this node's final checkpoint: never taken, and no offence of its sender
   };
 }

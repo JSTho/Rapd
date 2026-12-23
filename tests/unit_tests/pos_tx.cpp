@@ -1,0 +1,750 @@
+// Copyright (c) 2026, The Rapd Project
+//
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without modification, are
+// permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this list of
+//    conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice, this list
+//    of conditions and the following disclaimer in the documentation and/or other
+//    materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its contributors may be
+//    used to endorse or promote products derived from this software without specific
+//    prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+// THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+// STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+// THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "gtest/gtest.h"
+
+#include "cryptonote_core/pos_tx.h"
+#include "cryptonote_basic/cryptonote_basic.h"
+#include "cryptonote_basic/cryptonote_format_utils.h"
+#include "cryptonote_basic/account.h"
+#include "cryptonote_basic/tx_extra.h"
+#include "common/varint.h"
+#include "ringct/rctOps.h"
+#include "pos/pos_state.h"
+#include "string_tools.h"
+
+using namespace cryptonote;
+
+namespace
+{
+  typedef std::pair<account_public_address, uint64_t> test_destination;
+
+  pos::bls_secret_key test_validator_key(unsigned char n)
+  {
+    unsigned char seed[32];
+    memset(seed, n, sizeof(seed));
+    pos::bls_secret_key sk;
+    if (!pos::bls::derive_secret_key(seed, sizeof(seed), sk))
+      throw std::runtime_error("failed to derive a test key");
+    return sk;
+  }
+
+  pos::withdrawal_address to_withdrawal(const account_public_address &a)
+  {
+    pos::withdrawal_address w;
+    w.spend = a.m_spend_public_key;
+    w.view = a.m_view_public_key;
+    return w;
+  }
+
+  account_base make_account()
+  {
+    account_base a;
+    a.generate();
+    return a;
+  }
+
+  // A transaction that pays the given amounts, as far as the reading of deposits looks at one:
+  // inputs, proofs and signatures are not made.
+  transaction make_test_tx(const std::vector<uint8_t> &extra, const crypto::secret_key &tx_key, const std::vector<test_destination> &destinations, uint8_t rct_type, size_t version = 2)
+  {
+    transaction tx;
+    tx.version = version;
+    tx.unlock_time = 0;
+    txin_to_key in;
+    in.amount = 0;
+    in.key_offsets.push_back(1);
+    memset(&in.k_image, 7, sizeof(in.k_image));
+    tx.vin.push_back(in);
+    tx.extra = extra;
+    crypto::public_key tx_pub_key;
+    if (!crypto::secret_key_to_public_key(tx_key, tx_pub_key))
+      throw std::runtime_error("bad test transaction key");
+    add_tx_pub_key_to_extra(tx, tx_pub_key);
+    tx.rct_signatures.type = rct_type;
+
+    for (size_t i = 0; i < destinations.size(); ++i)
+    {
+      const account_public_address &address = destinations[i].first;
+      const uint64_t amount = destinations[i].second;
+      crypto::key_derivation derivation;
+      crypto::public_key out_key;
+      if (!crypto::generate_key_derivation(address.m_view_public_key, tx_key, derivation) || !crypto::derive_public_key(derivation, i, address.m_spend_public_key, out_key))
+        throw std::runtime_error("failed to derive a test output key");
+      txout_to_key target;
+      target.key = out_key;
+      tx_out out;
+      out.amount = version == 1 ? amount : 0;
+      out.target = target;
+      tx.vout.push_back(out);
+      if (version == 1)
+        continue;
+
+      crypto::secret_key shared;
+      crypto::derivation_to_scalar(derivation, i, shared);
+      rct::ecdhTuple info;
+      info.mask = rct::skGen();
+      info.amount = rct::d2h(amount);
+      rct::ctkey pk;
+      pk.dest = rct::pk2rct(out_key);
+      rct::addKeys2(pk.mask, info.mask, info.amount, rct::H);
+      rct::ecdhEncode(info, rct::sk2rct(shared));
+      tx.rct_signatures.ecdhInfo.push_back(info);
+      tx.rct_signatures.outPk.push_back(pk);
+    }
+    return tx;
+  }
+
+  crypto::secret_key make_tx_key()
+  {
+    return rct::rct2sk(rct::skGen());
+  }
+
+  // 32 bytes that are no point of the curve
+  crypto::public_key not_a_point()
+  {
+    crypto::public_key k;
+    for (unsigned char n = 2; n < 255; ++n)
+    {
+      memset(&k, 0, sizeof(k));
+      reinterpret_cast<unsigned char*>(&k)[0] = n;
+      if (!crypto::check_key(k))
+        return k;
+    }
+    throw std::runtime_error("found no bytes that are not a point");
+  }
+}
+
+TEST(pos_tx, stake_address)
+{
+  const account_public_address &address = get_pos_stake_address();
+  ASSERT_TRUE(crypto::check_key(address.m_spend_public_key));
+  ASSERT_TRUE(crypto::check_key(address.m_view_public_key));
+  ASSERT_TRUE(rct::isInMainSubgroup(rct::pk2rct(address.m_spend_public_key)));
+  ASSERT_FALSE(rct::pk2rct(address.m_spend_public_key) == rct::identity());
+
+  // the view secret key is public
+  crypto::public_key view;
+  ASSERT_TRUE(crypto::secret_key_to_public_key(get_pos_stake_view_secret_key(), view));
+  ASSERT_TRUE(view == address.m_view_public_key);
+
+  // the keys are constants of the chain: these are the values that the first version of this
+  // code gave; a change here changes which transactions are deposits
+  ASSERT_EQ(epee::string_tools::pod_to_hex(address.m_spend_public_key), "a84b7243b17b4b521259da0b5dce72926ce92080624adefe59fde9eff708753d");
+  ASSERT_EQ(epee::string_tools::pod_to_hex(address.m_view_public_key), "c5cd8b73866d9eb2a9d7f8bcaaa242d7f366e3375d9ece3d082a780a441177a3");
+
+  // the same object each time
+  ASSERT_EQ(&address, &get_pos_stake_address());
+}
+
+TEST(pos_tx, deposit_extra_layout)
+{
+  const pos::config c = pos::test_config();
+  const pos::bls_secret_key sk = test_validator_key(1);
+  const account_base owner = make_account();
+  const pos::withdrawal_address withdrawal = to_withdrawal(owner.get_keys().m_account_address);
+
+  std::vector<uint8_t> extra;
+  ASSERT_TRUE(make_pos_deposit_extra(sk, withdrawal, c, extra));
+  ASSERT_EQ(POS_DEPOSIT_NONCE_SIZE, 209u);
+  ASSERT_EQ(POS_DEPOSIT_EXTRA_SIZE, 245u);
+  ASSERT_EQ(extra.size(), 3 + POS_DEPOSIT_NONCE_SIZE);
+  ASSERT_EQ(extra[0], TX_EXTRA_NONCE);
+  // the length is the varint that the serialization of an extra nonce writes
+  ASSERT_EQ(tools::get_varint_data(POS_DEPOSIT_NONCE_SIZE), std::string("\xd1\x01", 2));
+  ASSERT_EQ(extra[1], 0xd1);
+  ASSERT_EQ(extra[2], 0x01);
+  ASSERT_EQ(extra[3], TX_EXTRA_NONCE_STAKE_DEPOSIT);
+
+  // programs that know nothing of deposits read a nonce and the transaction key
+  const crypto::secret_key tx_key = make_tx_key();
+  const transaction tx = make_test_tx(extra, tx_key, {{get_pos_stake_address(), c.min_deposit_amount}}, rct::RCTTypeBulletproof);
+  ASSERT_EQ(tx.extra.size(), POS_DEPOSIT_EXTRA_SIZE);
+  std::vector<tx_extra_field> fields;
+  ASSERT_TRUE(parse_tx_extra(tx.extra, fields));
+  ASSERT_EQ(fields.size(), 2u);
+  tx_extra_nonce nonce;
+  ASSERT_TRUE(find_tx_extra_field_by_type(fields, nonce));
+  ASSERT_EQ(nonce.nonce.size(), POS_DEPOSIT_NONCE_SIZE);
+  ASSERT_EQ((unsigned char)nonce.nonce[0], TX_EXTRA_NONCE_STAKE_DEPOSIT);
+  crypto::public_key tx_pub_key;
+  ASSERT_TRUE(crypto::secret_key_to_public_key(tx_key, tx_pub_key));
+  ASSERT_TRUE(get_tx_pub_key_from_extra(tx) == tx_pub_key);
+  // it is no payment ID
+  crypto::hash payment_id;
+  crypto::hash8 payment_id8;
+  ASSERT_FALSE(get_payment_id_from_tx_extra_nonce(nonce.nonce, payment_id));
+  ASSERT_FALSE(get_encrypted_payment_id_from_tx_extra_nonce(nonce.nonce, payment_id8));
+
+  // the field is kept as it is when the code that builds a transaction takes the transaction key out and puts it back
+  std::vector<uint8_t> rebuilt = tx.extra;
+  ASSERT_TRUE(remove_field_from_tx_extra(rebuilt, typeid(tx_extra_pub_key)));
+  ASSERT_TRUE(rebuilt == extra);
+  ASSERT_TRUE(add_tx_pub_key_to_extra(rebuilt, tx_pub_key));
+  ASSERT_TRUE(rebuilt == tx.extra);
+
+  // the signature is the validator key's over key and withdrawal address
+  pos::deposit d;
+  ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
+  pos::bls_public_key pubkey;
+  ASSERT_TRUE(pos::bls::secret_key_to_public_key(sk, pubkey));
+  ASSERT_TRUE(d.pubkey == pubkey);
+  ASSERT_TRUE(d.withdrawal == withdrawal);
+  ASSERT_EQ(d.amount, c.min_deposit_amount);
+  ASSERT_TRUE(pos::is_valid_deposit_signature(d, c));
+  pos::deposit other = d;
+  other.withdrawal.view = other.withdrawal.spend;
+  ASSERT_FALSE(pos::is_valid_deposit_signature(other, c));
+  // and it does not hold on another network
+  pos::config c2 = c;
+  c2.network_id[0] ^= 1;
+  ASSERT_FALSE(pos::is_valid_deposit_signature(d, c2));
+}
+
+TEST(pos_tx, deposit_amount_is_what_the_stake_address_is_paid)
+{
+  const pos::config c = pos::test_config();
+  const account_base owner = make_account(), someone = make_account();
+  std::vector<uint8_t> extra;
+  ASSERT_TRUE(make_pos_deposit_extra(test_validator_key(2), to_withdrawal(owner.get_keys().m_account_address), c, extra));
+  const account_public_address &stake = get_pos_stake_address();
+  const account_public_address &change = someone.get_keys().m_account_address;
+  const uint64_t a1 = c.min_deposit_amount, a2 = 3 * c.min_deposit_amount + 12345;
+  pos::deposit d;
+
+  // every kind of transaction that hides amounts, and the old kind that does not
+  for (uint8_t type: {rct::RCTTypeFull, rct::RCTTypeSimple, rct::RCTTypeBulletproof})
+  {
+    const transaction tx = make_test_tx(extra, make_tx_key(), {{change, 777}, {stake, a1}, {change, 5}, {stake, a2}}, type);
+    ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
+    ASSERT_EQ(d.amount, a1 + a2);
+  }
+  {
+    const transaction tx = make_test_tx(extra, make_tx_key(), {{stake, a1}, {change, 1}}, rct::RCTTypeNull, 1);
+    ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
+    ASSERT_EQ(d.amount, a1);
+  }
+  // a transaction of the new kind without amounts to read
+  ASSERT_FALSE(get_pos_deposit_from_tx(make_test_tx(extra, make_tx_key(), {{stake, a1}}, rct::RCTTypeNull), c, d));
+
+  // the smallest deposit
+  ASSERT_TRUE(get_pos_deposit_from_tx(make_test_tx(extra, make_tx_key(), {{stake, c.min_deposit_amount}}, rct::RCTTypeBulletproof), c, d));
+  ASSERT_FALSE(get_pos_deposit_from_tx(make_test_tx(extra, make_tx_key(), {{stake, c.min_deposit_amount - 1}}, rct::RCTTypeBulletproof), c, d));
+  ASSERT_FALSE(get_pos_deposit_from_tx(make_test_tx(extra, make_tx_key(), {{change, 10 * c.min_deposit_amount}}, rct::RCTTypeBulletproof), c, d));
+  ASSERT_FALSE(get_pos_deposit_from_tx(make_test_tx(extra, make_tx_key(), {}, rct::RCTTypeBulletproof), c, d));
+  // two outputs that only together reach it
+  ASSERT_TRUE(get_pos_deposit_from_tx(make_test_tx(extra, make_tx_key(), {{stake, c.min_deposit_amount - 1}, {stake, 1}}, rct::RCTTypeBulletproof), c, d));
+  ASSERT_EQ(d.amount, c.min_deposit_amount);
+
+  // an amount counts only if it opens the output's commitment
+  {
+    transaction tx = make_test_tx(extra, make_tx_key(), {{stake, a1}, {stake, a2}}, rct::RCTTypeBulletproof);
+    ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
+    ASSERT_EQ(d.amount, a1 + a2);
+    transaction bad = tx;
+    bad.rct_signatures.outPk[1].mask = bad.rct_signatures.outPk[0].mask;
+    ASSERT_TRUE(get_pos_deposit_from_tx(bad, c, d));
+    ASSERT_EQ(d.amount, a1);
+    bad = tx;
+    bad.rct_signatures.ecdhInfo[0].amount.bytes[0] ^= 1;
+    ASSERT_TRUE(get_pos_deposit_from_tx(bad, c, d));
+    ASSERT_EQ(d.amount, a2);
+    bad = tx;
+    bad.rct_signatures.ecdhInfo[0].mask.bytes[0] ^= 1;
+    bad.rct_signatures.ecdhInfo[1].mask.bytes[0] ^= 1;
+    ASSERT_FALSE(get_pos_deposit_from_tx(bad, c, d));
+    bad = tx;
+    bad.rct_signatures.ecdhInfo.pop_back();
+    ASSERT_TRUE(get_pos_deposit_from_tx(bad, c, d));
+    ASSERT_EQ(d.amount, a1);
+    bad = tx;
+    bad.rct_signatures.outPk.clear();
+    ASSERT_FALSE(get_pos_deposit_from_tx(bad, c, d));
+    // an output with the same key at another place of the transaction is not one for the stake address
+    bad = tx;
+    std::swap(bad.vout[0], bad.vout[1]);
+    ASSERT_FALSE(get_pos_deposit_from_tx(bad, c, d));
+  }
+  // a commitment to more than 64 bits is not an amount (no valid transaction has one)
+  {
+    transaction tx = make_test_tx(extra, make_tx_key(), {{stake, a1}}, rct::RCTTypeBulletproof);
+    crypto::key_derivation derivation;
+    ASSERT_TRUE(crypto::generate_key_derivation(get_tx_pub_key_from_extra(tx), get_pos_stake_view_secret_key(), derivation));
+    crypto::secret_key shared;
+    crypto::derivation_to_scalar(derivation, 0, shared);
+    rct::ecdhTuple info;
+    info.mask = rct::skGen();
+    info.amount = rct::d2h(a1);
+    info.amount.bytes[8] = 1;
+    rct::addKeys2(tx.rct_signatures.outPk[0].mask, info.mask, info.amount, rct::H);
+    rct::ecdhEncode(info, rct::sk2rct(shared));
+    tx.rct_signatures.ecdhInfo[0] = info;
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+  }
+  // outputs are looked for with the transaction key that follows the deposit field, and no other
+  {
+    transaction tx = make_test_tx(extra, make_tx_key(), {{stake, a1}}, rct::RCTTypeBulletproof);
+    const transaction tx2 = make_test_tx(extra, make_tx_key(), {{stake, a1}}, rct::RCTTypeBulletproof);
+    tx.extra = tx2.extra;
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+    tx.extra.insert(tx.extra.end(), tx2.extra.begin(), tx2.extra.end());
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+  }
+}
+
+TEST(pos_tx, what_is_no_deposit)
+{
+  const pos::config c = pos::test_config();
+  const account_base owner = make_account();
+  const pos::withdrawal_address withdrawal = to_withdrawal(owner.get_keys().m_account_address);
+  const pos::bls_secret_key sk = test_validator_key(3);
+  std::vector<uint8_t> extra;
+  ASSERT_TRUE(make_pos_deposit_extra(sk, withdrawal, c, extra));
+  const account_public_address &stake = get_pos_stake_address();
+  const uint64_t amount = 2 * c.min_deposit_amount;
+  const crypto::secret_key tx_key = make_tx_key();
+  const transaction good = make_test_tx(extra, tx_key, {{stake, amount}}, rct::RCTTypeBulletproof);
+  pos::deposit d;
+  ASSERT_TRUE(get_pos_deposit_from_tx(good, c, d));
+  ASSERT_EQ(d.amount, amount);
+
+  // data behind the transaction key is not looked at
+  {
+    transaction tx = good;
+    tx.extra.push_back(TX_EXTRA_NONCE);
+    tx.extra.push_back(1);
+    tx.extra.push_back(0x7c);
+    ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
+    tx.extra.push_back(0xff);
+    ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
+    ASSERT_EQ(d.amount, amount);
+  }
+  // each of the fixed bytes
+  for (size_t at: {(size_t)0, (size_t)1, (size_t)2, (size_t)3, 3 + POS_DEPOSIT_NONCE_SIZE})
+  {
+    transaction tx = good;
+    tx.extra[at] ^= 1;
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d)) << at;
+  }
+  // too short by one byte, and nothing at all
+  {
+    transaction tx = good;
+    tx.extra.pop_back();
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+    tx.extra.clear();
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+  }
+  // the deposit field has to come first
+  {
+    std::vector<uint8_t> shifted;
+    shifted.push_back(TX_EXTRA_NONCE);
+    shifted.push_back(1);
+    shifted.push_back(0x7c);
+    shifted.insert(shifted.end(), extra.begin(), extra.end());
+    ASSERT_FALSE(get_pos_deposit_from_tx(make_test_tx(shifted, tx_key, {{stake, amount}}, rct::RCTTypeBulletproof), c, d));
+    // the transaction key first, as transactions are built without a deposit
+    transaction tx = good;
+    std::rotate(tx.extra.begin(), tx.extra.begin() + 3 + POS_DEPOSIT_NONCE_SIZE, tx.extra.end());
+    ASSERT_EQ(tx.extra[0], TX_EXTRA_TAG_PUBKEY);
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+  }
+  // a miner transaction
+  {
+    transaction tx = good;
+    txin_gen in;
+    in.height = 5;
+    tx.vin[0] = in;
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+    tx.vin.clear();
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+  }
+  // a withdrawal address that no payout could be made to
+  {
+    pos::bls_public_key pubkey;
+    ASSERT_TRUE(pos::bls::secret_key_to_public_key(sk, pubkey));
+    pos::bls_signature signature;
+    memset(signature.data, 0, sizeof(signature.data));
+    std::vector<uint8_t> e;
+    pos::withdrawal_address w = withdrawal;
+    w.spend = not_a_point();
+    make_pos_deposit_extra(pubkey, w, signature, e);
+    ASSERT_FALSE(get_pos_deposit_from_tx(make_test_tx(e, tx_key, {{stake, amount}}, rct::RCTTypeBulletproof), c, d));
+    w = withdrawal;
+    w.view = not_a_point();
+    make_pos_deposit_extra(pubkey, w, signature, e);
+    ASSERT_FALSE(get_pos_deposit_from_tx(make_test_tx(e, tx_key, {{stake, amount}}, rct::RCTTypeBulletproof), c, d));
+    // a signature that is none, or a key that is none, does not stop the deposit here: the
+    // state transition drops such a deposit when it is applied
+    make_pos_deposit_extra(pubkey, withdrawal, signature, e);
+    ASSERT_TRUE(get_pos_deposit_from_tx(make_test_tx(e, tx_key, {{stake, amount}}, rct::RCTTypeBulletproof), c, d));
+    ASSERT_FALSE(pos::is_valid_deposit_signature(d, c));
+  }
+  // a transaction key that is no point
+  {
+    transaction tx = good;
+    const crypto::public_key bad = not_a_point();
+    memcpy(&tx.extra[3 + POS_DEPOSIT_NONCE_SIZE + 1], &bad, sizeof(bad));
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+  }
+  // an output that is no key output
+  {
+    transaction tx = good;
+    txout_to_script script;
+    tx.vout[0].target = script;
+    ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
+  }
+}
+
+TEST(pos_tx, miner_transaction)
+{
+  const account_base a1 = make_account(), a2 = make_account(), proposer = make_account();
+  crypto::hash prev_id;
+  memset(prev_id.data, 0x21, sizeof(prev_id.data));
+  const uint64_t height = 123456;
+
+  std::vector<pos::withdrawal> withdrawals(3);
+  withdrawals[0].index = 10;
+  withdrawals[0].validator_index = 4;
+  withdrawals[0].address = to_withdrawal(a1.get_keys().m_account_address);
+  withdrawals[0].amount = 1000000;
+  withdrawals[1].index = 11;
+  withdrawals[1].validator_index = 5;
+  withdrawals[1].address = to_withdrawal(a2.get_keys().m_account_address);
+  withdrawals[1].amount = UINT64_C(128000000000000);
+  withdrawals[2].index = 12;
+  withdrawals[2].validator_index = 9;
+  withdrawals[2].address = withdrawals[0].address;
+  withdrawals[2].amount = 1;
+  const uint64_t fee = 4321;
+
+  transaction tx;
+  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, withdrawals, fee, to_withdrawal(proposer.get_keys().m_account_address), tx));
+  ASSERT_EQ(tx.version, 2u);
+  ASSERT_EQ(tx.unlock_time, height + CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW);
+  ASSERT_EQ(tx.vin.size(), 1u);
+  ASSERT_TRUE(tx.vin[0].type() == typeid(txin_gen));
+  ASSERT_EQ(boost::get<txin_gen>(tx.vin[0]).height, height);
+  ASSERT_EQ(tx.rct_signatures.type, rct::RCTTypeNull);
+  ASSERT_EQ(tx.vout.size(), 4u);
+  ASSERT_EQ(tx.extra.size(), 33u);
+
+  // the transaction key is the one that anyone can work out
+  const crypto::secret_key tx_key = get_pos_miner_tx_key(height, prev_id);
+  crypto::public_key tx_pub_key;
+  ASSERT_TRUE(crypto::secret_key_to_public_key(tx_key, tx_pub_key));
+  ASSERT_TRUE(get_tx_pub_key_from_extra(tx) == tx_pub_key);
+  ASSERT_FALSE(get_pos_miner_tx_key(height + 1, prev_id) == tx_key);
+  crypto::hash other_id = prev_id;
+  other_id.data[31] ^= 1;
+  ASSERT_FALSE(get_pos_miner_tx_key(height, other_id) == tx_key);
+
+  // each output is one that the wallet of its address finds and can spend
+  const account_base *owners[4] = {&a1, &a2, &a1, &proposer};
+  const uint64_t amounts[4] = {withdrawals[0].amount, withdrawals[1].amount, withdrawals[2].amount, fee};
+  for (size_t i = 0; i < 4; ++i)
+  {
+    ASSERT_EQ(tx.vout[i].amount, amounts[i]);
+    ASSERT_TRUE(tx.vout[i].target.type() == typeid(txout_to_key));
+    const account_keys &keys = owners[i]->get_keys();
+    crypto::key_derivation derivation;
+    ASSERT_TRUE(crypto::generate_key_derivation(tx_pub_key, keys.m_view_secret_key, derivation));
+    crypto::public_key expected;
+    ASSERT_TRUE(crypto::derive_public_key(derivation, i, keys.m_account_address.m_spend_public_key, expected));
+    ASSERT_TRUE(boost::get<txout_to_key>(tx.vout[i].target).key == expected) << i;
+    crypto::secret_key out_secret_key;
+    crypto::derive_secret_key(derivation, i, keys.m_spend_secret_key, out_secret_key);
+    crypto::public_key out_public_key;
+    ASSERT_TRUE(crypto::secret_key_to_public_key(out_secret_key, out_public_key));
+    ASSERT_TRUE(out_public_key == expected) << i;
+  }
+
+  // every node builds the same bytes, and they are a transaction
+  transaction again;
+  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, withdrawals, fee, to_withdrawal(proposer.get_keys().m_account_address), again));
+  const blobdata blob = tx_to_blob(tx);
+  ASSERT_EQ(blob, tx_to_blob(again));
+  ASSERT_TRUE(get_transaction_hash(tx) == get_transaction_hash(again));
+  transaction parsed;
+  ASSERT_TRUE(parse_and_validate_tx_from_blob(blob, parsed));
+  ASSERT_EQ(tx_to_blob(parsed), blob);
+  ASSERT_TRUE(is_coinbase(parsed));
+
+  // without fees there is no output for the proposer
+  transaction no_fee;
+  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, withdrawals, 0, to_withdrawal(proposer.get_keys().m_account_address), no_fee));
+  ASSERT_EQ(no_fee.vout.size(), 3u);
+  for (size_t i = 0; i < 3; ++i)
+    ASSERT_TRUE(boost::get<txout_to_key>(no_fee.vout[i].target).key == boost::get<txout_to_key>(tx.vout[i].target).key);
+
+  // nothing to pay: a transaction without outputs
+  transaction empty;
+  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, {}, 0, to_withdrawal(proposer.get_keys().m_account_address), empty));
+  ASSERT_TRUE(empty.vout.empty());
+  const blobdata empty_blob = tx_to_blob(empty);
+  ASSERT_TRUE(parse_and_validate_tx_from_blob(empty_blob, parsed));
+  ASSERT_EQ(tx_to_blob(parsed), empty_blob);
+  ASSERT_TRUE(parsed.vout.empty());
+  ASSERT_FALSE(get_transaction_hash(empty) == get_transaction_hash(no_fee));
+
+  // the transactions of two blocks are never the same, also when they pay nothing
+  transaction next;
+  ASSERT_TRUE(construct_pos_miner_tx(height + 1, prev_id, {}, 0, to_withdrawal(proposer.get_keys().m_account_address), next));
+  ASSERT_FALSE(get_transaction_hash(next) == get_transaction_hash(empty));
+  ASSERT_TRUE(construct_pos_miner_tx(height, other_id, {}, 0, to_withdrawal(proposer.get_keys().m_account_address), next));
+  ASSERT_FALSE(get_transaction_hash(next) == get_transaction_hash(empty));
+
+  // an address that no output can be made for
+  std::vector<pos::withdrawal> bad = withdrawals;
+  bad[1].address.view = not_a_point();
+  ASSERT_FALSE(construct_pos_miner_tx(height, prev_id, bad, fee, to_withdrawal(proposer.get_keys().m_account_address), next));
+}
+
+namespace
+{
+  block make_test_block(uint8_t version)
+  {
+    block b;
+    b.major_version = version;
+    b.minor_version = version;
+    b.timestamp = 1700000300;
+    memset(b.prev_id.data, 0x44, sizeof(b.prev_id.data));
+    b.nonce = 0x01020304;
+    const account_base proposer = make_account();
+    if (!construct_pos_miner_tx(77, b.prev_id, {}, 5, to_withdrawal(proposer.get_keys().m_account_address), b.miner_tx))
+      throw std::runtime_error("failed to make a test miner transaction");
+    crypto::hash h;
+    memset(h.data, 0x55, sizeof(h.data));
+    b.tx_hashes.push_back(h);
+    memset(h.data, 0x66, sizeof(h.data));
+    b.tx_hashes.push_back(h);
+
+    b.pos_slot = 4711;
+    b.pos_proposer_index = 300;
+    memset(b.pos_state_root.data, 0x77, sizeof(b.pos_state_root.data));
+    memset(b.pos_body.randao_reveal.data, 0x11, sizeof(b.pos_body.randao_reveal.data));
+    pos::attestation a;
+    a.aggregation_bits = pos::bitlist(10);
+    a.aggregation_bits.set(3);
+    a.data.slot = 4710;
+    a.data.target.epoch = 588;
+    memset(a.signature.data, 0x22, sizeof(a.signature.data));
+    b.pos_body.attestations.push_back(a);
+    pos::deposit d;
+    memset(d.pubkey.data, 0x33, sizeof(d.pubkey.data));
+    d.withdrawal = to_withdrawal(proposer.get_keys().m_account_address);
+    d.amount = 62500000000;
+    memset(d.signature.data, 0x34, sizeof(d.signature.data));
+    b.pos_body.deposits.push_back(d);
+    pos::signed_voluntary_exit e;
+    e.message.epoch = 580;
+    e.message.validator_index = 2;
+    memset(e.signature.data, 0x35, sizeof(e.signature.data));
+    b.pos_body.voluntary_exits.push_back(e);
+    pos::proposer_slashing ps;
+    ps.signed_header_1.message.slot = 9;
+    ps.signed_header_2.message.slot = 9;
+    memset(ps.signed_header_1.signature.data, 0x36, sizeof(ps.signed_header_1.signature.data));
+    memset(ps.signed_header_2.signature.data, 0x37, sizeof(ps.signed_header_2.signature.data));
+    b.pos_body.proposer_slashings.push_back(ps);
+    pos::attester_slashing as;
+    as.attestation_1.attesting_indices = {1, 2, 3};
+    as.attestation_2.attesting_indices = {2, 3, 4};
+    memset(as.attestation_1.signature.data, 0x38, sizeof(as.attestation_1.signature.data));
+    memset(as.attestation_2.signature.data, 0x39, sizeof(as.attestation_2.signature.data));
+    b.pos_body.attester_slashings.push_back(as);
+    memset(b.pos_signature.data, 0x12, sizeof(b.pos_signature.data));
+    return b;
+  }
+}
+
+// A network's rules are the common ones with the network's own id and its start height from
+// cryptonote_config.h. The id is part of everything a validator signs, so that a signature made on
+// one network is none on another.
+TEST(pos_tx, network_settings)
+{
+  const std::pair<network_type, uint64_t> networks[] = {
+    {MAINNET, ::config::POS_DEPOSIT_START_HEIGHT},
+    {TESTNET, ::config::testnet::POS_DEPOSIT_START_HEIGHT},
+    {STAGENET, ::config::stagenet::POS_DEPOSIT_START_HEIGHT}};
+  pos::bls_public_key pubkey;
+  memset(pubkey.data, 0x21, sizeof(pubkey.data));
+  pos::withdrawal_address withdrawal;
+  memset(&withdrawal.spend, 0x22, sizeof(withdrawal.spend));
+  memset(&withdrawal.view, 0x23, sizeof(withdrawal.view));
+  std::vector<crypto::hash> roots;
+  for (const auto &n: networks)
+  {
+    const pos::config c = get_pos_network_config(n.first);
+    std::string err;
+    ASSERT_TRUE(pos::check_config(c, err)) << err;
+    ASSERT_EQ(c.deposit_start_height, n.second);
+    ASSERT_EQ(c.deposit_start_height, get_config(n.first).POS_DEPOSIT_START_HEIGHT);
+    // 0 is "never"
+    ASSERT_EQ(c.enabled(), n.second != 0);
+    ASSERT_EQ(0, memcmp(c.network_id, get_config(n.first).NETWORK_ID.data, sizeof(c.network_id)));
+    // the other rules are the common ones
+    ASSERT_EQ(c.seconds_per_slot, pos::mainnet_config().seconds_per_slot);
+    ASSERT_EQ(c.min_activation_balance, pos::mainnet_config().min_activation_balance);
+    ASSERT_EQ(c.min_genesis_active_validator_count, pos::mainnet_config().min_genesis_active_validator_count);
+    const crypto::hash root = pos::deposit_signing_root(pubkey, withdrawal, c);
+    for (const crypto::hash &other: roots)
+      ASSERT_NE(root, other);
+    roots.push_back(root);
+  }
+}
+
+TEST(pos_block, blocks_before_proof_of_stake_are_serialized_as_before)
+{
+  ASSERT_EQ(HF_VERSION_ETH_POS, HF_VERSION_PROOF_OF_STAKE + 1);
+  block b = make_test_block(HF_VERSION_PROOF_OF_STAKE);
+  blobdata blob;
+  ASSERT_TRUE(block_to_blob(b, blob));
+
+  // the bytes of a block as they have always been: none of the proof of stake fields
+  blobdata expected;
+  expected += tools::get_varint_data(b.major_version);
+  expected += tools::get_varint_data(b.minor_version);
+  expected += tools::get_varint_data(b.timestamp);
+  expected.append(b.prev_id.data, sizeof(b.prev_id.data));
+  expected.append("\x04\x03\x02\x01", 4);
+  const size_t header_size = expected.size();
+  expected += tx_to_blob(b.miner_tx);
+  expected += tools::get_varint_data(b.tx_hashes.size());
+  for (const crypto::hash &h: b.tx_hashes)
+    expected.append(h.data, sizeof(h.data));
+  ASSERT_EQ(blob, expected);
+
+  blobdata hashing_blob = get_block_hashing_blob(b);
+  ASSERT_EQ(hashing_blob.substr(0, header_size), expected.substr(0, header_size));
+  ASSERT_EQ(hashing_blob.size(), header_size + 32 + 1);
+
+  // the id does not see the fields either
+  const crypto::hash id = get_block_hash(b);
+  block c = b;
+  c.pos_slot += 1;
+  c.pos_body.attestations.clear();
+  memset(c.pos_signature.data, 0, sizeof(c.pos_signature.data));
+  c.invalidate_hashes();
+  ASSERT_TRUE(get_block_hash(c) == id);
+
+  // read back, the fields are empty
+  block parsed;
+  ASSERT_TRUE(parse_and_validate_block_from_blob(blob, parsed));
+  ASSERT_EQ(block_to_blob(parsed), blob);
+  ASSERT_TRUE(get_block_hash(parsed) == id);
+  ASSERT_EQ(parsed.pos_slot, 0u);
+  ASSERT_EQ(parsed.pos_proposer_index, 0u);
+  ASSERT_TRUE(parsed.pos_state_root == crypto::null_hash);
+  ASSERT_TRUE(parsed.pos_body.attestations.empty());
+  ASSERT_TRUE(parsed.pos_body.deposits.empty());
+  const pos::bls_signature no_signature = block().pos_signature;
+  ASSERT_TRUE(parsed.pos_signature == no_signature);
+  ASSERT_TRUE(parsed.pos_body.randao_reveal == no_signature);
+
+  // bytes behind the block are not taken
+  ASSERT_FALSE(parse_and_validate_block_from_blob(blob + std::string(1, '\0'), parsed));
+}
+
+TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
+{
+  const block b = make_test_block(HF_VERSION_ETH_POS);
+  blobdata blob;
+  ASSERT_TRUE(block_to_blob(b, blob));
+  const block old = make_test_block(HF_VERSION_PROOF_OF_STAKE);
+  ASSERT_GT(blob.size(), block_to_blob(old).size() + 96 + 96 + 32);
+
+  block parsed;
+  ASSERT_TRUE(parse_and_validate_block_from_blob(blob, parsed));
+  ASSERT_EQ(block_to_blob(parsed), blob);
+  ASSERT_EQ(parsed.pos_slot, b.pos_slot);
+  ASSERT_EQ(parsed.pos_proposer_index, b.pos_proposer_index);
+  ASSERT_TRUE(parsed.pos_state_root == b.pos_state_root);
+  ASSERT_TRUE(parsed.pos_signature == b.pos_signature);
+  ASSERT_TRUE(parsed.pos_body.randao_reveal == b.pos_body.randao_reveal);
+  ASSERT_EQ(parsed.pos_body.attestations.size(), 1u);
+  ASSERT_TRUE(parsed.pos_body.attestations[0].data == b.pos_body.attestations[0].data);
+  ASSERT_TRUE(parsed.pos_body.attestations[0].aggregation_bits == b.pos_body.attestations[0].aggregation_bits);
+  ASSERT_EQ(parsed.pos_body.deposits.size(), 1u);
+  ASSERT_TRUE(parsed.pos_body.deposits[0] == b.pos_body.deposits[0]);
+  ASSERT_EQ(parsed.pos_body.voluntary_exits.size(), 1u);
+  ASSERT_EQ(parsed.pos_body.proposer_slashings.size(), 1u);
+  ASSERT_EQ(parsed.pos_body.attester_slashings.size(), 1u);
+  ASSERT_TRUE(pos::hash_object(parsed.pos_body) == pos::hash_object(b.pos_body));
+  const crypto::hash id = get_block_hash(b);
+  ASSERT_TRUE(get_block_hash(parsed) == id);
+  ASSERT_FALSE(id == get_block_hash(old));
+
+  // copies carry everything
+  block copy(b);
+  ASSERT_EQ(block_to_blob(copy), blob);
+  block assigned;
+  assigned = b;
+  ASSERT_EQ(block_to_blob(assigned), blob);
+  block moved(std::move(copy));
+  ASSERT_EQ(block_to_blob(moved), blob);
+  block move_assigned;
+  move_assigned = std::move(assigned);
+  ASSERT_EQ(block_to_blob(move_assigned), blob);
+
+  // every field but the proposer's signature is part of the block's id
+  std::vector<block> changed(8, b);
+  changed[0].pos_slot += 1;
+  changed[1].pos_proposer_index += 1;
+  changed[2].pos_state_root.data[0] ^= 1;
+  changed[3].pos_body.randao_reveal.data[95] ^= 1;
+  changed[4].pos_body.attestations[0].aggregation_bits.set(4);
+  changed[5].pos_body.deposits[0].amount += 1;
+  changed[6].pos_body.voluntary_exits.clear();
+  changed[7].pos_body.attester_slashings[0].attestation_2.attesting_indices.push_back(9);
+  for (size_t i = 0; i < changed.size(); ++i)
+  {
+    changed[i].invalidate_hashes();
+    ASSERT_FALSE(get_block_hash(changed[i]) == id) << i;
+  }
+  block resigned = b;
+  resigned.pos_signature.data[0] ^= 1;
+  resigned.invalidate_hashes();
+  ASSERT_TRUE(get_block_hash(resigned) == id);
+  ASSERT_NE(block_to_blob(resigned), blob);
+
+  // a block that ends before its signature, and one with bytes behind it
+  ASSERT_FALSE(parse_and_validate_block_from_blob(blob.substr(0, blob.size() - 1), parsed));
+  ASSERT_FALSE(parse_and_validate_block_from_blob(blob + std::string(1, '\0'), parsed));
+  // the bytes of an older block under the new version number are no block
+  blobdata old_blob = block_to_blob(old);
+  ASSERT_EQ((unsigned char)old_blob[0], HF_VERSION_PROOF_OF_STAKE);
+  old_blob[0] = (char)HF_VERSION_ETH_POS;
+  ASSERT_FALSE(parse_and_validate_block_from_blob(old_blob, parsed));
+}

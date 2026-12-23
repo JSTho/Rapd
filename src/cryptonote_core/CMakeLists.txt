@@ -33,6 +33,10 @@ set(cryptonote_core_sources
   tx_pool.cpp
   tx_sanity_check.cpp
   cryptonote_tx_utils.cpp
+  blockchain_pos.cpp
+  pos_chain.cpp
+  pos_validator.cpp
+  pos_tx.cpp
   temp_consensus_leader_service.cpp
   temp_consensus_validator.cpp)
 

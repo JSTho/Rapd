@@ -338,7 +338,10 @@ namespace cryptonote
     if (hshd.current_height > 0)
     {
       const uint8_t version = m_core.get_ideal_hard_fork_version(hshd.current_height - 1);
-      if (version >= 6 && version != hshd.top_version)
+      // The height at which the validators' proof of stake starts is found in the chain. A node
+      // that has not reached it yet meets peers whose top block has the version of that fork.
+      const bool pos_ahead = hshd.top_version == HF_VERSION_ETH_POS && m_core.pos_may_be_ahead(hshd.current_height - 1);
+      if (version >= 6 && version != hshd.top_version && !pos_ahead)
       {
         if (version < hshd.top_version && version == m_core.get_ideal_hard_fork_version())
           MDEBUG(context << " peer claims higher version than we think (" <<
@@ -351,7 +354,9 @@ namespace cryptonote
     if (hshd.current_height < context.m_remote_blockchain_height)
     {
       MINFO(context << " claims " << hshd.current_height << ", claimed " << context.m_remote_blockchain_height << " before");
-      hit_score(context, 1);
+      // (the validators' proof of stake: the fork choice can move a node to a branch with fewer blocks)
+      if (!m_core.pos_started())
+        hit_score(context, 1);
     }
     context.m_remote_blockchain_height = hshd.current_height;
  
@@ -403,6 +408,13 @@ namespace cryptonote
           if (hshd.top_id == local_top_id ||
               (m_core.get_block_by_hash(hshd.top_id, top_block) && get_block_height(top_block) == local_top_height))
             on_connection_synchronized();
+        }
+        else if (m_core.pos_started() && no_peer_ahead())
+        {
+          // Under the validators' proof of stake the heights do not say which chain is ahead: a
+          // branch that lost the fork choice can be the longer one. This peer's top block is
+          // known here, and no other peer has one that is not.
+          on_connection_synchronized();
         }
       }
       return true;
@@ -579,7 +591,8 @@ namespace cryptonote
       drop_connection(context, true, false);
       return 1;
     }
-    if(bvc.m_added_to_main_chain)
+    // (a valid proof of stake block beside the main chain is passed on as well: validators can only vote for what they have seen)
+    if(bvc.m_added_to_main_chain || (bvc.m_pos_side_block && !bvc.m_pos_do_not_relay))
     {
       //TODO: Add here announce protocol usage
       relay_block(arg, context);
@@ -842,7 +855,7 @@ namespace cryptonote
           drop_connection(context, true, false);
           return 1;
         }
-        if( bvc.m_added_to_main_chain )
+        if( bvc.m_added_to_main_chain || (bvc.m_pos_side_block && !bvc.m_pos_do_not_relay) )
         {
           //TODO: Add here announce protocol usage
           NOTIFY_NEW_BLOCK::request reg_arg = AUTO_VAL_INIT(reg_arg);
@@ -1158,6 +1171,17 @@ namespace cryptonote
 
     if(arg.blocks.empty())
     {
+      if (m_core.pos_started() && !arg.missed_ids.empty())
+      {
+        // The validators' proof of stake: between its list of blocks and this answer the peer's
+        // fork choice has moved it to another branch, and a node only hands out the blocks of
+        // its chain. That is no offence. The connection is closed like one that sent a part of
+        // the blocks: what was asked of it is free for other peers, and nothing is held
+        // against the peer.
+        LOG_PRINT_CCONTEXT_L1("The peer has none of the " << arg.missed_ids.size() << " block(s) asked for any more: its chain has changed. Closing the connection");
+        drop_connection(context, false, false);
+        return 1;
+      }
       LOG_ERROR_CCONTEXT("sent wrong NOTIFY_RESPONSE_GET_OBJECTS: no blocks");
       drop_connection(context, true, false);
       return 1;
@@ -1179,7 +1203,9 @@ namespace cryptonote
     if (arg.current_blockchain_height < context.m_remote_blockchain_height)
     {
       MINFO(context << " claims " << arg.current_blockchain_height << ", claimed " << context.m_remote_blockchain_height << " before");
-      hit_score(context, 1);
+      // (the validators' proof of stake: the fork choice can move a node to a branch with fewer blocks)
+      if (!m_core.pos_started())
+        hit_score(context, 1);
     }
     context.m_remote_blockchain_height = arg.current_blockchain_height;
     if (context.m_remote_blockchain_height > m_core.get_target_blockchain_height())
@@ -1547,11 +1573,18 @@ skip:
               m_block_queue.remove_spans(span_connection_id, start_height);
               return 1;
             }
-            if(bvc.m_marked_as_orphaned)
+            if(bvc.m_marked_as_orphaned || bvc.m_pos_conflicts_with_final)
             {
+              // A block that builds on a block before this node's final checkpoint can come from an
+              // honest node that stood on the losing side of a split. Nothing of its chain can be
+              // taken, so the download from it ends, but nothing is held against it.
+              const bool before_final = bvc.m_pos_conflicts_with_final;
               if (!m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
-                LOG_PRINT_CCONTEXT_L1("Block received at sync phase was marked as orphaned, dropping connection");
-                drop_connection(context, true, true);
+                if (before_final)
+                  LOG_PRINT_CCONTEXT_L1("Block received at sync phase builds on a block before the final checkpoint, dropping connection");
+                else
+                  LOG_PRINT_CCONTEXT_L1("Block received at sync phase was marked as orphaned, dropping connection");
+                drop_connection(context, !before_final, true);
                 return 1;
               }))
               {
@@ -2152,7 +2185,7 @@ skip:
           check_span_lock.unlock();
           MDEBUG(context << " nothing to get from this peer, and it is not ahead of us, all done");
           context.set_state_normal();
-          if (m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
+          if (m_core.pos_started() ? no_peer_ahead() : m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
             on_connection_synchronized();
           return true;
         }
@@ -2250,7 +2283,14 @@ skip:
                            << "\r\non connection [" << epee::net_utils::print_connection_context_short(context)<< "]");
 
       context.set_state_normal();
-      if (context.m_remote_blockchain_height >= m_core.get_target_blockchain_height())
+      if (m_core.pos_started())
+      {
+        // Everything that this peer has is here. Whether this node's chain is as high as the
+        // highest that a peer named says nothing under the validators' proof of stake.
+        if (no_peer_ahead())
+          on_connection_synchronized();
+      }
+      else if (context.m_remote_blockchain_height >= m_core.get_target_blockchain_height())
       {
         if (m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
           on_connection_synchronized();
@@ -2261,6 +2301,26 @@ skip:
       }
     }
     return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::is_chain_synchronized() const
+  {
+    return m_synchronized || no_peer_ahead();
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::no_peer_ahead() const
+  {
+    // No peer has said that it has a block which this node lacks: every connection whose
+    // handshake is done is in the normal state.
+    bool behind = false;
+    m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool{
+      if (context.m_state != cryptonote_connection_context::state_normal && context.m_state != cryptonote_connection_context::state_before_handshake)
+        behind = true;
+      return !behind;
+    });
+    return !behind;
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
@@ -2372,7 +2432,9 @@ skip:
     if (arg.total_height < context.m_remote_blockchain_height)
     {
       MINFO(context << " claims " << arg.total_height << ", claimed " << context.m_remote_blockchain_height << " before");
-      hit_score(context, 1);
+      // (the validators' proof of stake: the fork choice can move a node to a branch with fewer blocks)
+      if (!m_core.pos_started())
+        hit_score(context, 1);
     }
     context.m_remote_blockchain_height = arg.total_height;
     context.m_last_response_height = arg.start_height + arg.m_block_ids.size()-1;
@@ -2409,6 +2471,7 @@ skip:
     uint64_t added = 0;
     std::unordered_set<crypto::hash> blocks_found;
     bool expect_unknown = false;
+    bool previous_on_main_chain = false;
     for (size_t i = 0; i < arg.m_block_ids.size(); ++i)
     {
       if (!blocks_found.insert(arg.m_block_ids[i]).second)
@@ -2419,6 +2482,20 @@ skip:
       }
       int where;
       const bool have_block = m_core.have_block(arg.m_block_ids[i], &where);
+      if (i > 0 && !have_block && previous_on_main_chain && m_core.pos_cannot_build_on(arg.m_block_ids[i - 1]))
+      {
+        // The validators' proof of stake: the peer's chain leaves this node's chain at a block
+        // before the final checkpoint, so none of its blocks can ever be taken here. The peer can
+        // be an honest node that stood on the losing side of a split and has not caught up: it
+        // stays connected and can fetch this node's chain, and nothing is asked of it.
+        LOG_PRINT_CCONTEXT_L1("The peer's chain leaves this node's chain at height " << (arg.start_height + i - 1)
+            << ", before the final checkpoint: nothing is fetched from it");
+        context.set_state_normal();
+        if (no_peer_ahead())
+          on_connection_synchronized();
+        return 1;
+      }
+      previous_on_main_chain = have_block && where == HAVE_BLOCK_MAIN_CHAIN;
       if (i == 0)
       {
         // the first hash is one we sent: either in our chain, or the last block we downloaded from this peer,
@@ -2560,6 +2637,62 @@ skip:
     // no check for success, so tell core they're relayed unconditionally
     m_p2p->send_txs(std::move(arg.txs), exclude_context.m_remote_address.get_zone(), exclude_context.m_connection_id, m_core.pad_transactions());
     return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::relay_pos_messages(NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& exclude_context)
+  {
+    if (arg.empty())
+      return true;
+    std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> connections;
+    m_p2p->for_each_connection([&exclude_context, &connections](connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)
+    {
+      if (peer_id && exclude_context.m_connection_id != context.m_connection_id && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
+        connections.push_back({context.m_remote_address.get_zone(), context.m_connection_id});
+      return true;
+    });
+    if (!connections.empty())
+    {
+      epee::levin::message_writer blob{16 * 1024};
+      epee::serialization::store_t_to_binary(arg, blob.buffer);
+      m_p2p->relay_notify_to_list(NOTIFY_POS_MESSAGES::ID, std::move(blob), std::move(connections));
+    }
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_notify_pos_messages(int command, NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_POS_MESSAGES (" << arg.attestations.size() << " votes, " << arg.voluntary_exits.size() << " exits, "
+        << arg.proposer_slashings.size() << " + " << arg.attester_slashings.size() << " proofs)");
+
+    if(context.m_state != cryptonote_connection_context::state_normal)
+      return 1;
+
+    // a node that is behind cannot check them
+    if(!is_synchronized() || m_no_sync)
+    {
+      LOG_DEBUG_CC(context, "Received proof of stake messages while syncing, ignored");
+      return 1;
+    }
+
+    // more than a peer has any reason to send at once
+    if (arg.attestations.size() > 16384 || arg.voluntary_exits.size() > 4096 || arg.proposer_slashings.size() > 256 || arg.attester_slashings.size() > 256)
+    {
+      LOG_PRINT_CCONTEXT_L1("Too many proof of stake messages in one notification, dropping connection");
+      drop_connection(context, false, false);
+      return 1;
+    }
+
+    NOTIFY_POS_MESSAGES::request relay = AUTO_VAL_INIT(relay);
+    if (!m_core.handle_incoming_pos_messages(arg, relay))
+    {
+      LOG_PRINT_CCONTEXT_L1("Proof of stake message verification failed, dropping connection");
+      drop_connection(context, false, false);
+      return 1;
+    }
+    relay_pos_messages(relay, context);
+    return 1;
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>

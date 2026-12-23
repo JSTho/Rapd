@@ -523,3 +523,40 @@ class Daemon(object):
             'id': '0'
         }
         return self.rpc.send_json_rpc_request(get_txids_loose)
+
+    def get_pos_info(self):
+        get_pos_info = {
+            'method': 'get_pos_info',
+            'params': {
+            },
+            'jsonrpc': '2.0',
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(get_pos_info)
+
+    def get_pos_validators(self, pubkeys = [], withdrawal_address = '', start_index = 0, count = 100):
+        get_pos_validators = {
+            'method': 'get_pos_validators',
+            'params': {
+                'pubkeys': pubkeys,
+                'withdrawal_address': withdrawal_address,
+                'start_index': start_index,
+                'count': count,
+            },
+            'jsonrpc': '2.0',
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(get_pos_validators)
+
+    def submit_pos_exit(self, validator_index, epoch, signature):
+        submit_pos_exit = {
+            'method': 'submit_pos_exit',
+            'params': {
+                'validator_index': validator_index,
+                'epoch': epoch,
+                'signature': signature,
+            },
+            'jsonrpc': '2.0',
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(submit_pos_exit)

@@ -314,5 +314,31 @@ namespace cryptonote
     };
     typedef epee::misc_utils::struct_init<request_t> request;
   };
+
+  /************************************************************************/
+  /* validator proof of stake: what nodes pass on beside blocks           */
+  /************************************************************************/
+  struct NOTIFY_POS_MESSAGES
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 50;
+
+    struct request_t
+    {
+      std::vector<blobdata> attestations;         // pos::attestation, each the vote of one validator
+      std::vector<blobdata> voluntary_exits;      // pos::signed_voluntary_exit
+      std::vector<blobdata> proposer_slashings;   // pos::proposer_slashing
+      std::vector<blobdata> attester_slashings;   // pos::attester_slashing
+
+      bool empty() const { return attestations.empty() && voluntary_exits.empty() && proposer_slashings.empty() && attester_slashings.empty(); }
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(attestations)
+        KV_SERIALIZE(voluntary_exits)
+        KV_SERIALIZE(proposer_slashings)
+        KV_SERIALIZE(attester_slashings)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
     
 }

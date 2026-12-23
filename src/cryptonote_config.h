@@ -371,6 +371,10 @@ namespace config
     } };
   std::string const GENESIS_TX = "013c01ff0001b197bcc5c605029b2e4c0281c0b02e7c53291a94d1d0cbff8883f8024f5142ee494ffbbd0880712101f1dde8d8d6c53e9d2e920d6e66432eaff6a85b2d25043fc29ef477b075b143df";
   uint32_t const GENESIS_NONCE = 10000;
+  // The height from which deposits for the validators' proof of stake count (docs/PROOF_OF_STAKE.md).
+  // 0: never. The chain then keeps the rules that it had before. A height that is set must be in
+  // the future for every node of the network, and not below the height of the last fork.
+  uint64_t const POS_DEPOSIT_START_HEIGHT = 0;
 
   // Hash domain separators
   const char HASH_KEY_BULLETPROOF_EXPONENT[] = "bulletproof";
@@ -406,6 +410,7 @@ namespace config
       } };
     std::string const GENESIS_TX = "013c01ff0001b197bcc5c605029b2e4c0281c0b02e7c53291a94d1d0cbff8883f8024f5142ee494ffbbd0880712101f1dde8d8d6c53e9d2e920d6e66432eaff6a85b2d25043fc29ef477b075b143df";
     uint32_t const GENESIS_NONCE = 10000;  // MIGRATION_NET: Use same nonce as mainnet to clone genesis block
+    uint64_t const POS_DEPOSIT_START_HEIGHT = 0;
   }
 
   namespace stagenet
@@ -421,6 +426,7 @@ namespace config
       } };
     std::string const GENESIS_TX = "013c01ff0001ffffffffffff0302df5d56da0c7d643ddd1ce61901c7bdc5fb1738bfe39fbe69c28a3a7032729c0f2101168d0c4ca86fb55a4cf6a36d31431be1c53a3bd7411bb24e8832410289fa6f3b";
     uint32_t const GENESIS_NONCE = 10002;
+    uint64_t const POS_DEPOSIT_START_HEIGHT = 0;
   }
 }
 
@@ -445,6 +451,7 @@ namespace cryptonote
     boost::uuids::uuid const NETWORK_ID;
     std::string const GENESIS_TX;
     uint32_t const GENESIS_NONCE;
+    uint64_t const POS_DEPOSIT_START_HEIGHT;
   };
   inline const config_t& get_config(network_type nettype)
   {
@@ -457,7 +464,8 @@ namespace cryptonote
       ::config::ZMQ_RPC_DEFAULT_PORT,
       ::config::NETWORK_ID,
       ::config::GENESIS_TX,
-      ::config::GENESIS_NONCE
+      ::config::GENESIS_NONCE,
+      ::config::POS_DEPOSIT_START_HEIGHT
     };
     static const config_t testnet = {
       ::config::testnet::CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX,
@@ -468,7 +476,8 @@ namespace cryptonote
       ::config::testnet::ZMQ_RPC_DEFAULT_PORT,
       ::config::testnet::NETWORK_ID,
       ::config::testnet::GENESIS_TX,
-      ::config::testnet::GENESIS_NONCE
+      ::config::testnet::GENESIS_NONCE,
+      ::config::testnet::POS_DEPOSIT_START_HEIGHT
     };
     static const config_t stagenet = {
       ::config::stagenet::CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX,
@@ -479,7 +488,8 @@ namespace cryptonote
       ::config::stagenet::ZMQ_RPC_DEFAULT_PORT,
       ::config::stagenet::NETWORK_ID,
       ::config::stagenet::GENESIS_TX,
-      ::config::stagenet::GENESIS_NONCE
+      ::config::stagenet::GENESIS_NONCE,
+      ::config::stagenet::POS_DEPOSIT_START_HEIGHT
     };
     switch (nettype)
     {

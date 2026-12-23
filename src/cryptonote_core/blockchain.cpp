@@ -69,6 +69,7 @@
 #include "time_helper.h"
 
 #include "blockchain_xcash.h"
+#include "pos_tx.h"
 #include "temp_consensus_validator.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
@@ -194,6 +195,12 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_batch_success(true)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
+  m_pos_config_set = false;
+  m_pos_started = false;
+  m_pos_switching = false;
+  m_pos_rebuild_needed = false;
+  m_pos_fail_reason = pos_fail_block;
+  m_pos_block_time = 0;
 }
 //------------------------------------------------------------------
 Blockchain::~Blockchain()
@@ -393,6 +400,19 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   m_db = db;
 
   m_nettype = test_options != NULL ? FAKECHAIN : nettype;
+
+  // A program that opens a chain without having named proof of stake rules (the blockchain
+  // utilities) reads it by the rules of its network, as the daemon does. Without them it
+  // would take the proof of stake blocks of the database for blocks of a wrong version.
+  if (!m_pos_config_set && m_nettype != FAKECHAIN)
+  {
+    std::string err;
+    if (!m_pos.set_config(get_pos_network_config(m_nettype), err))
+    {
+      LOG_ERROR("The proof of stake rules of the network are not usable: " << err);
+      return false;
+    }
+  }
   m_offline = offline;
   m_fixed_difficulty = fixed_difficulty;
   if (m_hardfork == nullptr)
@@ -424,6 +444,23 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
     for (size_t n = 0; n < sizeof(mainnet_hard_forks) / sizeof(mainnet_hard_forks[0]); ++n)
       m_hardfork->add_fork(mainnet_hard_forks[n].version, mainnet_hard_forks[n].height, mainnet_hard_forks[n].threshold, mainnet_hard_forks[n].time);
   }
+  // Proof of stake starts at a block that the chain itself names (pos_chain.h). It has to be
+  // found before the fork table is used: every block after it is of the proof of stake version.
+  uint64_t pos_bad_height = std::numeric_limits<uint64_t>::max();
+  if (m_pos.enabled())
+  {
+    if (m_pos.config().deposit_start_height < m_hardfork->get_last_fork_height())
+    {
+      LOG_ERROR("The start height for proof of stake deposits must not be below the height of the last fork of the table, " << m_hardfork->get_last_fork_height());
+      return false;
+    }
+    if (!rebuild_pos(pos_bad_height))
+    {
+      LOG_ERROR("Failed to work out the proof of stake state from the blocks of the database");
+      return false;
+    }
+  }
+
   m_hardfork->init();
 
   m_db->set_hard_fork(m_hardfork);
@@ -482,7 +519,16 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
     const crypto::hash top_id = m_db->top_block_hash();
     const block top_block = m_db->get_top_block();
     const uint8_t ideal_hf_version = get_ideal_hard_fork_version(top_height);
-    if (ideal_hf_version <= 1 || ideal_hf_version == top_block.major_version)
+    // Without proof of stake rules this program cannot read the chain that the database holds.
+    // The block is not one of a wrong version to remove: nothing is changed.
+    if (!m_pos.enabled() && top_block.major_version >= HF_VERSION_ETH_POS)
+    {
+      LOG_ERROR("The top block " << top_id << " at height " << top_height << " is a proof of stake block, and this program runs without proof of stake rules"
+          << (m_nettype == FAKECHAIN ? " (on a test chain the daemon takes them with --regtest-pos)" : "") << ". The database is left as it is.");
+      return false;
+    }
+    // a proof of stake block that does not follow the rules any more leaves with all blocks after it
+    if (top_height < pos_bad_height && (ideal_hf_version <= 1 || ideal_hf_version == top_block.major_version))
     {
       if (num_popped_blocks > 0)
         MGINFO("Initial popping done, top block: " << top_id << ", top height: " << top_height << ", block version: " << (uint64_t)top_block.major_version);
@@ -517,8 +563,22 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   if (num_popped_blocks > 0)
   {
     m_timestamps_and_difficulties_height = 0;
+    if (m_pos.enabled())
+    {
+      // blocks left without the proof of stake part being told: work it out again
+      if (!rebuild_pos(pos_bad_height) || pos_bad_height != std::numeric_limits<uint64_t>::max())
+      {
+        LOG_ERROR("Failed to work out the proof of stake state from the blocks of the database");
+        return false;
+      }
+    }
     m_hardfork->reorganize_from_chain_height(get_current_blockchain_height());
     m_tx_pool.on_blockchain_dec(m_db->height()-1, get_tail_id());
+  }
+  else if (pos_bad_height != std::numeric_limits<uint64_t>::max())
+  {
+    LOG_ERROR("The block at height " << pos_bad_height << " does not follow the proof of stake rules and the database cannot be changed");
+    return false;
   }
 
   update_next_cumulative_weight_limit();
@@ -618,7 +678,15 @@ void Blockchain::pop_blocks(uint64_t nblocks, const bool keep_txs)
     // other run of pops: without this a daemon that popped below a fork height
     // went on with the version of the old height until its next start
     if (i > 0)
+    {
       m_hardfork->reorganize_from_chain_height(m_db->height());
+      if (m_pos_rebuild_needed)
+      {
+        uint64_t bad_height;
+        if (!rebuild_pos(bad_height))
+          LOG_ERROR("Failed to work out the proof of stake state after popping blocks");
+      }
+    }
   }
   catch (const std::exception& e)
   {
@@ -662,6 +730,22 @@ block Blockchain::pop_block_from_blockchain(bool keep_txs)
   {
     LOG_ERROR("Error popping block from blockchain, throwing!");
     throw;
+  }
+
+  if (m_pos.enabled())
+  {
+    if (popped_block.major_version >= HF_VERSION_ETH_POS)
+    {
+      // the fork choice still knows the block. Unless it is the fork choice that moves the
+      // chain, the proof of stake part has to be worked out again afterwards.
+      if (!m_pos_switching)
+        m_pos_rebuild_needed = true;
+    }
+    else if (m_pos.on_block_removed(m_db->height()))
+    {
+      m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
+      m_pos_started = false;
+    }
   }
 
   // return transactions from popped block to the tx_pool
@@ -714,6 +798,11 @@ bool Blockchain::reset_and_set_genesis_block(const block& b)
   m_alternative_chains.clear();
   invalidate_block_template_cache();
   m_db->reset();
+  if (m_pos.started())
+    m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
+  m_pos.reset();
+  m_pos_started = false;
+  m_pos_rebuild_needed = false;
   m_hardfork->init();
 
   block_verification_context bvc = {};
@@ -867,6 +956,9 @@ bool Blockchain::get_block_by_hash(const crypto::hash &h, block &blk, bool *orph
 // less blocks than desired if there aren't enough.
 difficulty_type Blockchain::get_difficulty_for_next_block()
 {
+  // proof of stake blocks carry no proof of work: each counts one
+  if (m_pos_started)
+    return 1;
   if (m_fixed_difficulty)
   {
     return m_db->height() ? m_fixed_difficulty : 1;
@@ -1022,6 +1114,13 @@ bool Blockchain::rollback_blockchain_switching(std::list<block>& original_chain,
   }
 
   m_hardfork->reorganize_from_chain_height(rollback_height);
+
+  if (m_pos_rebuild_needed)
+  {
+    uint64_t bad_height;
+    if (!rebuild_pos(bad_height))
+      LOG_ERROR("Failed to work out the proof of stake state after the rollback");
+  }
 
   MINFO("Rollback to height " << rollback_height << " was successful.");
   if (!original_chain.empty())
@@ -1388,6 +1487,11 @@ bool Blockchain::create_block_template(block& b, const account_public_address& m
   m_tx_pool.lock();
   const epee::scope_guard unlock_guard([&]() { m_tx_pool.unlock(); });
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (m_pos_started)
+  {
+    MERROR("Proof of stake has started: blocks are made by the validators (create_pos_block), there is nothing to mine");
+    return false;
+  }
   height = m_db->height();
   if (m_btc_valid) {
     // The pool cookie is atomic. The lack of locking is OK, as if it changes
@@ -2849,7 +2953,8 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
       CHECK_AND_ASSERT_MES(sig_index < tx.signatures.size(), false, "wrong transaction: not signature entry for input with index= " << sig_index);
 
 #if defined(CACHE_VIN_RESULTS)
-      auto itk = it->second.find(in_to_key.k_image);
+      // not for a proof of stake block: there the check has to be made with the block's own time
+      auto itk = m_pos_block_time ? it->second.end() : it->second.find(in_to_key.k_image);
       if(itk != it->second.end())
       {
         if(!itk->second)
@@ -3265,7 +3370,9 @@ bool Blockchain::is_tx_spendtime_unlocked(uint64_t unlock_time) const
   else
   {
     //interpret as time
-    uint64_t current_time = static_cast<uint64_t>(time(NULL));
+    // For the transactions of a proof of stake block the time is the block's own, so that every
+    // node comes to the same answer whenever it looks at the block.
+    uint64_t current_time = m_pos_block_time ? m_pos_block_time : static_cast<uint64_t>(time(NULL));
     if(current_time + (get_current_hard_fork_version() < HF_VERSION_TWO_MINUTE_BLOCK_TIME ? CRYPTONOTE_LOCKED_TX_ALLOWED_DELTA_SECONDS_V1 : get_current_hard_fork_version() < HF_VERSION_PROOF_OF_STAKE ? CRYPTONOTE_LOCKED_TX_ALLOWED_DELTA_SECONDS_V12 : CRYPTONOTE_LOCKED_TX_ALLOWED_DELTA_SECONDS_V13) >= unlock_time)
       return true;
     else
@@ -3471,6 +3578,7 @@ bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash&
   TIME_MEASURE_START(t1);
 
   static bool seen_future_version = false;
+  m_pos_fail_reason = pos_fail_block;
 
   MINFO("=== DEBUG: handle_block_to_main_chain START ===");
   m_db->block_txn_start(true);
@@ -3484,6 +3592,31 @@ leave:
     return false;
   }
   MINFO("=== DEBUG: after prev_id check ===");
+
+  // A proof of stake block comes here after its proof of stake part was checked (handle_pos_block):
+  // its place in time, its proposer's signature and what it does to the validators. What is
+  // left are its transactions and its miner transaction.
+  const bool pos_block = bl.major_version >= HF_VERSION_ETH_POS;
+  pos_chain::block_meta pos_meta;
+  if (pos_block)
+  {
+    const pos_chain::block_meta *meta = m_pos.started() ? m_pos.get_block_meta(id) : NULL;
+    if (!meta)
+    {
+      MERROR_VER("Block with id: " << id << " is a proof of stake block whose proof of stake part was not checked");
+      bvc.m_verifivation_failed = true;
+      m_pos_fail_reason = pos_fail_internal;
+      goto leave;
+    }
+    pos_meta = *meta;
+  }
+  // the time that counts for the unlock times of what the block's transactions spend
+  struct pos_block_time_guard
+  {
+    uint64_t &time;
+    pos_block_time_guard(uint64_t &t, uint64_t value): time(t) { time = value; }
+    ~pos_block_time_guard() { time = 0; }
+  } pos_time_guard(m_pos_block_time, pos_block ? bl.timestamp : 0);
 
   // warn users if they're running an old version
   if (!seen_future_version && bl.major_version > m_hardfork->get_ideal_version())
@@ -3515,7 +3648,8 @@ leave:
   MINFO("=== DEBUG: Before check_block_timestamp ===");
   // make sure block timestamp is not less than the median timestamp
   // of a set number of the most recent blocks.
-  if(!check_block_timestamp(bl))
+  // (the timestamp of a proof of stake block is the start of its slot: checked with its proof of stake part)
+  if(!pos_block && !check_block_timestamp(bl))
   {
     MERROR_VER("Block with id: " << id << std::endl << "has invalid timestamp: " << bl.timestamp);
     bvc.m_verifivation_failed = true;
@@ -3528,7 +3662,7 @@ leave:
   TIME_MEASURE_START(target_calculating_time);
 
   // Skip PoW validation for temporary consensus blocks
-  bool skip_pow_check = (m_temp_consensus_validator && m_temp_consensus_validator->is_enabled());
+  bool skip_pow_check = pos_block || (m_temp_consensus_validator && m_temp_consensus_validator->is_enabled());
   
   MINFO("=== DEBUG: Before get_difficulty_for_next_block ===");
   // get the target difficulty for the block.
@@ -3680,6 +3814,7 @@ leave:
     {
       MERROR_VER("Block with id: " << id  << " has at least one unknown transaction with id: " << tx_id);
       bvc.m_verifivation_failed = true;
+      m_pos_fail_reason = pos_fail_missing_tx;
       return_tx_to_pool(txs);
       goto leave;
     }
@@ -3757,6 +3892,28 @@ leave:
   TIME_MEASURE_START(vmt);
   uint64_t base_reward = 0;
   uint64_t already_generated_coins = m_db->height() ? m_db->get_block_already_generated_coins(m_db->height() - 1) : 0;
+  std::vector<pos::deposit> pos_deposits;
+  if (m_pos.enabled() && m_db->height() >= m_pos.config().deposit_start_height)
+    get_pos_deposits(txs, pos_deposits);
+  if (pos_block)
+  {
+    // the deposits that the block names are those that its transactions make, in their order
+    if (pos_deposits != bl.pos_body.deposits)
+    {
+      MERROR_VER("Block with id: " << id << " names " << bl.pos_body.deposits.size() << " deposit(s), its transactions make " << pos_deposits.size() << " and they are not the same");
+      bvc.m_verifivation_failed = true;
+      return_tx_to_pool(txs);
+      goto leave;
+    }
+    if (!validate_pos_miner_transaction(bl, pos_meta, cumulative_block_weight, fee_summary, base_reward, already_generated_coins, m_hardfork->get_current_version()))
+    {
+      MERROR_VER("Block with id: " << id << " has incorrect miner transaction");
+      bvc.m_verifivation_failed = true;
+      return_tx_to_pool(txs);
+      goto leave;
+    }
+  }
+  else
   if(!validate_miner_transaction(bl, cumulative_block_weight, fee_summary, base_reward, already_generated_coins, bvc.m_partial_block_reward, m_hardfork->get_current_version()))
   {
     MERROR_VER("Block with id: " << id << " has incorrect miner transaction");
@@ -3807,6 +3964,7 @@ leave:
       LOG_ERROR("Error adding block with hash: " << id << " to blockchain, what = " << e.what());
       m_batch_success = false;
       bvc.m_verifivation_failed = true;
+      m_pos_fail_reason = pos_fail_internal;
       return_tx_to_pool(txs);
       return false;
     }
@@ -3817,6 +3975,19 @@ leave:
   }
 
   TIME_MEASURE_FINISH(addblock);
+
+  // Before proof of stake has started: count the block's deposits. With the block after which
+  // enough validators have a full stake proof of stake starts, and the next block is of its version.
+  if (!pos_block && new_height > 0 && m_pos.enabled() && !m_pos.started() && new_height - 1 >= m_pos.config().deposit_start_height)
+  {
+    if (m_pos.on_old_block_added(new_height - 1, id, bl.timestamp, already_generated_coins, pos_deposits, pos_now_ms()))
+    {
+      if (!m_hardfork->add_chain_fork(HF_VERSION_ETH_POS, new_height))
+        LOG_ERROR("Proof of stake has started with block " << new_height - 1 << ", and its block version could not be added to the fork table");
+      m_pos_started = true;
+      m_pos_pruned_checkpoint = pos::checkpoint();
+    }
+  }
 
   // do this after updating the hard fork state since the weight limit may change due to fork
   update_next_cumulative_weight_limit();
@@ -3893,6 +4064,16 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
     rtxn_guard.stop();
     m_blocks_txs_check.clear();
     return false;
+  }
+
+  // Once proof of stake has started the fork choice says which blocks make the chain; a proof
+  // of stake block before that is a block from further on than this chain has got.
+  if (m_pos.enabled() && (m_pos.started() || bl.major_version >= HF_VERSION_ETH_POS))
+  {
+    rtxn_guard.stop();
+    const bool r = handle_pos_block(bl, id, bvc);
+    m_blocks_txs_check.clear();
+    return r;
   }
 
   // get the hard fork version
@@ -4035,6 +4216,12 @@ void Blockchain::block_longhash_worker(uint64_t height, const std::vector<block>
   {
     if (m_cancel)
        break;
+    if (block.major_version >= HF_VERSION_ETH_POS)
+    {
+      // no proof of work in a proof of stake block
+      ++height;
+      continue;
+    }
     crypto::hash id = get_block_hash(block);
     crypto::hash pow = get_block_longhash(block, height++);
     map.emplace(id, pow);
@@ -4058,12 +4245,32 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
     if (m_batch_success)
       m_db->batch_stop();
     else
+    {
       m_db->batch_abort();
+      // the blocks of the batch are gone from the database again
+      if (m_pos.enabled())
+        m_pos_rebuild_needed = true;
+    }
     success = true;
   }
   catch (const std::exception &e)
   {
     MERROR("Exception in cleanup_handle_incoming_blocks: " << e.what());
+  }
+
+  if (m_pos_rebuild_needed)
+  {
+    try
+    {
+      uint64_t bad_height;
+      if (!rebuild_pos(bad_height))
+        MERROR("Failed to work out the proof of stake state again");
+      m_hardfork->reorganize_from_chain_height(m_db->height());
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Exception while working out the proof of stake state again: " << e.what());
+    }
   }
 
   if (success && m_sync_counter > 0)

@@ -118,6 +118,10 @@ public:
   bool fluffy_blocks_enabled() const { return fluffy_blocks; }
   uint64_t prevalidate_block_hashes(uint64_t height, const std::vector<crypto::hash> &hashes) { return hashes.size(); }
   bool pad_transactions() { return false; }
+  bool handle_incoming_pos_messages(const cryptonote::NOTIFY_POS_MESSAGES::request &arg, cryptonote::NOTIFY_POS_MESSAGES::request &relay) { return true; }
+  bool pos_started() const { return false; }
+  bool pos_may_be_ahead(uint64_t height) const { return false; }
+  bool pos_cannot_build_on(const crypto::hash &id) const { return false; }
   bool is_within_compiled_block_hash_area(uint64_t height) const { return false; }
   void stop() {}
 

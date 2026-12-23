@@ -61,6 +61,7 @@
 #include "checkpoints/checkpoints.h"
 #include "cryptonote_basic/hardfork.h"
 #include "blockchain_db/blockchain_db.h"
+#include "pos_chain.h"
 
 namespace tools { class Notify; }
 
@@ -770,6 +771,85 @@ namespace cryptonote
      */
     void set_temp_consensus_validator(temp_consensus_validator* validator) { m_temp_consensus_validator = validator; }
 
+    // ---- validator proof of stake (pos_chain.h) ----
+
+    /**
+     * @brief sets the proof of stake rules of the network. Has to be called before init()
+     *
+     * Without it init() takes the rules of its network (none on a test chain).
+     *
+     * @return false if the rules contradict themselves
+     */
+    bool set_pos_config(const pos::config &c);
+
+    /**
+     * @brief whether proof of stake has started: the chain's next block is a proof of stake block
+     */
+    bool pos_started() const { return m_pos_started; }
+
+    /**
+     * @brief whether a block of this height may be a proof of stake block although the start of
+     * proof of stake is not on this chain yet
+     *
+     * The first proof of stake block comes after the start height of deposits at the earliest.
+     */
+    bool pos_may_be_ahead(uint64_t height) const { return m_pos.enabled() && !m_pos_started && height > m_pos.config().deposit_start_height; }
+
+    /**
+     * @brief whether no new block can build on the given block of the main chain any more
+     *
+     * True once proof of stake has started and the fork choice has left the block behind: it is
+     * before the final checkpoint.
+     */
+    bool pos_cannot_build_on(const crypto::hash &id) const;
+
+    /**
+     * @brief runs f(const pos_chain&) under the chain's lock: for questions about validators and votes
+     */
+    template<typename F>
+    auto with_pos(F &&f) const -> decltype(f(std::declval<const pos_chain&>()))
+    {
+      CRITICAL_REGION_LOCAL(m_blockchain_lock);
+      return f(m_pos);
+    }
+
+    /**
+     * @brief lets time pass for the fork choice and moves the chain to the block that it names
+     *
+     * Has to be called regularly: votes count from the slot after their own, so the head can
+     * change with time alone.
+     *
+     * @return true if the chain's top block changed
+     */
+    bool pos_tick();
+
+    /**
+     * @brief takes in a vote, an exit or a proof of an offence, from the network or from this node
+     *
+     * @return accepted: it is new and valid and should be passed on to other nodes
+     */
+    pos_chain::message_result add_pos_attestation(const pos::attestation &a, std::string &err);
+    pos_chain::message_result add_pos_voluntary_exit(const pos::signed_voluntary_exit &e, std::string &err);
+    pos_chain::message_result add_pos_proposer_slashing(const pos::proposer_slashing &ps, std::string &err);
+    pos_chain::message_result add_pos_attester_slashing(const pos::attester_slashing &as, std::string &err);
+
+    /**
+     * @brief the proofs of offences that this node has put together itself and not handed out yet
+     */
+    void take_new_pos_proofs(std::vector<pos::proposer_slashing> &proposer_slashings, std::vector<pos::attester_slashing> &attester_slashings);
+
+    /**
+     * @brief makes the block of a slot for the validator with the given key, on top of the chain
+     *
+     * The block is complete but for the proposer's signature (pos_chain::sign_block), which the
+     * caller adds once it has made sure that it signs no second block for the slot.
+     *
+     * @param with_transactions false for a block without transactions from the pool
+     *
+     * @return false if the validator is not the proposer of the slot or the block cannot be made
+     */
+    bool create_pos_block(const pos::bls_secret_key &key, uint64_t slot, bool with_transactions, block &b, std::string &err);
+
     /**
      * @brief gets the hardfork voting state object
      *
@@ -1056,6 +1136,16 @@ namespace cryptonote
     
     // Temp consensus (Phase 2)
     temp_consensus_validator* m_temp_consensus_validator;
+
+    // validator proof of stake
+    pos_chain m_pos;
+    bool m_pos_config_set;                  // set_pos_config() has been called
+    std::atomic<bool> m_pos_started;        // m_pos.started(), readable without the lock
+    bool m_pos_switching;                   // update_pos_head() is moving the chain
+    bool m_pos_rebuild_needed;              // proof of stake blocks left the chain behind the fork choice's back
+    enum { pos_fail_block, pos_fail_missing_tx, pos_fail_internal } m_pos_fail_reason;  // why handle_block_to_main_chain last failed
+    uint64_t m_pos_block_time;              // the timestamp of the proof of stake block that is being checked, or 0
+    pos::checkpoint m_pos_pruned_checkpoint; // the final checkpoint that the fork choice was last pruned for
     uint64_t m_sync_counter;
     uint64_t m_bytes_to_sync;
     std::vector<uint64_t> m_timestamps;
@@ -1353,6 +1443,58 @@ namespace cryptonote
      * @return false if the block cannot be stored for some reason, otherwise true
      */
     bool add_block_as_invalid(const block_extended_info& bei, const crypto::hash& h);
+
+    // ---- validator proof of stake ----
+
+    // the time for the fork choice, in milliseconds
+    uint64_t pos_now_ms() const;
+
+    // the deposits that transactions make, in their order
+    void get_pos_deposits(const std::vector<transaction> &txs, std::vector<pos::deposit> &deposits) const;
+
+    /**
+     * @brief works out the proof of stake part from the blocks of the database
+     *
+     * Finds the block that proof of stake starts from by going through the deposits made from
+     * the start height on, and takes in the proof of stake blocks after it.
+     *
+     * @param bad_height the height of the first block that does not follow the rules, UINT64_MAX if there is none
+     *
+     * @return false on an error that leaves the proof of stake part unusable
+     */
+    bool rebuild_pos(uint64_t &bad_height);
+
+    /**
+     * @brief handles a block when proof of stake has started, or a proof of stake block before
+     *
+     * Called by add_new_block() with the pool's and the chain's lock held.
+     */
+    bool handle_pos_block(const block &bl, const crypto::hash &id, block_verification_context &bvc);
+
+    /**
+     * @brief moves the main chain to the block that the fork choice names
+     *
+     * Blocks that leave the main chain are kept as alternative blocks, blocks that join it get
+     * their transactions checked; one that fails is forgotten with its descendants and the head
+     * worked out again. Then forgets the blocks that a new final checkpoint has ruled out.
+     * To be called with the pool's and the chain's lock held.
+     *
+     * @return true if the chain's top block changed
+     */
+    bool update_pos_head();
+
+    /**
+     * @brief checks the miner transaction of a proof of stake block
+     *
+     * It has to be exactly the transaction that pays the block's withdrawals and, to the
+     * proposer, the transaction fees less the penalty for the block's weight.
+     *
+     * @param base_reward return-by-reference the amount that the count of the old emission schedule moves on by
+     */
+    bool validate_pos_miner_transaction(const block &b, const pos_chain::block_meta &meta, size_t cumulative_block_weight, uint64_t fee, uint64_t &base_reward, uint64_t already_generated_coins, uint8_t version);
+
+    // what a proposer's block pays its proposer: the fees less the weight penalty. False if the block is too heavy for its fees.
+    bool get_pos_fee_amount(size_t median_weight, size_t block_weight, uint64_t fee, uint64_t already_generated_coins, uint8_t version, uint64_t height, uint64_t &fee_amount, uint64_t &base_reward) const;
 
     /**
      * @brief checks a block's timestamp

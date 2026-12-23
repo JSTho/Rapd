@@ -42,6 +42,7 @@
 #include "common/command_line.h"
 #include "blockchain_and_pool.h"
 #include "cryptonote_basic/miner.h"
+#include "pos_validator.h"
 #include "cryptonote_basic/connection_context.h"
 #include "warnings.h"
 #include "crypto/hash.h"
@@ -212,6 +213,56 @@ namespace cryptonote
       * @return true if the block was added to the main chain, otherwise false
       */
      virtual bool handle_block_found( block& b);
+
+     /**
+      * @brief takes in votes, exits and proofs of offences of the validator proof of stake
+      *
+      * @param arg the messages, from a peer or from this node's own validators
+      * @param relay return-by-reference those that are new and valid: to be passed on
+      *
+      * @return false if a message is malformed or a vote is invalid
+      */
+     bool handle_incoming_pos_messages(const NOTIFY_POS_MESSAGES::request &arg, NOTIFY_POS_MESSAGES::request &relay);
+
+     /**
+      * @brief sends votes, exits and proofs of offences to every peer
+      */
+     bool relay_pos_messages(NOTIFY_POS_MESSAGES::request &arg);
+
+     /**
+      * @brief whether this node's chain is as far as its peers' chains
+      */
+     bool is_chain_synchronized() const { return m_pprotocol->is_chain_synchronized(); }
+
+     /**
+      * @brief whether the validators' proof of stake has started on this node's chain
+      *
+      * From then on the chain's height does not say which chain is ahead: the fork choice
+      * decides, and a branch that lost can be the longer one.
+      */
+     bool pos_started() const { return m_blockchain_storage.pos_started(); }
+
+     /**
+      * @brief whether a block of this height may be a proof of stake block although the start of
+      * proof of stake is not on this node's chain yet
+      *
+      * The height at which proof of stake starts is found in the chain itself. A node that is
+      * still below it meets peers whose top block has the version of the fork that it brings.
+      */
+     bool pos_may_be_ahead(uint64_t height) const { return m_blockchain_storage.pos_may_be_ahead(height); }
+
+     /**
+      * @brief whether no new block can build on the given block of the main chain any more: under
+      * the validators' proof of stake, a block before the final checkpoint
+      *
+      * A peer whose chain leaves this node's chain at such a block has nothing that can be taken here.
+      */
+     bool pos_cannot_build_on(const crypto::hash &id) const { return m_blockchain_storage.pos_cannot_build_on(id); }
+
+     /**
+      * @brief the validators whose keys this node holds, NULL if there are none
+      */
+     const pos_validator *get_pos_validator() const { return m_pos_validator.get(); }
 
      /**
       * @copydoc Blockchain::create_block_template
@@ -985,6 +1036,14 @@ namespace cryptonote
       */
      bool check_disk_space();
 
+     /**
+      * @brief what the validator proof of stake needs done regularly
+      *
+      * Lets time pass for the fork choice and passes on the proofs of offences that this node
+      * has found.
+      */
+     bool pos_idle();
+
      BlockchainAndPool m_bap; //! Contains owned instances of Blockchain and tx_memory_pool
      tx_memory_pool& m_mempool; //!< ref to transaction pool instance in m_bap
      Blockchain& m_blockchain_storage; //!< ref to Blockchain instance in m_bap
@@ -1003,6 +1062,10 @@ namespace cryptonote
      epee::math_helper::once_a_time_seconds<60*2, false> m_txpool_auto_relayer; //!< interval for checking re-relaying txpool transactions
      epee::math_helper::once_a_time_seconds<60*60*12, true> m_check_updates_interval; //!< interval for checking for new versions
      epee::math_helper::once_a_time_seconds<60*10, true> m_check_disk_space_interval; //!< interval for checking for disk space
+     epee::math_helper::once_a_time_seconds<1, false> m_pos_idle_interval; //!< interval for the proof of stake's regular work
+     uint64_t m_pos_pool_relay_epoch; //!< the epoch in which the waiting exits and proofs of offences were last sent out
+
+     std::unique_ptr<pos_validator> m_pos_validator; //!< the duties of the validators whose keys this node holds
 
      std::atomic<bool> m_starter_message_showed; //!< has the "daemon will sync now" message been shown?
 

@@ -42,6 +42,12 @@ namespace cryptonote
     virtual ~i_cryptonote_protocol() = default;
     virtual bool relay_block(NOTIFY_NEW_BLOCK::request& arg, cryptonote_connection_context& exclude_context)=0;
     virtual bool relay_transactions(NOTIFY_NEW_TRANSACTIONS::request& arg, cryptonote_connection_context& exclude_context)=0;
+    // votes, exits and proofs of offences of the validator proof of stake
+    virtual bool relay_pos_messages(NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& exclude_context)=0;
+    // Whether this node's chain is as far as its peers' chains, for the validators' duties: true
+    // once a synchronization has ended, and also while no peer is known to be ahead (a node that
+    // is ahead of all its peers, or has none, never hears that it is synchronized).
+    virtual bool is_chain_synchronized() const=0;
     //virtual bool request_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, cryptonote_connection_context& context)=0;
   };
 
@@ -57,6 +63,14 @@ namespace cryptonote
     virtual bool relay_transactions(NOTIFY_NEW_TRANSACTIONS::request& arg, cryptonote_connection_context& exclude_context)
     {
       return false;
+    }
+    virtual bool relay_pos_messages(NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& exclude_context)
+    {
+      return false;
+    }
+    virtual bool is_chain_synchronized() const
+    {
+      return true;
     }
 
   };

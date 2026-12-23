@@ -50,6 +50,9 @@ using namespace epee;
 #include "checkpoints/checkpoints.h"
 #include "ringct/rctTypes.h"
 #include "blockchain_db/blockchain_db.h"
+#include "serialization/binary_utils.h"
+#include "pos/pos_config.h"
+#include "pos_tx.h"
 #include "common/notify.h"
 #include "version.h"
 
@@ -203,6 +206,16 @@ namespace cryptonote
   , "Set maximum txpool weight in bytes."
   , DEFAULT_TXPOOL_MAX_WEIGHT
   };
+  static const command_line::arg_descriptor<std::string> arg_regtest_pos = {
+    "regtest-pos"
+  , "With --regtest: turn on validator proof of stake with the rules for test chains. The value sets rules as name=value[,name=value...]; deposit_start_height=<height> is the height from which deposits count"
+  , ""
+  };
+  static const command_line::arg_descriptor<std::string> arg_pos_validator_keys = {
+    "pos-validator-keys"
+  , "File with the secret keys of the validators that this node proposes blocks and votes for, one key per line. A key must never be used by two nodes at once"
+  , ""
+  };
   static const command_line::arg_descriptor<std::string> arg_block_notify = {
     "block-notify"
   , "Run a program for each new block, '%s' will be replaced by the block hash"
@@ -232,7 +245,8 @@ namespace cryptonote
               m_update_download(0),
               m_nettype(UNDEFINED),
               m_update_available(false),
-              m_pad_transactions(false)
+              m_pad_transactions(false),
+              m_pos_pool_relay_epoch(0)
   {
     m_checkpoints_updating.clear();
     set_cryptonote_protocol(pprotocol);
@@ -350,6 +364,8 @@ namespace cryptonote
     command_line::add_arg(desc, arg_pad_transactions);
     command_line::add_arg(desc, arg_block_notify);
     command_line::add_arg(desc, arg_reorg_notify);
+    command_line::add_arg(desc, arg_regtest_pos);
+    command_line::add_arg(desc, arg_pos_validator_keys);
 
     miner::init_options(desc);
     BlockchainDB::init_options(desc);
@@ -666,6 +682,27 @@ namespace cryptonote
       MERROR("Failed to parse reorg notify spec: " << e.what());
     }
 
+    // The rules of the validator proof of stake. On the public networks they are part of the
+    // program; a test chain has none unless a regtest chain is asked to have them.
+    {
+      pos::config pos_config = get_pos_network_config(m_nettype);
+      if (regtest || m_nettype == FAKECHAIN)
+      {
+        pos::config test_config = pos::test_config();
+        memcpy(test_config.network_id, pos_config.network_id, sizeof(test_config.network_id));
+        pos_config = test_config;
+        pos_config.deposit_start_height = 0;
+      }
+      const std::string pos_overrides = command_line::get_arg(vm, arg_regtest_pos);
+      if (!pos_overrides.empty())
+      {
+        CHECK_AND_ASSERT_MES(regtest, false, "--regtest-pos is only for --regtest");
+        std::string err;
+        CHECK_AND_ASSERT_MES(pos::apply_config_overrides(pos_config, pos_overrides, err), false, "--regtest-pos: " << err);
+      }
+      CHECK_AND_ASSERT_MES(m_blockchain_storage.set_pos_config(pos_config), false, "Failed to set the proof of stake rules");
+    }
+
     const difficulty_type fixed_difficulty = command_line::get_arg(vm, arg_fixed_difficulty);
     r = m_blockchain_storage.init(db.release(), m_nettype, m_offline, regtest ? get_regtest_options(FAKECHAIN) : test_options, fixed_difficulty, get_checkpoints);
     CHECK_AND_ASSERT_MES(r, false, "Failed to initialize blockchain storage");
@@ -730,6 +767,15 @@ namespace cryptonote
     r = m_miner.init(vm, m_nettype);
     CHECK_AND_ASSERT_MES(r, false, "Failed to initialize miner instance");
 
+    const std::string validator_keys = command_line::get_arg(vm, arg_pos_validator_keys);
+    if (!validator_keys.empty())
+    {
+      CHECK_AND_ASSERT_MES(m_blockchain_storage.with_pos([](const pos_chain &p) { return p.enabled(); }), false, "--pos-validator-keys: this network has no validator proof of stake");
+      m_pos_validator.reset(new pos_validator(*this));
+      CHECK_AND_ASSERT_MES(m_pos_validator->init(validator_keys), false, "Failed to initialize the validator keys");
+      CHECK_AND_ASSERT_MES(m_pos_validator->start(), false, "Failed to start the validator duties");
+    }
+
     return load_state_data();
   }
   //-----------------------------------------------------------------------------------------------
@@ -746,6 +792,8 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
     bool core::deinit()
   {
+    if (m_pos_validator)
+      m_pos_validator->stop();
     m_miner.stop();
     m_mempool.deinit();
     m_blockchain_storage.deinit();
@@ -1445,7 +1493,8 @@ namespace cryptonote
 
 
     CHECK_AND_ASSERT_MES(!bvc.m_verifivation_failed, false, "mined block failed verification");
-    if(bvc.m_added_to_main_chain)
+    // (a proof of stake block of this node that is valid but not the chain's top block is passed on as well)
+    if(bvc.m_added_to_main_chain || (bvc.m_pos_side_block && !bvc.m_pos_do_not_relay))
     {
       cryptonote_connection_context exclude_context = {};
       NOTIFY_NEW_BLOCK::request arg = AUTO_VAL_INIT(arg);
@@ -1453,6 +1502,22 @@ namespace cryptonote
       std::vector<crypto::hash> missed_txs;
       std::vector<cryptonote::blobdata> txs;
       m_blockchain_storage.get_transactions_blobs(b.tx_hashes, txs, missed_txs);
+      if (bvc.m_pos_side_block && !missed_txs.empty())
+      {
+        // the transactions of a block beside the main chain are in the pool
+        txs.clear();
+        missed_txs.clear();
+        for (const crypto::hash &txid: b.tx_hashes)
+        {
+          cryptonote::blobdata txblob;
+          if (m_mempool.get_transaction(txid, txblob))
+            txs.push_back(std::move(txblob));
+          else
+            missed_txs.push_back(txid);
+        }
+        if (!missed_txs.empty())
+          return false;
+      }
       if(missed_txs.size() &&  m_blockchain_storage.get_block_id_by_height(get_block_height(b)) != get_block_hash(b))
       {
         LOG_PRINT_L1("Block found but, seems that reorganize just happened after that, do not relay this block");
@@ -1469,6 +1534,117 @@ namespace cryptonote
       m_pprotocol->relay_block(arg, exclude_context);
     }
     return bvc.m_added_to_main_chain;
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::handle_incoming_pos_messages(const NOTIFY_POS_MESSAGES::request &arg, NOTIFY_POS_MESSAGES::request &relay)
+  {
+    // A vote is checked against the state of the block that it names, which is the same on
+    // every node, so an invalid vote is the sender's fault. Whether an exit or a proof of an
+    // offence can be taken depends on this node's head: one that cannot is only not passed on.
+    const size_t max_blob_size = 4 * 1024 * 1024;
+    bool good = true;
+    std::string err;
+    for (const blobdata &blob: arg.attestations)
+    {
+      pos::attestation a;
+      if (blob.size() > max_blob_size || !::serialization::parse_binary(blob, a))
+      {
+        good = false;
+        continue;
+      }
+      const pos_chain::message_result r = m_blockchain_storage.add_pos_attestation(a, err);
+      if (r == pos_chain::message_result::accepted)
+        relay.attestations.push_back(blob);
+      else if (r == pos_chain::message_result::invalid)
+      {
+        MDEBUG("Invalid vote: " << err);
+        good = false;
+      }
+    }
+    for (const blobdata &blob: arg.voluntary_exits)
+    {
+      pos::signed_voluntary_exit e;
+      if (blob.size() > max_blob_size || !::serialization::parse_binary(blob, e))
+      {
+        good = false;
+        continue;
+      }
+      if (m_blockchain_storage.add_pos_voluntary_exit(e, err) == pos_chain::message_result::accepted)
+        relay.voluntary_exits.push_back(blob);
+    }
+    for (const blobdata &blob: arg.proposer_slashings)
+    {
+      pos::proposer_slashing ps;
+      if (blob.size() > max_blob_size || !::serialization::parse_binary(blob, ps))
+      {
+        good = false;
+        continue;
+      }
+      if (m_blockchain_storage.add_pos_proposer_slashing(ps, err) == pos_chain::message_result::accepted)
+        relay.proposer_slashings.push_back(blob);
+    }
+    for (const blobdata &blob: arg.attester_slashings)
+    {
+      pos::attester_slashing as;
+      if (blob.size() > max_blob_size || !::serialization::parse_binary(blob, as))
+      {
+        good = false;
+        continue;
+      }
+      if (m_blockchain_storage.add_pos_attester_slashing(as, err) == pos_chain::message_result::accepted)
+        relay.attester_slashings.push_back(blob);
+    }
+    return good;
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::relay_pos_messages(NOTIFY_POS_MESSAGES::request &arg)
+  {
+    if (arg.empty())
+      return true;
+    cryptonote_connection_context exclude_context = {};
+    return m_pprotocol->relay_pos_messages(arg, exclude_context);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::pos_idle()
+  {
+    if (!m_blockchain_storage.pos_started())
+      return true;
+    m_blockchain_storage.pos_tick();
+    // two blocks of one proposer for one slot, two votes of one validator that contradict each other
+    std::vector<pos::proposer_slashing> proposer_slashings;
+    std::vector<pos::attester_slashing> attester_slashings;
+    m_blockchain_storage.take_new_pos_proofs(proposer_slashings, attester_slashings);
+
+    // Once per epoch the exits and proofs that still wait for a block are sent out again: a node
+    // that proposes later may not have been connected when they were first passed on. A node
+    // that has them already does not pass them on again.
+    std::vector<pos::signed_voluntary_exit> exits;
+    const uint64_t last_epoch = m_pos_pool_relay_epoch;
+    const uint64_t epoch = m_blockchain_storage.with_pos([&](const pos_chain &p) -> uint64_t {
+      if (!p.started())
+        return last_epoch;
+      const uint64_t e = p.fork_choice()->current_epoch();
+      if (e != last_epoch)
+      {
+        std::vector<pos::attestation> attestations;
+        p.get_pool(attestations, exits, proposer_slashings, attester_slashings);
+      }
+      return e;
+    });
+    m_pos_pool_relay_epoch = epoch;
+
+    if (!exits.empty() || !proposer_slashings.empty() || !attester_slashings.empty())
+    {
+      NOTIFY_POS_MESSAGES::request arg = AUTO_VAL_INIT(arg);
+      for (const pos::signed_voluntary_exit &e: exits)
+        arg.voluntary_exits.push_back(t_serializable_object_to_blob(e));
+      for (const pos::proposer_slashing &ps: proposer_slashings)
+        arg.proposer_slashings.push_back(t_serializable_object_to_blob(ps));
+      for (const pos::attester_slashing &as: attester_slashings)
+        arg.attester_slashings.push_back(t_serializable_object_to_blob(as));
+      relay_pos_messages(arg);
+    }
+    return true;
   }
   //-----------------------------------------------------------------------------------------------
   void core::on_synchronized()
@@ -1688,6 +1864,7 @@ namespace cryptonote
     m_txpool_auto_relayer.do_call(boost::bind(&core::relay_txpool_transactions, this));
     // m_check_updates_interval.do_call(boost::bind(&core::check_updates, this));
     m_check_disk_space_interval.do_call(boost::bind(&core::check_disk_space, this));
+    m_pos_idle_interval.do_call(boost::bind(&core::pos_idle, this));
     m_miner.on_idle();
     m_mempool.on_idle();
     return true;

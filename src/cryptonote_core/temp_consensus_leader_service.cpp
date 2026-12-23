@@ -113,11 +113,24 @@ bool temp_consensus_leader_service::is_slot_boundary(uint64_t timestamp) const
 void temp_consensus_leader_service::service_loop()
 {
   MINFO("Leader service loop started");
+  bool pos_noted = false;
   
   while (!m_stop_requested.load())
   {
     try
     {
+      // Once the validators' proof of stake has started, its validators make the blocks: the
+      // leader has nothing more to do, unless the chain is taken back below the start.
+      if (m_core.get_blockchain_storage().pos_started())
+      {
+        if (!pos_noted)
+          MINFO("Proof of stake has started: the leader service makes no more blocks");
+        pos_noted = true;
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        continue;
+      }
+      pos_noted = false;
+
       // Get current time
       uint64_t now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()

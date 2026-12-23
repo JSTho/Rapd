@@ -44,6 +44,7 @@
 
 #define TX_EXTRA_NONCE_PAYMENT_ID           0x00
 #define TX_EXTRA_NONCE_ENCRYPTED_PAYMENT_ID 0x01
+#define TX_EXTRA_NONCE_STAKE_DEPOSIT        0x53  // a deposit into the proof of stake (cryptonote_core/pos_tx.h)
 
 namespace cryptonote
 {

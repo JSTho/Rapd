@@ -604,3 +604,135 @@ TEST(get, earliest_ideal_height)
     ASSERT_EQ(hf.get_earliest_ideal_height_for_version(10), std::numeric_limits<uint64_t>::max());
 }
 
+// A fork whose height follows from the chain (the start of the validator proof of stake)
+
+TEST(chain_fork, applies_at_once_when_the_chain_stands_at_its_height)
+{
+  TestDB db;
+  HardFork hf(db, 1, 0, 0, 0, 1, 0); // no voting
+
+  // not before the forks of the table
+  ASSERT_FALSE(hf.add_chain_fork(3, 6));
+
+  ASSERT_TRUE(hf.add_fork(1, 0, 0));
+  ASSERT_TRUE(hf.add_fork(2, 2, 1));
+  hf.init();
+
+  for (uint64_t h = 0; h < 6; ++h)
+  {
+    const uint8_t v = h < 2 ? 1 : 2;
+    ASSERT_EQ(hf.get_current_version(), v);
+    db.add_block(mkblock(v, 2), 0, 0, 0, 0, crypto::hash());
+    ASSERT_TRUE(hf.add(db.get_block_from_height(h), h));
+  }
+  ASSERT_EQ(hf.get_current_version(), 2);
+  ASSERT_EQ(hf.get_ideal_version(), 2);
+  ASSERT_EQ(hf.get_earliest_ideal_height_for_version(3), std::numeric_limits<uint64_t>::max());
+
+  // only a newer version at a later height
+  ASSERT_FALSE(hf.add_chain_fork(2, 6));
+  ASSERT_FALSE(hf.add_chain_fork(3, 2));
+  ASSERT_FALSE(hf.add_chain_fork(0, 6));
+  ASSERT_EQ(hf.get_ideal_version(), 2);
+
+  // the block at height 5 was the last of version 2
+  ASSERT_TRUE(hf.add_chain_fork(3, 6));
+  ASSERT_EQ(hf.get_current_version(), 3);
+  ASSERT_EQ(hf.get_ideal_version(), 3);
+  ASSERT_EQ(hf.get_ideal_version(5), 2);
+  ASSERT_EQ(hf.get_ideal_version(6), 3);
+  ASSERT_EQ(hf.get_earliest_ideal_height_for_version(3), 6);
+  ASSERT_EQ(hf.get(5), 2);
+  ASSERT_EQ(hf.get(6), 3);
+  ASSERT_FALSE(hf.add_chain_fork(3, 7));
+
+  ASSERT_FALSE(hf.add(mkblock(2, 2), 6));
+  ASSERT_FALSE(hf.add(mkblock(2, 3), 6));
+  ASSERT_FALSE(hf.add(mkblock(3, 2), 6));
+  db.add_block(mkblock(3, 3), 0, 0, 0, 0, crypto::hash());
+  ASSERT_TRUE(hf.add(db.get_block_from_height(6), 6));
+  db.add_block(mkblock(3, 3), 0, 0, 0, 0, crypto::hash());
+  ASSERT_TRUE(hf.add(db.get_block_from_height(7), 7));
+  ASSERT_EQ(hf.get(6), 3);
+  ASSERT_EQ(hf.get(7), 3);
+  ASSERT_EQ(hf.get_current_version(), 3);
+
+  // a restart: the fork is known before init()
+  {
+    HardFork hf2(db, 1, 0, 0, 0, 1, 0);
+    ASSERT_TRUE(hf2.add_fork(1, 0, 0));
+    ASSERT_TRUE(hf2.add_fork(2, 2, 1));
+    ASSERT_TRUE(hf2.add_chain_fork(3, 6));
+    hf2.init();
+    ASSERT_EQ(hf2.get_current_version(), 3);
+    ASSERT_EQ(hf2.get_ideal_version(), 3);
+    ASSERT_EQ(hf2.get(5), 2);
+    ASSERT_EQ(hf2.get(7), 3);
+    ASSERT_TRUE(hf2.check(mkblock(3, 3)));
+    ASSERT_FALSE(hf2.check(mkblock(2, 3)));
+  }
+
+  // the blocks of the fork leave the chain, but not the block that made it known: the fork stays
+  db.remove_block();
+  db.remove_block();
+  ASSERT_TRUE(hf.reorganize_from_chain_height(db.height()));
+  ASSERT_EQ(db.height(), 6);
+  ASSERT_EQ(hf.get_current_version(), 3);
+
+  // a restart with the last block of the old version on top
+  {
+    HardFork hf2(db, 1, 0, 0, 0, 1, 0);
+    ASSERT_TRUE(hf2.add_fork(1, 0, 0));
+    ASSERT_TRUE(hf2.add_fork(2, 2, 1));
+    ASSERT_TRUE(hf2.add_chain_fork(3, 6));
+    hf2.init();
+    ASSERT_EQ(hf2.get_current_version(), 3);
+  }
+  // and when the fork is added after init()
+  {
+    HardFork hf2(db, 1, 0, 0, 0, 1, 0);
+    ASSERT_TRUE(hf2.add_fork(1, 0, 0));
+    ASSERT_TRUE(hf2.add_fork(2, 2, 1));
+    hf2.init();
+    ASSERT_EQ(hf2.get_current_version(), 2);
+    ASSERT_TRUE(hf2.add_chain_fork(3, 6));
+    ASSERT_EQ(hf2.get_current_version(), 3);
+  }
+
+  // that block leaves the chain too: the fork is taken out
+  db.remove_block();
+  ASSERT_FALSE(hf.remove_chain_fork(2));
+  ASSERT_TRUE(hf.remove_chain_fork(3));
+  ASSERT_FALSE(hf.remove_chain_fork(3));
+  ASSERT_TRUE(hf.reorganize_from_chain_height(db.height()));
+  ASSERT_EQ(db.height(), 5);
+  ASSERT_EQ(hf.get_current_version(), 2);
+  ASSERT_EQ(hf.get_ideal_version(), 2);
+  ASSERT_EQ(hf.get_earliest_ideal_height_for_version(3), std::numeric_limits<uint64_t>::max());
+  ASSERT_FALSE(hf.add(mkblock(3, 3), 5));
+  db.add_block(mkblock(2, 2), 0, 0, 0, 0, crypto::hash());
+  ASSERT_TRUE(hf.add(db.get_block_from_height(5), 5));
+
+  // and comes back at another height
+  ASSERT_TRUE(hf.add_chain_fork(3, 8));
+  ASSERT_EQ(hf.get_current_version(), 2);
+  ASSERT_EQ(hf.get_ideal_version(), 3);
+  db.add_block(mkblock(2, 2), 0, 0, 0, 0, crypto::hash());
+  ASSERT_TRUE(hf.add(db.get_block_from_height(6), 6));
+  ASSERT_EQ(hf.get_current_version(), 2);
+  db.add_block(mkblock(2, 3), 0, 0, 0, 0, crypto::hash());
+  ASSERT_TRUE(hf.add(db.get_block_from_height(7), 7));
+  ASSERT_EQ(hf.get_current_version(), 3);
+  ASSERT_FALSE(hf.add(mkblock(2, 3), 8));
+  db.add_block(mkblock(3, 3), 0, 0, 0, 0, crypto::hash());
+  ASSERT_TRUE(hf.add(db.get_block_from_height(8), 8));
+
+  // taken out while it is in force, before the blocks are removed
+  ASSERT_TRUE(hf.remove_chain_fork(3));
+  ASSERT_EQ(hf.get_current_version(), 2);
+  db.remove_block();
+  db.remove_block();
+  ASSERT_TRUE(hf.reorganize_from_chain_height(db.height()));
+  ASSERT_EQ(hf.get_current_version(), 2);
+  ASSERT_EQ(hf.get_ideal_version(), 2);
+}

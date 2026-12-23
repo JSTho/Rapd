@@ -67,6 +67,7 @@ target_link_libraries(cryptonote_basic
     common
     cncrypto
     checkpoints
+    pos
     cryptonote_format_utils_basic
     device
     ringct_basic

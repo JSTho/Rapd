@@ -246,6 +246,10 @@ full_addrs.insert(SEED_NODE_5);
 
 // Blockchain
 #define HF_VERSION_PROOF_OF_STAKE 13
+// The fork version of the validator proof of stake after Ethereum's design (src/pos): blocks carry a
+// slot, a proposer, votes and a state root, and are chosen by votes instead of by XCash's delegates.
+// The height of this fork is not a constant: it follows from the deposits (see pos_chain.h).
+#define HF_VERSION_ETH_POS 14
 #define HF_BLOCK_HEIGHT_PROOF_OF_STAKE 800000 // The first block of the X-CASH proof of stake
 #define BLOCK_TIME 5 // the block time in minutes
 #define BLOCKS_PER_DAY_FIVE_MINUTE_BLOCK_TIME 288 // The blocks per day with a 5 minute block time

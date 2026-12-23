@@ -85,6 +85,34 @@ namespace cryptonote
     bool add_fork(uint8_t version, uint64_t height, time_t time);
 
     /**
+     * @brief adds a fork whose height is not a constant of the program but follows from the chain
+     *
+     * This is how the start of the validator proof of stake becomes a fork: its height is the
+     * one after the block at which enough validators had deposited. May be called before init()
+     * and at any time after it. The fork has no voting; it applies at once when the chain already
+     * stands at its height. It has to be taken out again with remove_chain_fork() when the block
+     * that made it known leaves the chain.
+     *
+     * returns true if no error, false otherwise
+     *
+     * @param version the major block version for the fork
+     * @param height the first block height at which the fork applies
+     */
+    bool add_chain_fork(uint8_t version, uint64_t height);
+
+    /**
+     * @brief takes the newest fork out again, which must be one added with add_chain_fork()
+     *
+     * The caller then re-evaluates the fork state with reorganize_from_chain_height(), as it does
+     * after any removal of blocks.
+     *
+     * returns true if no error, false otherwise
+     *
+     * @param version the major block version of the fork to remove
+     */
+    bool remove_chain_fork(uint8_t version);
+
+    /**
      * @brief initialize the object
      *
      * Must be done after adding all the required hardforks via add above
@@ -202,6 +230,11 @@ namespace cryptonote
     uint64_t get_earliest_ideal_height_for_version(uint8_t version) const;
 
     /**
+     * @brief returns the height at which the newest fork of the table starts (0 if the table is empty)
+     */
+    uint64_t get_last_fork_height() const;
+
+    /**
      * @brief returns information about current voting state
      *
      * returns true if the given version is enabled (ie, the current version
@@ -256,6 +289,7 @@ namespace cryptonote
     std::deque<uint8_t> versions; /* rolling window of the last N blocks' versions */
     unsigned int last_versions[256]; /* count of the block versions in the last N blocks */
     uint32_t current_fork_index;
+    bool initialized;
 
     mutable epee::critical_section lock;
   };

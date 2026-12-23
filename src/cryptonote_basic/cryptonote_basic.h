@@ -46,6 +46,7 @@
 #include "cryptonote_config.h"
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
+#include "pos/pos_types.h"
 #include "tx_extra.h"
 #include "ringct/rctTypes.h"
 #include "device/device.hpp"
@@ -529,12 +530,26 @@ namespace cryptonote
     crypto::hash  prev_id;
     uint32_t nonce;
 
+    // Proof of stake, from major version HF_VERSION_ETH_POS on (not present in older blocks).
+    // These fields are part of the block id.
+    uint64_t pos_slot;                // the block's place in time: timestamp = start of proof of stake + slot * slot length
+    uint64_t pos_proposer_index;      // the validator that was drawn for the slot
+    crypto::hash pos_state_root;      // the root of the validators' state after this block (pos::state_root_for_block)
+    pos::block_body pos_body;         // the proposer's RANDAO part, votes, proofs of offences, deposits, exits
+
     BEGIN_SERIALIZE()
       VARINT_FIELD(major_version)
       VARINT_FIELD(minor_version)
       VARINT_FIELD(timestamp)
       FIELD(prev_id)
       FIELD(nonce)
+      if (major_version >= HF_VERSION_ETH_POS)
+      {
+        VARINT_FIELD(pos_slot)
+        VARINT_FIELD(pos_proposer_index)
+        FIELD(pos_state_root)
+        FIELD(pos_body)
+      }
     END_SERIALIZE()
   };
 
@@ -545,13 +560,14 @@ namespace cryptonote
     mutable std::atomic<bool> hash_valid;
 
   public:
-    block(): block_header(), hash_valid(false) {}
+    block(): block_header(), hash_valid(false) { memset(pos_signature.data, 0, sizeof(pos_signature.data)); }
 
     block(const block &b):
       block_header(b),
       hash_valid(b.is_hash_valid()),
       miner_tx(b.miner_tx),
       tx_hashes(b.tx_hashes),
+      pos_signature(b.pos_signature),
       hash(b.hash)
     {}
     block(block &&b):
@@ -559,6 +575,7 @@ namespace cryptonote
       hash_valid(b.is_hash_valid()),
       miner_tx(std::move(b.miner_tx)),
       tx_hashes(std::move(b.tx_hashes)),
+      pos_signature(b.pos_signature),
       hash(std::move(b.hash))
     {
       b.miner_tx.set_null();
@@ -572,6 +589,7 @@ namespace cryptonote
         hash_valid = b.is_hash_valid();
         miner_tx = b.miner_tx;
         tx_hashes = b.tx_hashes;
+        pos_signature = b.pos_signature;
         hash = b.hash;
       }
       return *this;
@@ -584,6 +602,7 @@ namespace cryptonote
         hash_valid = b.is_hash_valid();
         miner_tx = std::move(b.miner_tx);
         tx_hashes = std::move(b.tx_hashes);
+        pos_signature = b.pos_signature;
         hash = std::move(b.hash);
         b.miner_tx.set_null();
         b.tx_hashes.clear();
@@ -596,6 +615,9 @@ namespace cryptonote
 
     transaction miner_tx;
     std::vector<crypto::hash> tx_hashes;
+    // Proof of stake blocks: the proposer's BLS signature over slot, proposer and block id.
+    // It is the one part of a block that the block id does not cover.
+    pos::bls_signature pos_signature;
 
     // hash cash
     mutable crypto::hash hash;
@@ -607,6 +629,8 @@ namespace cryptonote
       FIELDS(*static_cast<block_header *>(this))
       FIELD(miner_tx)
       FIELD(tx_hashes)
+      if (major_version >= HF_VERSION_ETH_POS)
+        FIELD(pos_signature)
     END_SERIALIZE()
   };
 

@@ -62,7 +62,8 @@ HardFork::HardFork(cryptonote::BlockchainDB &db, uint8_t original_version, uint6
   default_threshold_percent(default_threshold_percent),
   original_version(original_version),
   original_version_till_height(original_version_till_height),
-  current_fork_index(0)
+  current_fork_index(0),
+  initialized(false)
 {
   if (window_size == 0)
     throw "window_size needs to be strictly positive";
@@ -94,6 +95,39 @@ bool HardFork::add_fork(uint8_t version, uint64_t height, uint8_t threshold, tim
 bool HardFork::add_fork(uint8_t version, uint64_t height, time_t time)
 {
   return add_fork(version, height, default_threshold_percent, time);
+}
+
+bool HardFork::add_chain_fork(uint8_t version, uint64_t height)
+{
+  CRITICAL_REGION_LOCAL(lock);
+
+  // the forks of the program's table come first
+  if (heights.empty())
+    return false;
+  if (!add_fork(version, height, 0, heights.back().time + 1))
+    return false;
+
+  // before init() there is nothing to bring up to date: init() works the fork state out from all forks
+  if (initialized)
+  {
+    uint8_t voted = get_voted_fork_index(db.height());
+    if (voted > current_fork_index) {
+      current_fork_index = voted;
+    }
+  }
+  return true;
+}
+
+bool HardFork::remove_chain_fork(uint8_t version)
+{
+  CRITICAL_REGION_LOCAL(lock);
+
+  if (heights.size() < 2 || heights.back().version != version)
+    return false;
+  if (current_fork_index == heights.size() - 1)
+    --current_fork_index;
+  heights.pop_back();
+  return true;
 }
 
 uint8_t HardFork::get_effective_version(uint8_t voting_version) const
@@ -205,6 +239,7 @@ void HardFork::init()
     rescan_from_chain_height(height);
   }
   MDEBUG("reorganization done");
+  initialized = true;
 }
 
 uint8_t HardFork::get_block_version(uint64_t height) const
@@ -365,6 +400,12 @@ uint8_t HardFork::get_ideal_version(uint64_t height) const
     }
   }
   return original_version;
+}
+
+uint64_t HardFork::get_last_fork_height() const
+{
+  CRITICAL_REGION_LOCAL(lock);
+  return heights.empty() ? 0 : heights.back().height;
 }
 
 uint64_t HardFork::get_earliest_ideal_height_for_version(uint8_t version) const

@@ -39,6 +39,7 @@
 #include <boost/archive/portable_binary_iarchive.hpp>
 #include <boost/archive/portable_binary_oarchive.hpp>
 #include "cryptonote_basic.h"
+#include "serialization/binary_utils.h"
 #include "common/unordered_containers_boost_serialization.h"
 #include "crypto/crypto.h"
 #include "ringct/rctTypes.h"
@@ -188,6 +189,20 @@ namespace boost
     //------------------
     a & b.miner_tx;
     a & b.tx_hashes;
+    // the proof of stake part, with its body in the binary form that it has in the block
+    if (b.major_version >= HF_VERSION_ETH_POS)
+    {
+      a & b.pos_slot;
+      a & b.pos_proposer_index;
+      a & b.pos_state_root;
+      std::string body;
+      if (typename Archive::is_saving() && !::serialization::dump_binary(b.pos_body, body))
+        throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "block: bad proof of stake body");
+      a & body;
+      if (!typename Archive::is_saving() && !::serialization::parse_binary(body, b.pos_body))
+        throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "block: bad proof of stake body");
+      a & reinterpret_cast<char (&)[sizeof(pos::bls_signature)]>(b.pos_signature);
+    }
   }
 
   template <class Archive>

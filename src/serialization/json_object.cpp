@@ -27,6 +27,9 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "json_object.h"
+#include "cryptonote_basic/cryptonote_format_utils.h"
+#include "hex.h"
+#include "serialization/binary_utils.h"
 
 #include <boost/range/adaptor/transformed.hpp>
 #include <boost/variant/apply_visitor.hpp>
@@ -298,6 +301,16 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const cryptonote::b
   INSERT_INTO_JSON_OBJECT(dest, timestamp, b.timestamp);
   INSERT_INTO_JSON_OBJECT(dest, prev_id, b.prev_id);
   INSERT_INTO_JSON_OBJECT(dest, nonce, b.nonce);
+  if (b.major_version >= HF_VERSION_ETH_POS)
+  {
+    // The proof of stake part of the block. Its body (the proposer's RANDAO part, votes, proofs
+    // of offences, deposits, exits) is given in the binary form that it has in the block.
+    INSERT_INTO_JSON_OBJECT(dest, pos_slot, b.pos_slot);
+    INSERT_INTO_JSON_OBJECT(dest, pos_proposer_index, b.pos_proposer_index);
+    INSERT_INTO_JSON_OBJECT(dest, pos_state_root, b.pos_state_root);
+    INSERT_INTO_JSON_OBJECT(dest, pos_body, epee::to_hex::string(epee::strspan<std::uint8_t>(cryptonote::t_serializable_object_to_blob(b.pos_body))));
+    INSERT_INTO_JSON_OBJECT(dest, pos_signature, b.pos_signature);
+  }
   INSERT_INTO_JSON_OBJECT(dest, miner_tx, b.miner_tx);
   INSERT_INTO_JSON_OBJECT(dest, tx_hashes, b.tx_hashes);
 
@@ -317,6 +330,17 @@ void fromJsonValue(const rapidjson::Value& val, cryptonote::block& b)
   GET_FROM_JSON_OBJECT(val, b.timestamp, timestamp);
   GET_FROM_JSON_OBJECT(val, b.prev_id, prev_id);
   GET_FROM_JSON_OBJECT(val, b.nonce, nonce);
+  if (b.major_version >= HF_VERSION_ETH_POS)
+  {
+    GET_FROM_JSON_OBJECT(val, b.pos_slot, pos_slot);
+    GET_FROM_JSON_OBJECT(val, b.pos_proposer_index, pos_proposer_index);
+    GET_FROM_JSON_OBJECT(val, b.pos_state_root, pos_state_root);
+    std::string body_hex, body;
+    GET_FROM_JSON_OBJECT(val, body_hex, pos_body);
+    if (!epee::from_hex::to_string(body, body_hex) || !::serialization::parse_binary(body, b.pos_body))
+      throw BAD_INPUT();
+    GET_FROM_JSON_OBJECT(val, b.pos_signature, pos_signature);
+  }
   GET_FROM_JSON_OBJECT(val, b.miner_tx, miner_tx);
   GET_FROM_JSON_OBJECT(val, b.tx_hashes, tx_hashes);
 }

@@ -57,6 +57,8 @@ using namespace epee;
 
 #include "cryptonote_config.h"
 #include "cryptonote_core/tx_sanity_check.h"
+#include "cryptonote_core/pos_tx.h"
+#include "pos/pos_state.h"
 #include "wallet2.h"
 #include "wallet_args.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
@@ -13299,6 +13301,233 @@ std::string wallet2::get_daemon_address() const
 {
   boost::lock_guard lock(m_daemon_rpc_mutex);
   return m_daemon_address;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, std::string &err)
+{
+  err.clear();
+  cryptonote::COMMAND_RPC_GET_POS_INFO::request req = AUTO_VAL_INIT(req);
+  info = cryptonote::COMMAND_RPC_GET_POS_INFO::response();
+  std::string rpc_error;
+  const bool r = invoke_http_json_rpc_with_error("get_pos_info", req, info, rpc_error, rpc_timeout);
+  if (!r && !rpc_error.empty())
+  {
+    err = "The daemon does not answer questions about proof of stake: " + rpc_error;
+    return false;
+  }
+  THROW_WALLET_EXCEPTION_IF(!r, error::no_connection_to_daemon, "get_pos_info");
+  THROW_WALLET_EXCEPTION_IF(info.status == CORE_RPC_STATUS_BUSY, error::daemon_busy, "get_pos_info");
+  THROW_WALLET_EXCEPTION_IF(info.status != CORE_RPC_STATUS_OK, error::wallet_generic_rpc_error, "get_pos_info", info.status);
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::get_pos_rules(const cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, pos::config &c, std::string &err) const
+{
+  c = cryptonote::get_pos_network_config(m_nettype);
+  if (!info.enabled)
+  {
+    err = "The daemon's network has no proof of stake";
+    return false;
+  }
+  // The address is part of the program: the daemon's is only compared with it.
+  if (info.stake_address != cryptonote::get_account_address_as_str(m_nettype, false, cryptonote::get_pos_stake_address()))
+  {
+    err = "The daemon follows other proof of stake rules than this wallet";
+    return false;
+  }
+  if (c.enabled() && info.deposit_start_height == c.deposit_start_height && info.min_deposit_amount == c.min_deposit_amount)
+    return true;
+  // The daemon's rules are not the ones that this wallet has for its network, and coins sent to
+  // the stake address of a network without proof of stake, or before its deposits count, are
+  // lost. The one good reason is a test chain, which reads as the main network here: a daemon
+  // that says it runs one is believed if it is trusted.
+  if (!m_trusted_daemon || info.nettype != "fakechain")
+  {
+    err = c.enabled() ? "The daemon follows other proof of stake rules than this wallet"
+        : "This wallet's network has no proof of stake, and the daemon says that its chain has. Only a trusted daemon of a test chain is believed that";
+    return false;
+  }
+  c.deposit_start_height = info.deposit_start_height;
+  c.min_deposit_amount = info.min_deposit_amount;
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::get_pos_validators(const std::vector<pos::bls_public_key> &pubkeys, cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &res, std::string &err)
+{
+  err.clear();
+  cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::request req = AUTO_VAL_INIT(req);
+  for (const pos::bls_public_key &pubkey: pubkeys)
+    req.pubkeys.push_back(epee::string_tools::pod_to_hex(pubkey));
+  if (pubkeys.empty())
+    req.withdrawal_address = cryptonote::get_account_address_as_str(m_nettype, false, m_account.get_keys().m_account_address);
+  res = cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response();
+  std::string rpc_error;
+  const bool r = invoke_http_json_rpc_with_error("get_pos_validators", req, res, rpc_error, rpc_timeout);
+  if (!r && !rpc_error.empty())
+  {
+    err = "The daemon does not answer the question about validators: " + rpc_error;
+    return false;
+  }
+  THROW_WALLET_EXCEPTION_IF(!r, error::no_connection_to_daemon, "get_pos_validators");
+  THROW_WALLET_EXCEPTION_IF(res.status == CORE_RPC_STATUS_BUSY, error::daemon_busy, "get_pos_validators");
+  THROW_WALLET_EXCEPTION_IF(res.status != CORE_RPC_STATUS_OK, error::wallet_generic_rpc_error, "get_pos_validators", res.status);
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::create_stake_transaction(const pos::bls_secret_key &validator_key, uint64_t amount, size_t fake_outs_count, uint32_t priority, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, pending_tx &ptx, std::string &err)
+{
+  err.clear();
+  if (m_watch_only || m_multisig)
+  {
+    err = "Staking needs a wallet that signs its transactions alone: this one is watch-only or multisig";
+    return false;
+  }
+  pos::bls_public_key pubkey;
+  if (!pos::bls::secret_key_to_public_key(validator_key, pubkey))
+  {
+    err = "The validator key is not valid";
+    return false;
+  }
+
+  cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
+  pos::config c;
+  if (!get_pos_info(info, err) || !get_pos_rules(info, c, err))
+    return false;
+  if (amount < c.min_deposit_amount)
+  {
+    err = "The smallest deposit is " + cryptonote::print_money(c.min_deposit_amount);
+    return false;
+  }
+  // a deposit in a block below the start height does not count
+  std::string height_error;
+  const uint64_t height = get_daemon_blockchain_height(height_error);
+  if (!height_error.empty())
+  {
+    err = "The daemon's height is not known: " + height_error;
+    return false;
+  }
+  if (height < c.deposit_start_height)
+  {
+    err = "Deposits count from block " + std::to_string(c.deposit_start_height) + " on, and the next block is " + std::to_string(height);
+    return false;
+  }
+
+  pos::withdrawal_address withdrawal;
+  withdrawal.spend = m_account.get_keys().m_account_address.m_spend_public_key;
+  withdrawal.view = m_account.get_keys().m_account_address.m_view_public_key;
+
+  // A validator pays out to the address of its first deposit, whatever a later deposit names,
+  // and one that is leaving pays a new deposit out again.
+  cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
+  if (!get_pos_validators(std::vector<pos::bls_public_key>(1, pubkey), validators, err))
+    return false;
+  if (validators.validators.size() != 1)
+  {
+    err = "The daemon's answer about the validator is not understood";
+    return false;
+  }
+  const cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::entry &validator = validators.validators[0];
+  if (validator.state != "unknown" && validator.state != "deposited" && validator.state != "pending" && validator.state != "active")
+  {
+    err = "The validator is leaving or has left (" + validator.state + "): it takes no more stake";
+    return false;
+  }
+  // (a key that is no validator yet and has no deposit that holds has no address yet)
+  if (validator.state != "unknown" && !validator.withdrawal_address.empty()
+      && validator.withdrawal_address != cryptonote::get_account_address_as_str(m_nettype, false, m_account.get_keys().m_account_address))
+  {
+    err = "The validator pays out to another address (" + validator.withdrawal_address + "), which a new deposit does not change";
+    return false;
+  }
+
+  std::vector<uint8_t> extra;
+  if (!cryptonote::make_pos_deposit_extra(validator_key, withdrawal, c, extra))
+  {
+    err = "Failed to sign the deposit";
+    return false;
+  }
+  std::vector<cryptonote::tx_destination_entry> dsts;
+  dsts.push_back(cryptonote::tx_destination_entry(amount, cryptonote::get_pos_stake_address(), false));
+  std::vector<pending_tx> ptx_vector = create_transactions_2(dsts, fake_outs_count, 0 /* unlock_time */, "private", priority, extra, subaddr_account, subaddr_indices, {});
+  if (ptx_vector.size() != 1)
+  {
+    err = "The deposit does not fit into one transaction. Stake less at a time, or first send the wallet's coins to itself (sweep_all) so that they are in fewer outputs";
+    return false;
+  }
+
+  // what the nodes will read from the transaction
+  pos::deposit d;
+  if (!cryptonote::get_pos_deposit_from_tx(ptx_vector[0].tx, c, d) || d.pubkey != pubkey || d.withdrawal != withdrawal || d.amount != amount || !pos::is_valid_deposit_signature(d, c))
+  {
+    err = "The transaction that was made does not read as the deposit; it is not sent";
+    return false;
+  }
+  ptx = ptx_vector[0];
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::submit_validator_exit(const pos::bls_secret_key &validator_key, uint64_t &validator_index, uint64_t &epoch, std::string &err)
+{
+  err.clear();
+  pos::bls_public_key pubkey;
+  if (!pos::bls::secret_key_to_public_key(validator_key, pubkey))
+  {
+    err = "The validator key is not valid";
+    return false;
+  }
+  cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
+  pos::config c;
+  if (!get_pos_info(info, err) || !get_pos_rules(info, c, err))
+    return false;
+  crypto::hash anchor_id;
+  if (!info.started || !epee::string_tools::hex_to_pod(info.anchor_id, anchor_id))
+  {
+    err = "Proof of stake has not started: there is nothing to leave yet";
+    return false;
+  }
+  cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
+  if (!get_pos_validators(std::vector<pos::bls_public_key>(1, pubkey), validators, err))
+    return false;
+  if (validators.validators.size() != 1 || !validators.validators[0].known)
+  {
+    err = "The chain knows no validator of this key";
+    return false;
+  }
+  // (a daemon that still holds the validator's first exit would answer a second one like the first)
+  const std::string &state = validators.validators[0].state;
+  if (state != "deposited" && state != "pending" && state != "active")
+  {
+    err = "The validator is leaving already or has left (" + state + ")";
+    return false;
+  }
+
+  pos::signed_voluntary_exit exit;
+  exit.message.validator_index = validators.validators[0].index;
+  exit.message.epoch = info.current_epoch;
+  if (!pos::bls::sign(validator_key, pos::voluntary_exit_signing_root(exit.message, c, anchor_id), exit.signature))
+  {
+    err = "Failed to sign the exit";
+    return false;
+  }
+
+  cryptonote::COMMAND_RPC_SUBMIT_POS_EXIT::request req = AUTO_VAL_INIT(req);
+  cryptonote::COMMAND_RPC_SUBMIT_POS_EXIT::response res = AUTO_VAL_INIT(res);
+  req.validator_index = exit.message.validator_index;
+  req.epoch = exit.message.epoch;
+  req.signature = epee::string_tools::pod_to_hex(exit.signature);
+  std::string rpc_error;
+  const bool r = invoke_http_json_rpc_with_error("submit_pos_exit", req, res, rpc_error, rpc_timeout);
+  if (!r && !rpc_error.empty())
+  {
+    err = rpc_error;
+    return false;
+  }
+  THROW_WALLET_EXCEPTION_IF(!r, error::no_connection_to_daemon, "submit_pos_exit");
+  THROW_WALLET_EXCEPTION_IF(res.status == CORE_RPC_STATUS_BUSY, error::daemon_busy, "submit_pos_exit");
+  THROW_WALLET_EXCEPTION_IF(res.status != CORE_RPC_STATUS_OK, error::wallet_generic_rpc_error, "submit_pos_exit", res.status);
+  validator_index = exit.message.validator_index;
+  epoch = exit.message.epoch;
+  return true;
 }
 
 uint64_t wallet2::get_daemon_blockchain_height(string &err) const

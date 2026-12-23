@@ -1277,3 +1277,55 @@ class Wallet(object):
             'id': '0'
         }
         return self.rpc.send_json_rpc_request(delegate_recover)
+
+    def new_validator_key(self):
+        new_validator_key = {
+            'method': 'new_validator_key',
+            'jsonrpc': '2.0',
+            'params': {
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(new_validator_key)
+
+    def stake(self, amount, validator_key, account_index = 0, subaddr_indices = [], priority = 0, ring_size = 0, get_tx_key = False, do_not_relay = False, get_tx_hex = False, get_tx_metadata = False):
+        stake = {
+            'method': 'stake',
+            'jsonrpc': '2.0',
+            'params': {
+                'amount': amount,
+                'validator_key': validator_key,
+                'account_index': account_index,
+                'subaddr_indices': subaddr_indices,
+                'priority': priority,
+                'ring_size': ring_size,
+                'get_tx_key': get_tx_key,
+                'do_not_relay': do_not_relay,
+                'get_tx_hex': get_tx_hex,
+                'get_tx_metadata': get_tx_metadata,
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(stake)
+
+    def validator_exit(self, validator_key):
+        validator_exit = {
+            'method': 'validator_exit',
+            'jsonrpc': '2.0',
+            'params': {
+                'validator_key': validator_key,
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(validator_exit)
+
+    def get_validators(self, validator_pubkeys = []):
+        get_validators = {
+            'method': 'get_validators',
+            'jsonrpc': '2.0',
+            'params': {
+                'validator_pubkeys': validator_pubkeys,
+            },
+            'id': '0'
+        }
+        return self.rpc.send_json_rpc_request(get_validators)

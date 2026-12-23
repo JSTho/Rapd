@@ -176,6 +176,10 @@ namespace cryptonote
     bool sweep_single(const std::vector<std::string> &args);
     bool sweep_unmixable(const std::vector<std::string> &args);
     bool donate(const std::vector<std::string> &args);
+    bool validator_new_key(const std::vector<std::string> &args);
+    bool stake(const std::vector<std::string> &args);
+    bool validator_exit(const std::vector<std::string> &args);
+    bool validator_status(const std::vector<std::string> &args);
     bool sign_transfer(const std::vector<std::string> &args);
     bool submit_transfer(const std::vector<std::string> &args);
     std::vector<std::vector<cryptonote::tx_destination_entry>> split_amounts(

@@ -48,6 +48,7 @@ using boost::asio::ip::tcp;
 
 #include "version.h"
 #include "wallet_rpc_server.h"
+#include "cryptonote_core/pos_validator.h"
 #include "wallet/wallet_args.h"
 #include "common/command_line.h"
 #include "common/i18n.h"
@@ -5179,6 +5180,146 @@ namespace tools
     }
 
     m_pending_daemon = std::move(cfg);
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool wallet_rpc_server::on_new_validator_key(const wallet_rpc::COMMAND_RPC_NEW_VALIDATOR_KEY::request& req, wallet_rpc::COMMAND_RPC_NEW_VALIDATOR_KEY::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    if (m_restricted)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_DENIED;
+      er.message = "Command unavailable in restricted mode.";
+      return false;
+    }
+    pos::bls_secret_key key;
+    pos::bls_public_key pubkey;
+    pos::bls::generate_secret_key(key);
+    if (!pos::bls::secret_key_to_public_key(key, pubkey))
+    {
+      er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
+      er.message = "Failed to make a key";
+      return false;
+    }
+    res.validator_key = cryptonote::pos_validator::key_to_hex(key);
+    res.validator_pubkey = epee::string_tools::pod_to_hex(pubkey);
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool wallet_rpc_server::on_stake(const wallet_rpc::COMMAND_RPC_STAKE::request& req, wallet_rpc::COMMAND_RPC_STAKE::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    if (!m_wallet) return not_open(er);
+    if (m_restricted)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_DENIED;
+      er.message = "Command unavailable in restricted mode.";
+      return false;
+    }
+    pos::bls_secret_key key;
+    pos::bls_public_key pubkey;
+    if (!cryptonote::pos_validator::key_from_hex(req.validator_key, key) || !pos::bls::secret_key_to_public_key(key, pubkey))
+    {
+      er.code = WALLET_RPC_ERROR_CODE_WRONG_KEY;
+      er.message = "The validator key is 64 hexadecimal digits";
+      return false;
+    }
+
+    try
+    {
+      const uint64_t mixin = m_wallet->adjust_mixin(req.ring_size ? req.ring_size - 1 : 0);
+      const uint32_t priority = m_wallet->adjust_priority(req.priority);
+      std::vector<wallet2::pending_tx> ptx_vector(1);
+      std::string err;
+      if (!m_wallet->create_stake_transaction(key, req.amount, mixin, priority, req.account_index, req.subaddr_indices, ptx_vector[0], err))
+      {
+        er.code = WALLET_RPC_ERROR_CODE_TX_NOT_POSSIBLE;
+        er.message = err;
+        return false;
+      }
+      res.validator_pubkey = epee::string_tools::pod_to_hex(pubkey);
+      wallet_rpc::amounts_list amounts_by_dest;
+      wallet_rpc::key_image_list spent_key_images;
+      std::string multisig_txset, unsigned_txset;
+      return fill_response(ptx_vector, req.get_tx_key, res.tx_key, res.amount, amounts_by_dest, res.fee, res.weight, multisig_txset, unsigned_txset, req.do_not_relay,
+          res.tx_hash, req.get_tx_hex, res.tx_blob, req.get_tx_metadata, res.tx_metadata, spent_key_images, er);
+    }
+    catch (const std::exception& e)
+    {
+      handle_rpc_exception(std::current_exception(), er, WALLET_RPC_ERROR_CODE_GENERIC_TRANSFER_ERROR);
+      return false;
+    }
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool wallet_rpc_server::on_validator_exit(const wallet_rpc::COMMAND_RPC_VALIDATOR_EXIT::request& req, wallet_rpc::COMMAND_RPC_VALIDATOR_EXIT::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    if (!m_wallet) return not_open(er);
+    if (m_restricted)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_DENIED;
+      er.message = "Command unavailable in restricted mode.";
+      return false;
+    }
+    pos::bls_secret_key key;
+    pos::bls_public_key pubkey;
+    if (!cryptonote::pos_validator::key_from_hex(req.validator_key, key) || !pos::bls::secret_key_to_public_key(key, pubkey))
+    {
+      er.code = WALLET_RPC_ERROR_CODE_WRONG_KEY;
+      er.message = "The validator key is 64 hexadecimal digits";
+      return false;
+    }
+    try
+    {
+      std::string err;
+      if (!m_wallet->submit_validator_exit(key, res.validator_index, res.epoch, err))
+      {
+        er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
+        er.message = err;
+        return false;
+      }
+      res.validator_pubkey = epee::string_tools::pod_to_hex(pubkey);
+    }
+    catch (const std::exception& e)
+    {
+      handle_rpc_exception(std::current_exception(), er, WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR);
+      return false;
+    }
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool wallet_rpc_server::on_get_validators(const wallet_rpc::COMMAND_RPC_GET_VALIDATORS::request& req, wallet_rpc::COMMAND_RPC_GET_VALIDATORS::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    if (!m_wallet) return not_open(er);
+    std::vector<pos::bls_public_key> pubkeys;
+    for (const std::string &hex: req.validator_pubkeys)
+    {
+      pos::bls_public_key pubkey;
+      if (hex.size() != 2 * sizeof(pubkey.data) || !epee::string_tools::hex_to_pod(hex, pubkey))
+      {
+        er.code = WALLET_RPC_ERROR_CODE_WRONG_KEY;
+        er.message = "A validator's public key is 96 hexadecimal digits";
+        return false;
+      }
+      pubkeys.push_back(pubkey);
+    }
+    try
+    {
+      cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
+      std::string err;
+      if (!m_wallet->get_pos_validators(pubkeys, validators, err))
+      {
+        er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
+        er.message = err;
+        return false;
+      }
+      res.started = validators.started;
+      res.current_epoch = validators.current_epoch;
+      res.validators = std::move(validators.validators);
+    }
+    catch (const std::exception& e)
+    {
+      handle_rpc_exception(std::current_exception(), er, WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR);
+      return false;
+    }
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------

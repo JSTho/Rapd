@@ -55,6 +55,7 @@
 #include "rpc/core_rpc_server_commands_defs.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
+#include "pos/pos_types.h"
 #include "common/unordered_containers_boost_serialization.h"
 #include "common/util.h"
 #include "crypto/chacha.h"
@@ -912,6 +913,23 @@ private:
     bool parse_tx_from_str(const std::string &signed_tx_st, std::vector<tools::wallet2::pending_tx> &ptx, std::function<bool(const signed_tx_set &)> accept_func);
     std::vector<wallet2::pending_tx> create_transactions_2(std::vector<cryptonote::tx_destination_entry> dsts, const size_t fake_outs_count, const uint64_t unlock_time, std::string tx_privacy_settings, uint32_t priority, const std::vector<uint8_t>& extra, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, const unique_index_container& subtract_fee_from_outputs = {});     // pass subaddr_indices by value on purpose
     std::vector<wallet2::pending_tx> create_transactions_all(uint64_t below, const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, const size_t fake_outs_count, const uint64_t unlock_time, uint32_t priority, const std::vector<uint8_t>& extra, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices);
+    // ---- proof of stake ----
+    // These return false with the reason, in words for the user, in err when the request cannot
+    // be done under the rules; errors of the connection and of making a transaction are thrown
+    // as by the other calls.
+    //
+    // The daemon's proof of stake state.
+    bool get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, std::string &err);
+    // Validators by public key or, with no key, those that pay out to this wallet's main address.
+    bool get_pos_validators(const std::vector<pos::bls_public_key> &pubkeys, cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &res, std::string &err);
+    // The transaction that stakes `amount` for the validator key. The validator pays out to this
+    // wallet's main address. Coins that reach the stake address without a valid deposit are lost,
+    // so the transaction is only returned after it was read back as the deposit that the nodes
+    // will see.
+    bool create_stake_transaction(const pos::bls_secret_key &validator_key, uint64_t amount, size_t fake_outs_count, uint32_t priority, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, pending_tx &ptx, std::string &err);
+    // Signs the validator's voluntary exit and hands it to the daemon.
+    bool submit_validator_exit(const pos::bls_secret_key &validator_key, uint64_t &validator_index, uint64_t &epoch, std::string &err);
+
     std::vector<wallet2::pending_tx> create_transactions_single(const crypto::key_image &ki, const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, const size_t fake_outs_count, const uint64_t unlock_time, uint32_t priority, const std::vector<uint8_t>& extra);
     std::vector<wallet2::pending_tx> create_transactions_from(const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, std::vector<size_t> unused_transfers_indices, std::vector<size_t> unused_dust_indices, const size_t fake_outs_count, const uint64_t unlock_time, uint32_t priority, const std::vector<uint8_t>& extra);
     bool sanity_check(const std::vector<wallet2::pending_tx> &ptx_vector, const std::vector<cryptonote::tx_destination_entry>& dsts, const unique_index_container& subtract_fee_from_outputs = {}) const;
@@ -1474,6 +1492,34 @@ private:
     static std::string get_default_daemon_address() { CRITICAL_REGION_LOCAL(default_daemon_address_lock); return default_daemon_address; }
 
   private:
+    // The proof of stake rules that deposits and exits are made for, from this wallet's own
+    // rules and the daemon's state.
+    bool get_pos_rules(const cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, pos::config &c, std::string &err) const;
+
+    // A JSON RPC call that also returns the daemon's error text.
+    template<class t_request, class t_response>
+    inline bool invoke_http_json_rpc_with_error(const std::string& method_name, const t_request& req, t_response& res, std::string &error_message, std::chrono::milliseconds timeout = std::chrono::seconds(15))
+    {
+      error_message.clear();
+      if (m_offline) return false;
+      epee::json_rpc::request<t_request> req_t{};
+      req_t.jsonrpc = "2.0";
+      req_t.id = std::string("0");
+      req_t.method = method_name;
+      req_t.params = req;
+      epee::json_rpc::response<t_response, epee::json_rpc::error> resp_t{};
+      boost::lock_guard<boost::recursive_mutex> lock(m_daemon_rpc_mutex);
+      if (!epee::net_utils::invoke_http_json("/json_rpc", req_t, resp_t, *m_http_client, timeout))
+        return false;
+      if (resp_t.error.code || !resp_t.error.message.empty())
+      {
+        error_message = resp_t.error.message.empty() ? "error " + std::to_string(resp_t.error.code) : resp_t.error.message;
+        return false;
+      }
+      res = resp_t.result;
+      return true;
+    }
+
     /*!
      * \brief  Stores wallet information to wallet file.
      * \param  keys_file_name Name of wallet file

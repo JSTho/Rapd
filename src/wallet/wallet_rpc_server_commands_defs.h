@@ -35,6 +35,7 @@
 #include "cryptonote_basic/subaddress_index.h"
 #include "crypto/hash.h"
 #include "wallet_rpc_server_error_codes.h"
+#include "rpc/core_rpc_server_commands_defs.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
 #define XCASH_DEFAULT_LOG_CATEGORY "wallet.rpc"
@@ -47,7 +48,7 @@
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define WALLET_RPC_VERSION_MAJOR 1
-#define WALLET_RPC_VERSION_MINOR 40
+#define WALLET_RPC_VERSION_MINOR 41
 #define MAKE_WALLET_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define WALLET_RPC_VERSION MAKE_WALLET_RPC_VERSION(WALLET_RPC_VERSION_MAJOR, WALLET_RPC_VERSION_MINOR)
 namespace tools
@@ -2614,6 +2615,138 @@ namespace wallet_rpc
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(tx_hash_list)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  // ---- proof of stake ----
+  struct COMMAND_RPC_NEW_VALIDATOR_KEY
+  {
+    struct request_t
+    {
+      BEGIN_KV_SERIALIZE_MAP()
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      std::string validator_key;        // the secret key, as a line of the daemon's key file
+      std::string validator_pubkey;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(validator_key)
+        KV_SERIALIZE(validator_pubkey)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_STAKE
+  {
+    struct request_t
+    {
+      uint64_t amount;
+      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits
+      uint32_t account_index;
+      std::set<uint32_t> subaddr_indices;
+      uint32_t priority;
+      uint64_t ring_size;
+      bool get_tx_key;
+      bool do_not_relay;
+      bool get_tx_hex;
+      bool get_tx_metadata;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(amount)
+        KV_SERIALIZE(validator_key)
+        KV_SERIALIZE_OPT(account_index, (uint32_t)0)
+        KV_SERIALIZE(subaddr_indices)
+        KV_SERIALIZE_OPT(priority, (uint32_t)0)
+        KV_SERIALIZE_OPT(ring_size, (uint64_t)0)
+        KV_SERIALIZE_OPT(get_tx_key, false)
+        KV_SERIALIZE_OPT(do_not_relay, false)
+        KV_SERIALIZE_OPT(get_tx_hex, false)
+        KV_SERIALIZE_OPT(get_tx_metadata, false)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      std::string validator_pubkey;
+      std::string tx_hash;
+      std::string tx_key;
+      uint64_t amount;
+      uint64_t fee;
+      uint64_t weight;
+      std::string tx_blob;
+      std::string tx_metadata;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(validator_pubkey)
+        KV_SERIALIZE(tx_hash)
+        KV_SERIALIZE(tx_key)
+        KV_SERIALIZE(amount)
+        KV_SERIALIZE(fee)
+        KV_SERIALIZE(weight)
+        KV_SERIALIZE(tx_blob)
+        KV_SERIALIZE(tx_metadata)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_VALIDATOR_EXIT
+  {
+    struct request_t
+    {
+      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(validator_key)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      std::string validator_pubkey;
+      uint64_t validator_index;
+      uint64_t epoch;                   // the exit is valid from this epoch on
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(validator_pubkey)
+        KV_SERIALIZE(validator_index)
+        KV_SERIALIZE(epoch)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_GET_VALIDATORS
+  {
+    struct request_t
+    {
+      std::vector<std::string> validator_pubkeys;   // none: the validators that pay out to this wallet's address
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(validator_pubkeys)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      bool started;                     // proof of stake has started on the daemon's chain
+      uint64_t current_epoch;
+      std::vector<cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::entry> validators;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(started)
+        KV_SERIALIZE(current_epoch)
+        KV_SERIALIZE(validators)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;

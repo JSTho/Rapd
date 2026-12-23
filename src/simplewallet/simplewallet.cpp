@@ -74,6 +74,7 @@
 #include "mnemonics/electrum-words.h"
 #include "multisig/multisig.h"
 #include "wallet/wallet_args.h"
+#include "cryptonote_core/pos_validator.h"
 #include "version.h"
 #include <stdexcept>
 #include "common/send_and_receive_data.h"
@@ -218,6 +219,10 @@ namespace
   const char* USAGE_SWEEP_BELOW("sweep_below <amount_threshold> [index=<N1>[,<N2>,...]] [<priority>] [<ring_size>] <address> [<payment_id (obsolete)>]");
   const char* USAGE_SWEEP_SINGLE("sweep_single [<priority>] [<ring_size>] [outputs=<N>] <key_image> <address> [<payment_id (obsolete)>]");
   const char* USAGE_DONATE("donate [index=<N1>[,<N2>,...]] [<priority>] [<ring_size>] <amount>");
+  const char* USAGE_VALIDATOR_NEW_KEY("validator_new_key <key_file>");
+  const char* USAGE_STAKE("stake [index=<N1>[,<N2>,...]] [<priority>] <amount> <key_file> [<validator_public_key>]");
+  const char* USAGE_VALIDATOR_EXIT("validator_exit <key_file> [<validator_public_key>]");
+  const char* USAGE_VALIDATOR_STATUS("validator_status [<key_file>]");
   const char* USAGE_SIGN_TRANSFER("sign_transfer [export_raw] [<filename>]");
   const char* USAGE_SET_LOG("set_log <level>|{+,-,}<categories>");
   const char* USAGE_ACCOUNT("account\n"
@@ -4089,6 +4094,22 @@ simple_wallet::simple_wallet()
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::donate, _1),
                            tr(USAGE_DONATE),
                            tr("Donate <amount> to the development team (donate.getxcash.org)."));
+  m_cmd_binder.set_handler("validator_new_key",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_new_key, _1),
+                           tr(USAGE_VALIDATOR_NEW_KEY),
+                           tr("Make a new validator key and add it to <key_file>, the file that the daemon reads with --pos-validator-keys."));
+  m_cmd_binder.set_handler("stake",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::stake, _1),
+                           tr(USAGE_STAKE),
+                           tr("Stake <amount> for the validator whose key is in <key_file>. The validator pays out to this wallet's address."));
+  m_cmd_binder.set_handler("validator_exit",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_exit, _1),
+                           tr(USAGE_VALIDATOR_EXIT),
+                           tr("Let the validator whose key is in <key_file> leave, so that its balance is paid out."));
+  m_cmd_binder.set_handler("validator_status",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_status, _1),
+                           tr(USAGE_VALIDATOR_STATUS),
+                           tr("Show the state of proof of stake and of the validators of <key_file> or, without a file, of those that pay out to this wallet's address."));
   m_cmd_binder.set_handler("sign_transfer",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::sign_transfer, _1),
                            tr(USAGE_SIGN_TRANSFER),
@@ -8312,6 +8333,302 @@ bool simple_wallet::sweep_below(const std::vector<std::string> &args_)
     return true;
   }
   sweep_main(m_current_subaddress_account, below, false, std::vector<std::string>(++args_.begin(), args_.end()));
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+// The validator key that a command names: the key file and, when the file holds several keys,
+// the validator's public key.
+static bool get_validator_key(const std::vector<std::string> &args, size_t first, pos::bls_secret_key &key, pos::bls_public_key &pubkey)
+{
+  std::vector<pos::bls_secret_key> keys;
+  std::string err;
+  if (!cryptonote::pos_validator::read_key_file(args[first], keys, err))
+  {
+    fail_msg_writer() << sw::tr("Validator keys: ") << err;
+    return false;
+  }
+  if (keys.empty())
+  {
+    fail_msg_writer() << sw::tr("The file holds no validator key");
+    return false;
+  }
+  std::vector<pos::bls_public_key> pubkeys(keys.size());
+  for (size_t i = 0; i < keys.size(); ++i)
+  {
+    if (!pos::bls::secret_key_to_public_key(keys[i], pubkeys[i]))
+    {
+      fail_msg_writer() << sw::tr("A key of the file is not usable");
+      return false;
+    }
+  }
+  if (args.size() > first + 1)
+  {
+    std::string wanted = args[first + 1];
+    boost::algorithm::to_lower(wanted);
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+      if (epee::string_tools::pod_to_hex(pubkeys[i]) == wanted)
+      {
+        key = keys[i];
+        pubkey = pubkeys[i];
+        return true;
+      }
+    }
+    fail_msg_writer() << sw::tr("The file holds no key of that validator");
+    return false;
+  }
+  if (keys.size() != 1)
+  {
+    fail_msg_writer() << sw::tr("The file holds several keys. Name the validator's public key, one of:");
+    for (const pos::bls_public_key &k: pubkeys)
+      message_writer() << "  " << epee::string_tools::pod_to_hex(k);
+    return false;
+  }
+  key = keys[0];
+  pubkey = pubkeys[0];
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool simple_wallet::validator_new_key(const std::vector<std::string> &args)
+{
+  if (args.size() != 1)
+  {
+    PRINT_USAGE(USAGE_VALIDATOR_NEW_KEY);
+    return true;
+  }
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  std::string err;
+  if (!cryptonote::pos_validator::add_key_to_file(args[0], key, pubkey, err))
+  {
+    fail_msg_writer() << tr("Failed to add a validator key: ") << err;
+    return true;
+  }
+  success_msg_writer() << tr("New validator key added to ") << args[0] << ENDL
+    << tr("Public key: ") << epee::string_tools::pod_to_hex(pubkey);
+  message_writer() << tr("The daemon reads the file when it starts (--pos-validator-keys). Keep the file secret and in one place only: a key that is used by two nodes at once gets its validator slashed.");
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool simple_wallet::stake(const std::vector<std::string> &args_)
+{
+  CHECK_IF_BACKGROUND_SYNCING("cannot stake");
+  std::vector<std::string> local_args = args_;
+  std::set<uint32_t> subaddr_indices;
+  if (local_args.size() > 0 && local_args[0].substr(0, 6) == "index=")
+  {
+    if (!parse_subaddress_indices(local_args[0], subaddr_indices))
+      return true;
+    local_args.erase(local_args.begin());
+  }
+  uint32_t priority = m_wallet->get_default_priority();
+  if (local_args.size() > 0 && parse_priority(local_args[0], priority))
+    local_args.erase(local_args.begin());
+  if (local_args.size() < 2 || local_args.size() > 3)
+  {
+    PRINT_USAGE(USAGE_STAKE);
+    return true;
+  }
+  uint64_t amount = 0;
+  if (!cryptonote::parse_amount(amount, local_args[0]) || amount == 0)
+  {
+    fail_msg_writer() << tr("amount is wrong: ") << local_args[0];
+    return true;
+  }
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  if (!get_validator_key(local_args, 1, key, pubkey))
+    return true;
+  if (!try_connect_to_daemon())
+    return true;
+
+  SCOPED_WALLET_UNLOCK();
+
+  try
+  {
+    priority = m_wallet->adjust_priority(priority);
+    const size_t fake_outs_count = m_wallet->adjust_mixin(DEFAULT_MIX);
+    std::vector<tools::wallet2::pending_tx> ptx_vector(1);
+    std::string err;
+    if (!m_wallet->create_stake_transaction(key, amount, fake_outs_count, priority, m_current_subaddress_account, subaddr_indices, ptx_vector[0], err))
+    {
+      fail_msg_writer() << err;
+      return true;
+    }
+
+    // what the validator holds with this deposit
+    cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
+    cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
+    if (!m_wallet->get_pos_info(info, err) || !m_wallet->get_pos_validators(std::vector<pos::bls_public_key>(1, pubkey), validators, err) || validators.validators.size() != 1)
+    {
+      fail_msg_writer() << (err.empty() ? std::string(tr("The daemon's answer about the validator is not understood")) : err);
+      return true;
+    }
+    const uint64_t held = validators.validators[0].staked + validators.validators[0].pending_deposits;
+    const uint64_t total = held + amount;
+
+    std::stringstream prompt;
+    prompt << boost::format(tr("Staking %s for the validator %s")) % print_money(amount) % epee::string_tools::pod_to_hex(pubkey) << ENDL
+      << boost::format(tr("The fee is %s")) % print_money(ptx_vector[0].fee) << ENDL
+      << boost::format(tr("The validator's stake with this deposit: %s")) % print_money(total) << ENDL;
+    if (total < info.min_stake)
+      prompt << boost::format(tr("That is below the %s that a validator needs to take part: it earns nothing until the rest is staked.")) % print_money(info.min_stake) << ENDL;
+    else if (total > info.max_stake)
+      prompt << boost::format(tr("That is above the %s that count for one validator: the rest earns nothing and is paid out again.")) % print_money(info.max_stake) << ENDL;
+    prompt << boost::format(tr("The stake leaves this wallet. What the validator earns is paid to this wallet's address %s while it runs, and the stake is paid back to it after the validator has left (validator_exit) and the waiting times have passed.")) % m_wallet->get_account().get_public_address_str(m_wallet->nettype()) << ENDL
+      << tr("Is this okay?");
+    const std::string accepted = input_line(prompt.str(), true);
+    if (std::cin.eof())
+      return true;
+    if (!command_line::is_yes(accepted))
+    {
+      fail_msg_writer() << tr("transaction cancelled.");
+      return true;
+    }
+
+    commit_or_save(ptx_vector, m_do_not_relay);
+  }
+  catch (const std::exception &e)
+  {
+    handle_transfer_exception(std::current_exception(), m_wallet->is_trusted_daemon());
+  }
+  catch (...)
+  {
+    LOG_ERROR("unknown error");
+    fail_msg_writer() << tr("unknown error");
+  }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool simple_wallet::validator_exit(const std::vector<std::string> &args)
+{
+  if (args.size() < 1 || args.size() > 2)
+  {
+    PRINT_USAGE(USAGE_VALIDATOR_EXIT);
+    return true;
+  }
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  if (!get_validator_key(args, 0, key, pubkey))
+    return true;
+  if (!try_connect_to_daemon())
+    return true;
+
+  std::stringstream prompt;
+  prompt << boost::format(tr("The validator %s will leave: it stops its duties, and its balance is paid out to its address after the waiting times. An exit cannot be taken back.")) % epee::string_tools::pod_to_hex(pubkey) << ENDL
+    << tr("Is this okay?");
+  const std::string accepted = input_line(prompt.str(), true);
+  if (std::cin.eof())
+    return true;
+  if (!command_line::is_yes(accepted))
+  {
+    fail_msg_writer() << tr("exit cancelled.");
+    return true;
+  }
+
+  try
+  {
+    uint64_t validator_index = 0, epoch = 0;
+    std::string err;
+    if (!m_wallet->submit_validator_exit(key, validator_index, epoch, err))
+    {
+      fail_msg_writer() << err;
+      return true;
+    }
+    success_msg_writer() << boost::format(tr("The exit of validator %u is with the daemon (signed for epoch %u). validator_status shows when it has taken effect.")) % validator_index % epoch;
+  }
+  catch (const std::exception &e)
+  {
+    fail_msg_writer() << tr("Failed to hand the exit to the daemon: ") << e.what();
+  }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool simple_wallet::validator_status(const std::vector<std::string> &args)
+{
+  if (args.size() > 1)
+  {
+    PRINT_USAGE(USAGE_VALIDATOR_STATUS);
+    return true;
+  }
+  std::vector<pos::bls_public_key> pubkeys;
+  if (args.size() == 1)
+  {
+    std::vector<pos::bls_secret_key> keys;
+    std::string err;
+    if (!cryptonote::pos_validator::read_key_file(args[0], keys, err))
+    {
+      fail_msg_writer() << tr("Validator keys: ") << err;
+      return true;
+    }
+    for (const pos::bls_secret_key &k: keys)
+    {
+      pos::bls_public_key pubkey;
+      if (pos::bls::secret_key_to_public_key(k, pubkey))
+        pubkeys.push_back(pubkey);
+    }
+    if (pubkeys.empty())
+    {
+      fail_msg_writer() << tr("The file holds no validator key");
+      return true;
+    }
+  }
+  if (!try_connect_to_daemon())
+    return true;
+
+  try
+  {
+    cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
+    cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
+    std::string err;
+    if (!m_wallet->get_pos_info(info, err))
+    {
+      fail_msg_writer() << err;
+      return true;
+    }
+    if (!info.enabled)
+    {
+      message_writer() << tr("Proof of stake: the daemon's network has none");
+      return true;
+    }
+    if (!info.started)
+    {
+      message_writer() << boost::format(tr("Proof of stake: not started. Deposits count from block %u on. Validators with a full stake of %s: %u of the %u that it starts with"))
+        % info.deposit_start_height % print_money(info.min_stake) % info.validators_before_start % info.min_genesis_validators;
+    }
+    else
+    {
+      message_writer() << boost::format(tr("Proof of stake: started with block %u. Slot %u, epoch %u. Final up to epoch %u (block %u)."))
+        % (info.anchor_height + 1) % info.current_slot % info.current_epoch % info.finalized_epoch % info.finalized_height;
+      message_writer() << boost::format(tr("Validators: %u, active %u with a stake of %s")) % info.validators % info.active_validators % print_money(info.total_active_balance);
+    }
+    if (!m_wallet->get_pos_validators(pubkeys, validators, err))
+    {
+      fail_msg_writer() << err;
+      return true;
+    }
+    if (validators.validators.empty())
+    {
+      message_writer() << tr("No validator pays out to this wallet's address");
+      return true;
+    }
+    for (const cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::entry &v: validators.validators)
+    {
+      message_writer() << v.pubkey;
+      if (v.known)
+        message_writer() << boost::format(tr("  %s, validator %u, staked %s, balance %s, counted stake %s")) % v.state % v.index % print_money(v.staked) % print_money(v.balance) % print_money(v.effective_balance);
+      else
+        message_writer() << "  " << v.state;
+      if (v.pending_deposits)
+        message_writer() << boost::format(tr("  deposits that wait to be taken in: %s")) % print_money(v.pending_deposits);
+      if (!v.withdrawal_address.empty())
+        message_writer() << tr("  pays out to ") << v.withdrawal_address;
+    }
+  }
+  catch (const std::exception &e)
+  {
+    fail_msg_writer() << tr("Failed to ask the daemon: ") << e.what();
+  }
   return true;
 }
 //----------------------------------------------------------------------------------------------------

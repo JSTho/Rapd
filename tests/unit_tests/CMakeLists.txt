@@ -74,6 +74,7 @@ set(unit_tests_sources
   notify.cpp
   output_distribution.cpp
   parse_amount.cpp
+  pos.cpp
   random.cpp
   serialization.cpp
   sha256.cpp
@@ -123,6 +124,7 @@ target_link_libraries(unit_tests
     serialization
     wallet
     p2p
+    pos
     version
     ${Boost_CHRONO_LIBRARY}
     ${Boost_THREAD_LIBRARY}

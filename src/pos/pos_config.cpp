@@ -1,0 +1,311 @@
+// Copyright (c) 2026, The Rapd Project
+//
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without modification, are
+// permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this list of
+//    conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice, this list
+//    of conditions and the following disclaimer in the documentation and/or other
+//    materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its contributors may be
+//    used to endorse or promote products derived from this software without specific
+//    prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+// THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+// STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+// THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+#include <cstring>
+#include <cstdlib>
+#include <cerrno>
+#include "pos_config.h"
+
+namespace pos
+{
+  namespace
+  {
+    // atomic units of one coin (COIN in cryptonote_config.h)
+    const uint64_t coin = 1000000;
+  }
+
+  config mainnet_config()
+  {
+    config c;
+    memset(&c, 0, sizeof(c));
+
+    // Ethereum: SLOTS_PER_EPOCH 32, MIN_SEED_LOOKAHEAD 1, MAX_SEED_LOOKAHEAD 4,
+    // MIN_ATTESTATION_INCLUSION_DELAY 1, MIN_EPOCHS_TO_INACTIVITY_PENALTY 4.
+    // The slot is Rapd's block time since version 13 (DIFFICULTY_TARGET_V13).
+    c.seconds_per_slot = 300;
+    c.slots_per_epoch = 32;
+    c.min_seed_lookahead = 1;
+    c.max_seed_lookahead = 4;
+    c.min_attestation_inclusion_delay = 1;
+    c.min_epochs_to_inactivity_penalty = 4;
+    // Ethereum: 256 epochs of 384 seconds, about 27 hours. 10 Rapd epochs are 26 hours 40 minutes.
+    c.min_validator_withdrawability_delay = 10;
+    c.shard_committee_period = 10;
+    // Ethereum: 8192 epochs, about 36 days. 328 Rapd epochs are 36 days 10 hours.
+    c.epochs_per_slashings_vector = 328;
+    // Ethereum keeps 65536 mixes and 8192 block roots so that old ones can be proven to light
+    // clients. The rules themselves only read the mixes of the last three epochs and the block
+    // roots of the last two.
+    c.epochs_per_historical_vector = 64;
+    c.slots_per_historical_root = 4 * c.slots_per_epoch;
+
+    c.deposit_start_height = 0;
+    // Ethereum: 16384. Two validators for every slot of an epoch.
+    c.min_genesis_active_validator_count = 64;
+
+    // Ethereum: MIN_DEPOSIT_AMOUNT 1 ETH, MIN_ACTIVATION_BALANCE 32 ETH, MAX_EFFECTIVE_BALANCE_ELECTRA
+    // 2048 ETH, EFFECTIVE_BALANCE_INCREMENT 1 ETH, EJECTION_BALANCE 16 ETH. 2,000,000 coins (the
+    // smallest vote of XCash's delegated proof of stake) stand for 32 ETH.
+    c.effective_balance_increment = 62500 * coin;
+    c.min_deposit_amount = c.effective_balance_increment;
+    c.min_activation_balance = 32 * c.effective_balance_increment;
+    c.max_effective_balance = 2048 * c.effective_balance_increment;
+    c.ejection_balance = 16 * c.effective_balance_increment;
+    c.hysteresis_quotient = 4;
+    c.hysteresis_downward_multiplier = 1;
+    c.hysteresis_upward_multiplier = 5;
+
+    // twice the staked amount per year of 365.25 days
+    c.reward_numerator = 2;
+    c.reward_denominator = 1;
+    c.seconds_per_year = 31557600;
+    // 9 trillion coins. Amounts are 64-bit numbers of atomic units: 18.4 trillion coins is the
+    // largest number there is, and below 2^63 the sum of two amounts cannot overflow.
+    c.max_supply = UINT64_C(9000000000000) * coin;
+
+    // Ethereum: INACTIVITY_SCORE_BIAS 4, INACTIVITY_SCORE_RECOVERY_RATE 16,
+    // INACTIVITY_PENALTY_QUOTIENT_BELLATRIX 2^24. The lost share of a balance grows with the square
+    // of the number of epochs without finality, so the same loss per day with epochs that are
+    // 25 times as long needs the quotient divided by 625.
+    c.inactivity_score_bias = 4;
+    c.inactivity_score_recovery_rate = 16;
+    c.inactivity_penalty_quotient = 26844;
+    // Ethereum: MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA 4096, WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA 4096,
+    // PROPORTIONAL_SLASHING_MULTIPLIER_BELLATRIX 3
+    c.min_slashing_penalty_quotient = 4096;
+    c.whistleblower_reward_quotient = 4096;
+    c.proportional_slashing_multiplier = 3;
+
+    // Ethereum: MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA 128 ETH, MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT
+    // 256 ETH, CHURN_LIMIT_QUOTIENT 65536, MAX_PENDING_DEPOSITS_PER_EPOCH 16
+    c.min_per_epoch_churn_limit = 4 * c.min_activation_balance;
+    c.max_per_epoch_activation_exit_churn_limit = 8 * c.min_activation_balance;
+    c.churn_limit_quotient = 65536;
+    c.max_pending_deposits_per_epoch = 16;
+
+    // Ethereum: MAX_PROPOSER_SLASHINGS 16, MAX_ATTESTER_SLASHINGS_ELECTRA 1, MAX_ATTESTATIONS_ELECTRA 8,
+    // MAX_VOLUNTARY_EXITS 16, MAX_WITHDRAWALS_PER_PAYLOAD 16, MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP 16384
+    c.max_proposer_slashings = 16;
+    c.max_attester_slashings = 1;
+    c.max_attestations = 8;
+    c.max_voluntary_exits = 16;
+    c.max_withdrawals_per_payload = 16;
+    c.max_validators_per_withdrawals_sweep = 16384;
+    // Not in Ethereum, where a payout turn comes about once in nine days. With far fewer
+    // validators every turn comes within hours: a payout is only made once it is worth an output
+    // (about a day's reward of the smallest stake).
+    c.min_partial_withdrawal = 10000 * coin;
+
+    // Ethereum: SHUFFLE_ROUND_COUNT 90
+    c.shuffle_round_count = 90;
+
+    // Ethereum: PROPOSER_SCORE_BOOST 40, ATTESTATION_DUE_BPS 3333, MAXIMUM_GOSSIP_CLOCK_DISPARITY 500 ms.
+    // A node whose clock is a second or two off still follows a chain of 300 second slots.
+    c.proposer_score_boost = 40;
+    c.attestation_due_bps = 3333;
+    c.maximum_clock_disparity_ms = 2000;
+    return c;
+  }
+
+  config test_config()
+  {
+    config c = mainnet_config();
+    c.seconds_per_slot = 4;
+    c.slots_per_epoch = 8;
+    c.min_validator_withdrawability_delay = 4;
+    c.shard_committee_period = 4;
+    c.epochs_per_slashings_vector = 16;
+    c.slots_per_historical_root = 4 * c.slots_per_epoch;
+    c.min_genesis_active_validator_count = 4;
+    c.min_partial_withdrawal = coin;
+    c.maximum_clock_disparity_ms = 500;
+    return c;
+  }
+
+  namespace
+  {
+    struct field_name
+    {
+      const char *name;
+      uint64_t config::*field;
+    };
+
+    const field_name field_names[] = {
+      {"seconds_per_slot", &config::seconds_per_slot},
+      {"slots_per_epoch", &config::slots_per_epoch},
+      {"min_seed_lookahead", &config::min_seed_lookahead},
+      {"max_seed_lookahead", &config::max_seed_lookahead},
+      {"min_attestation_inclusion_delay", &config::min_attestation_inclusion_delay},
+      {"min_epochs_to_inactivity_penalty", &config::min_epochs_to_inactivity_penalty},
+      {"min_validator_withdrawability_delay", &config::min_validator_withdrawability_delay},
+      {"shard_committee_period", &config::shard_committee_period},
+      {"epochs_per_slashings_vector", &config::epochs_per_slashings_vector},
+      {"epochs_per_historical_vector", &config::epochs_per_historical_vector},
+      {"slots_per_historical_root", &config::slots_per_historical_root},
+      {"deposit_start_height", &config::deposit_start_height},
+      {"min_genesis_active_validator_count", &config::min_genesis_active_validator_count},
+      {"min_deposit_amount", &config::min_deposit_amount},
+      {"min_activation_balance", &config::min_activation_balance},
+      {"max_effective_balance", &config::max_effective_balance},
+      {"effective_balance_increment", &config::effective_balance_increment},
+      {"ejection_balance", &config::ejection_balance},
+      {"hysteresis_quotient", &config::hysteresis_quotient},
+      {"hysteresis_downward_multiplier", &config::hysteresis_downward_multiplier},
+      {"hysteresis_upward_multiplier", &config::hysteresis_upward_multiplier},
+      {"reward_numerator", &config::reward_numerator},
+      {"reward_denominator", &config::reward_denominator},
+      {"seconds_per_year", &config::seconds_per_year},
+      {"max_supply", &config::max_supply},
+      {"inactivity_score_bias", &config::inactivity_score_bias},
+      {"inactivity_score_recovery_rate", &config::inactivity_score_recovery_rate},
+      {"inactivity_penalty_quotient", &config::inactivity_penalty_quotient},
+      {"min_slashing_penalty_quotient", &config::min_slashing_penalty_quotient},
+      {"whistleblower_reward_quotient", &config::whistleblower_reward_quotient},
+      {"proportional_slashing_multiplier", &config::proportional_slashing_multiplier},
+      {"min_per_epoch_churn_limit", &config::min_per_epoch_churn_limit},
+      {"max_per_epoch_activation_exit_churn_limit", &config::max_per_epoch_activation_exit_churn_limit},
+      {"churn_limit_quotient", &config::churn_limit_quotient},
+      {"max_pending_deposits_per_epoch", &config::max_pending_deposits_per_epoch},
+      {"max_proposer_slashings", &config::max_proposer_slashings},
+      {"max_attester_slashings", &config::max_attester_slashings},
+      {"max_attestations", &config::max_attestations},
+      {"max_voluntary_exits", &config::max_voluntary_exits},
+      {"max_withdrawals_per_payload", &config::max_withdrawals_per_payload},
+      {"max_validators_per_withdrawals_sweep", &config::max_validators_per_withdrawals_sweep},
+      {"min_partial_withdrawal", &config::min_partial_withdrawal},
+      {"shuffle_round_count", &config::shuffle_round_count},
+      {"proposer_score_boost", &config::proposer_score_boost},
+      {"attestation_due_bps", &config::attestation_due_bps},
+      {"maximum_clock_disparity_ms", &config::maximum_clock_disparity_ms},
+    };
+  }
+
+  bool apply_config_overrides(config &c, const std::string &overrides, std::string &err)
+  {
+    size_t pos = 0;
+    while (pos < overrides.size())
+    {
+      size_t end = overrides.find(',', pos);
+      if (end == std::string::npos)
+        end = overrides.size();
+      const std::string part = overrides.substr(pos, end - pos);
+      pos = end + 1;
+      if (part.empty())
+        continue;
+      const size_t eq = part.find('=');
+      if (eq == std::string::npos || eq == 0 || eq + 1 == part.size())
+      {
+        err = "not of the form name=value: " + part;
+        return false;
+      }
+      const std::string name = part.substr(0, eq);
+      const std::string value = part.substr(eq + 1);
+      if (value.find_first_not_of("0123456789") != std::string::npos)
+      {
+        err = "not a number: " + part;
+        return false;
+      }
+      errno = 0;
+      const unsigned long long v = strtoull(value.c_str(), NULL, 10);
+      if (errno != 0)
+      {
+        err = "number too large: " + part;
+        return false;
+      }
+      bool found = false;
+      for (const field_name &f: field_names)
+      {
+        if (name == f.name)
+        {
+          c.*(f.field) = v;
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+      {
+        err = "unknown name: " + name;
+        return false;
+      }
+    }
+    return check_config(c, err);
+  }
+
+#define POS_CONFIG_CHECK(cond) do { if (!(cond)) { err = "proof of stake configuration: " #cond " does not hold"; return false; } } while (0)
+
+  bool check_config(const config &c, std::string &err)
+  {
+    POS_CONFIG_CHECK(c.seconds_per_slot >= 1 && c.seconds_per_slot <= 86400);
+    POS_CONFIG_CHECK(c.slots_per_epoch >= 2 && c.slots_per_epoch <= 4096);
+    POS_CONFIG_CHECK(c.min_seed_lookahead >= 1 && c.min_seed_lookahead <= 16);
+    POS_CONFIG_CHECK(c.max_seed_lookahead >= c.min_seed_lookahead && c.max_seed_lookahead <= 1024);
+    POS_CONFIG_CHECK(c.min_attestation_inclusion_delay >= 1 && c.min_attestation_inclusion_delay <= c.slots_per_epoch);
+    POS_CONFIG_CHECK(c.min_epochs_to_inactivity_penalty >= 2);
+    POS_CONFIG_CHECK(c.min_validator_withdrawability_delay >= 1 && c.min_validator_withdrawability_delay <= (UINT64_C(1) << 32));
+    POS_CONFIG_CHECK(c.shard_committee_period <= (UINT64_C(1) << 32));
+    POS_CONFIG_CHECK(c.epochs_per_slashings_vector >= 2 && c.epochs_per_slashings_vector <= (1 << 20));
+    // the mix of an epoch is read until the proposers of the epoch after the next one are drawn
+    POS_CONFIG_CHECK(c.epochs_per_historical_vector >= c.min_seed_lookahead + 3 && c.epochs_per_historical_vector <= (1 << 20));
+    // attestations of the previous epoch are checked against block roots
+    POS_CONFIG_CHECK(c.slots_per_historical_root >= 2 * c.slots_per_epoch && c.slots_per_historical_root <= (1 << 20));
+    POS_CONFIG_CHECK(c.min_genesis_active_validator_count >= 1);
+    POS_CONFIG_CHECK(c.effective_balance_increment >= 1);
+    POS_CONFIG_CHECK(c.min_deposit_amount >= 1);
+    POS_CONFIG_CHECK(c.min_activation_balance >= c.effective_balance_increment && c.min_activation_balance % c.effective_balance_increment == 0);
+    POS_CONFIG_CHECK(c.max_effective_balance >= c.min_activation_balance && c.max_effective_balance % c.effective_balance_increment == 0);
+    POS_CONFIG_CHECK(c.ejection_balance < c.min_activation_balance);
+    POS_CONFIG_CHECK(c.hysteresis_quotient >= 1 && c.hysteresis_quotient <= c.effective_balance_increment);
+    POS_CONFIG_CHECK(c.hysteresis_downward_multiplier <= 1024 && c.hysteresis_upward_multiplier <= 1024);
+    POS_CONFIG_CHECK(c.reward_denominator >= 1 && c.reward_numerator <= (1 << 20) && c.reward_denominator <= (1 << 20));
+    POS_CONFIG_CHECK(c.seconds_per_year >= c.seconds_per_epoch());
+    POS_CONFIG_CHECK(c.max_supply < (UINT64_C(1) << 63));
+    // the proposer picker multiplies an effective balance by 65535
+    POS_CONFIG_CHECK(c.max_effective_balance <= UINT64_MAX / 65535);
+    POS_CONFIG_CHECK(c.inactivity_score_bias >= 1 && c.inactivity_score_bias <= (1 << 20));
+    POS_CONFIG_CHECK(c.inactivity_score_recovery_rate <= (1 << 20));
+    POS_CONFIG_CHECK(c.inactivity_penalty_quotient >= 1 && c.inactivity_penalty_quotient <= (UINT64_C(1) << 40));
+    POS_CONFIG_CHECK(c.min_slashing_penalty_quotient >= 1);
+    POS_CONFIG_CHECK(c.whistleblower_reward_quotient >= 1);
+    POS_CONFIG_CHECK(c.proportional_slashing_multiplier >= 1 && c.proportional_slashing_multiplier <= 1024);
+    POS_CONFIG_CHECK(c.min_per_epoch_churn_limit >= c.effective_balance_increment);
+    POS_CONFIG_CHECK(c.max_per_epoch_activation_exit_churn_limit >= c.effective_balance_increment);
+    POS_CONFIG_CHECK(c.churn_limit_quotient >= 1);
+    POS_CONFIG_CHECK(c.max_pending_deposits_per_epoch >= 1);
+    POS_CONFIG_CHECK(c.max_proposer_slashings <= 1024 && c.max_attester_slashings <= 1024 && c.max_voluntary_exits <= 1024);
+    POS_CONFIG_CHECK(c.max_attestations >= 1 && c.max_attestations <= 1024);
+    POS_CONFIG_CHECK(c.max_withdrawals_per_payload >= 1 && c.max_withdrawals_per_payload <= 1024);
+    POS_CONFIG_CHECK(c.max_validators_per_withdrawals_sweep >= 1);
+    POS_CONFIG_CHECK(c.min_partial_withdrawal >= 1);
+    // the round number is one byte of the shuffling hash input
+    POS_CONFIG_CHECK(c.shuffle_round_count >= 1 && c.shuffle_round_count <= 255);
+    POS_CONFIG_CHECK(c.proposer_score_boost <= 100);
+    POS_CONFIG_CHECK(c.attestation_due_bps >= 1 && c.attestation_due_bps < 10000);
+    POS_CONFIG_CHECK(c.maximum_clock_disparity_ms < c.seconds_per_slot * 1000);
+    return true;
+  }
+}

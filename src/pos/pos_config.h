@@ -1,0 +1,177 @@
+// Copyright (c) 2026, The Rapd Project
+//
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without modification, are
+// permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this list of
+//    conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice, this list
+//    of conditions and the following disclaimer in the documentation and/or other
+//    materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its contributors may be
+//    used to endorse or promote products derived from this software without specific
+//    prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+// THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+// STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+// THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+// The parameters of Rapd's proof of stake.
+//
+// The rules are the ones of Ethereum's consensus layer (ethereum/consensus-specs v1.7.2, the Fulu
+// rule set), without the parts that only exist for Ethereum's execution layer, light clients and
+// data availability. The names below are the names of that specification in lower case, so that
+// each rule can be compared with its source.
+//
+// What is different from Ethereum on purpose:
+//  - the reward. A validator that does its duties earns reward_numerator / reward_denominator
+//    (twice) of its staked amount per year. Ethereum's base reward, which falls with the square
+//    root of all stake, and its scaling by the share of validators that took part are not used;
+//  - a slot lasts as long as a Rapd block (300 seconds, Ethereum: 12), an epoch still has 32 slots.
+//    Ethereum's waiting times that are meant as hours or days are kept in hours and days, which
+//    makes them fewer epochs;
+//  - the coin amounts: 2,000,000 coins stand where Ethereum has 32 ETH;
+//  - one committee per slot. Ethereum splits the validators of a slot into up to 64 committees to
+//    spread the load of its gossip network, which Rapd does not have.
+
+namespace pos
+{
+  const uint64_t FAR_FUTURE_EPOCH = UINT64_MAX;
+  const uint64_t GENESIS_SLOT = 0;
+  const uint64_t GENESIS_EPOCH = 0;
+  const uint64_t JUSTIFICATION_BITS_LENGTH = 4;
+
+  // participation flags of an attestation (Altair)
+  const unsigned TIMELY_SOURCE_FLAG_INDEX = 0;
+  const unsigned TIMELY_TARGET_FLAG_INDEX = 1;
+  const unsigned TIMELY_HEAD_FLAG_INDEX = 2;
+  const unsigned PARTICIPATION_FLAG_COUNT = 3;
+
+  // The shares of the base reward. Ethereum: source 14, target 26, head 14, sync committee 2,
+  // proposer 8, of 64. Rapd has no sync committees; their 2 went to the target vote, the vote that
+  // finality is made of, so that the shares still add up to the whole base reward.
+  const uint64_t TIMELY_SOURCE_WEIGHT = 14;
+  const uint64_t TIMELY_TARGET_WEIGHT = 28;
+  const uint64_t TIMELY_HEAD_WEIGHT = 14;
+  const uint64_t PROPOSER_WEIGHT = 8;
+  const uint64_t WEIGHT_DENOMINATOR = 64;
+  const uint64_t PARTICIPATION_FLAG_WEIGHTS[PARTICIPATION_FLAG_COUNT] = {TIMELY_SOURCE_WEIGHT, TIMELY_TARGET_WEIGHT, TIMELY_HEAD_WEIGHT};
+
+  // signature domains
+  const uint32_t DOMAIN_BEACON_PROPOSER = 0;
+  const uint32_t DOMAIN_BEACON_ATTESTER = 1;
+  const uint32_t DOMAIN_RANDAO = 2;
+  const uint32_t DOMAIN_DEPOSIT = 3;
+  const uint32_t DOMAIN_VOLUNTARY_EXIT = 4;
+
+  // limits that keep a hostile block or message from making a node allocate without bound;
+  // none of them can be reached by a valid block
+  const uint64_t MAX_VALIDATORS_PER_SLOT = 1 << 22;
+  const uint64_t MAX_DEPOSITS_PER_BLOCK = 4096;
+
+  struct config
+  {
+    // identity of the network, part of every signature domain
+    unsigned char network_id[16];
+
+    // time
+    uint64_t seconds_per_slot;
+    uint64_t slots_per_epoch;
+    uint64_t min_seed_lookahead;
+    uint64_t max_seed_lookahead;
+    uint64_t min_attestation_inclusion_delay;
+    uint64_t min_epochs_to_inactivity_penalty;
+    uint64_t min_validator_withdrawability_delay;   // epochs
+    uint64_t shard_committee_period;                // epochs a validator has to be active before it may exit
+    uint64_t epochs_per_slashings_vector;
+    uint64_t epochs_per_historical_vector;          // RANDAO mixes kept
+    uint64_t slots_per_historical_root;             // block roots kept
+
+    // start of proof of stake
+    uint64_t deposit_start_height;                  // deposits count from this block height on; 0: proof of stake is off
+    uint64_t min_genesis_active_validator_count;
+
+    // amounts, in atomic units
+    uint64_t min_deposit_amount;
+    uint64_t min_activation_balance;
+    uint64_t max_effective_balance;
+    uint64_t effective_balance_increment;
+    uint64_t ejection_balance;
+    uint64_t hysteresis_quotient;
+    uint64_t hysteresis_downward_multiplier;
+    uint64_t hysteresis_upward_multiplier;
+
+    // reward: base reward of an epoch = effective balance * reward_numerator * seconds of an epoch
+    //         / (reward_denominator * seconds_per_year)
+    uint64_t reward_numerator;
+    uint64_t reward_denominator;
+    uint64_t seconds_per_year;
+    // no reward is paid that would lift the coins in existence above this
+    uint64_t max_supply;
+
+    // penalties
+    uint64_t inactivity_score_bias;
+    uint64_t inactivity_score_recovery_rate;
+    uint64_t inactivity_penalty_quotient;
+    uint64_t min_slashing_penalty_quotient;
+    uint64_t whistleblower_reward_quotient;
+    uint64_t proportional_slashing_multiplier;
+
+    // validator set changes
+    uint64_t min_per_epoch_churn_limit;                   // amount
+    uint64_t max_per_epoch_activation_exit_churn_limit;   // amount
+    uint64_t churn_limit_quotient;
+    uint64_t max_pending_deposits_per_epoch;
+
+    // block contents
+    uint64_t max_proposer_slashings;
+    uint64_t max_attester_slashings;
+    uint64_t max_attestations;
+    uint64_t max_voluntary_exits;
+    uint64_t max_withdrawals_per_payload;
+    uint64_t max_validators_per_withdrawals_sweep;
+    uint64_t min_partial_withdrawal;                // rewards are paid out once a validator has gathered this much
+
+    // shuffling
+    uint64_t shuffle_round_count;
+
+    // fork choice
+    uint64_t proposer_score_boost;          // percent of the stake of one slot
+    uint64_t attestation_due_bps;           // part of a slot after which validators attest
+    uint64_t maximum_clock_disparity_ms;
+
+    uint64_t seconds_per_epoch() const { return seconds_per_slot * slots_per_epoch; }
+    uint64_t epoch_at_slot(uint64_t slot) const { return slot / slots_per_epoch; }
+    uint64_t start_slot_at_epoch(uint64_t epoch) const { return epoch * slots_per_epoch; }
+    uint64_t activation_exit_epoch(uint64_t epoch) const { return epoch + 1 + max_seed_lookahead; }
+    bool enabled() const { return deposit_start_height != 0; }
+  };
+
+  // Ethereum's values with a 300 second slot.
+  config mainnet_config();
+  // Small numbers and short times for test chains (regtest), after the "minimal" preset of the specification.
+  config test_config();
+
+  // Sets fields of a configuration from a text of the form "name=value,name=value". Only used for
+  // test chains. Returns false and names the faulty part in err when a name is unknown or a value
+  // is not a number. The result is checked with check_config.
+  bool apply_config_overrides(config &c, const std::string &overrides, std::string &err);
+
+  // The relations between the values that the code relies on.
+  bool check_config(const config &c, std::string &err);
+}

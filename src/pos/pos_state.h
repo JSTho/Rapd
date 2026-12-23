@@ -1,0 +1,253 @@
+// Copyright (c) 2026, The Rapd Project
+//
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without modification, are
+// permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this list of
+//    conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice, this list
+//    of conditions and the following disclaimer in the documentation and/or other
+//    materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its contributors may be
+//    used to endorse or promote products derived from this software without specific
+//    prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+// THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+// STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+// THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+#include <stdexcept>
+#include "pos_types.h"
+#include "serialization/binary_utils.h"
+
+// The state of the proof of stake chain after a block, and the rules that lead from one state to
+// the next (Ethereum: the beacon state and its state transition function).
+
+namespace pos
+{
+  // The validators of each slot of one epoch, in the order that the bits of an attestation refer to.
+  struct epoch_committees
+  {
+    uint64_t epoch;
+    crypto::hash seed;
+    std::vector<uint64_t> shuffled;       // the validators that are active in the epoch, shuffled
+    uint64_t slots_per_epoch;
+
+    // the part of `shuffled` that is the committee of the slot: [first, last)
+    void slot_range(uint64_t slot, size_t &first, size_t &last) const
+    {
+      const uint64_t i = slot % slots_per_epoch;
+      first = (size_t)(shuffled.size() * i / slots_per_epoch);
+      last = (size_t)(shuffled.size() * (i + 1) / slots_per_epoch);
+    }
+  };
+
+  // Everything of a state but the validator registry.
+  struct state_core
+  {
+    uint64_t genesis_time;
+    crypto::hash genesis_root;            // id of the last block before proof of stake: slot 0, part of every signature domain
+    uint64_t genesis_supply;              // coins in existence at that block
+    uint64_t slot;
+    crypto::hash latest_block_root;
+    uint64_t latest_block_slot;
+    std::vector<crypto::hash> block_roots;        // ring: block_roots[slot % slots_per_historical_root]
+    std::vector<uint64_t> balances;
+    std::vector<crypto::hash> randao_mixes;       // ring: randao_mixes[epoch % epochs_per_historical_vector]
+    std::vector<uint64_t> slashings;              // ring: slashings[epoch % epochs_per_slashings_vector]
+    std::vector<uint8_t> previous_epoch_participation;
+    std::vector<uint8_t> current_epoch_participation;
+    uint8_t justification_bits;                   // bit n: the epoch n epochs ago is justified
+    checkpoint previous_justified_checkpoint;
+    checkpoint current_justified_checkpoint;
+    checkpoint finalized_checkpoint;
+    std::vector<uint64_t> inactivity_scores;
+    uint64_t next_withdrawal_index;
+    uint64_t next_withdrawal_validator_index;
+    uint64_t deposit_balance_to_consume;
+    uint64_t exit_balance_to_consume;
+    uint64_t earliest_exit_epoch;
+    std::vector<pending_deposit> pending_deposits;
+    std::vector<uint64_t> proposer_lookahead;     // the proposers of the slots of this epoch and the next
+    uint64_t rewards_paid;                        // all rewards ever credited; genesis_supply + rewards_paid <= max_supply
+
+    state_core(): genesis_time(0), genesis_root(crypto::null_hash), genesis_supply(0), slot(0), latest_block_root(crypto::null_hash), latest_block_slot(0),
+      justification_bits(0), next_withdrawal_index(0), next_withdrawal_validator_index(0), deposit_balance_to_consume(0), exit_balance_to_consume(0),
+      earliest_exit_epoch(0), rewards_paid(0) {}
+
+    BEGIN_SERIALIZE_OBJECT()
+      VARINT_FIELD(genesis_time)
+      FIELD(genesis_root)
+      VARINT_FIELD(genesis_supply)
+      VARINT_FIELD(slot)
+      FIELD(latest_block_root)
+      VARINT_FIELD(latest_block_slot)
+      FIELD(block_roots)
+      FIELD(balances)
+      FIELD(randao_mixes)
+      FIELD(slashings)
+      FIELD(previous_epoch_participation)
+      FIELD(current_epoch_participation)
+      FIELD(justification_bits)
+      FIELD(previous_justified_checkpoint)
+      FIELD(current_justified_checkpoint)
+      FIELD(finalized_checkpoint)
+      FIELD(inactivity_scores)
+      VARINT_FIELD(next_withdrawal_index)
+      VARINT_FIELD(next_withdrawal_validator_index)
+      VARINT_FIELD(deposit_balance_to_consume)
+      VARINT_FIELD(exit_balance_to_consume)
+      VARINT_FIELD(earliest_exit_epoch)
+      FIELD(pending_deposits)
+      FIELD(proposer_lookahead)
+      VARINT_FIELD(rewards_paid)
+    END_SERIALIZE()
+  };
+
+  struct state: public state_core
+  {
+    state(): m_validators_hash_valid(false) {}
+
+    const std::vector<validator> &validators() const { return m_validators.get(); }
+    // Every change of the registry goes through here.
+    std::vector<validator> &validators_mut() { m_validators_hash_valid = false; m_committees.clear(); return m_validators.mut(); }
+
+    uint64_t current_epoch(const config &c) const { return c.epoch_at_slot(slot); }
+    uint64_t previous_epoch(const config &c) const { const uint64_t e = current_epoch(c); return e > GENESIS_EPOCH ? e - 1 : e; }
+
+    // The commitment to the whole state that every block carries.
+    crypto::hash root() const;
+
+    // The whole state as bytes, and back. A state that was read back is checked for the sizes that
+    // the rules rely on, not for being a state that the rules can reach.
+    bool store(std::string &blob) const;
+    bool load(const std::string &blob, const config &c);
+
+    BEGIN_SERIALIZE_OBJECT()
+      FIELDS(*static_cast<state_core*>(this))
+      {
+        const bool saving = typename Archive<W>::is_saving();
+        std::vector<validator> &v = saving ? const_cast<std::vector<validator>&>(m_validators.get()) : validators_mut();
+        FIELD_N("validators", v)
+      }
+    END_SERIALIZE()
+
+    // The committees of the previous, the current or the next epoch.
+    std::shared_ptr<const epoch_committees> committees(uint64_t epoch, const config &c) const;
+
+  private:
+    friend void process_epoch(state &s, const config &c);
+    cow_vector<validator> m_validators;
+    mutable bool m_validators_hash_valid;
+    mutable crypto::hash m_validators_hash;
+    // committees of the epochs around the current one, computed when first asked for
+    mutable std::vector<std::shared_ptr<const epoch_committees>> m_committees;
+  };
+
+  // ---- hashing and signing ----
+
+  crypto::hash sha256(const void *data, size_t len);
+  crypto::hash sha256(const std::string &s);
+  template<typename T> crypto::hash hash_object(const T &object)
+  {
+    std::string blob;
+    if (!::serialization::dump_binary(const_cast<T&>(object), blob))
+      throw std::runtime_error("failed to serialize a proof of stake object");
+    return sha256(blob);
+  }
+  crypto::hash compute_domain(uint32_t domain_type, const config &c, const crypto::hash &genesis_root);
+  crypto::hash compute_signing_root(const crypto::hash &object_root, const crypto::hash &domain);
+
+  crypto::hash attestation_signing_root(const attestation_data &data, const config &c, const crypto::hash &genesis_root);
+  crypto::hash block_signing_root(const block_proposal &proposal, const config &c, const crypto::hash &genesis_root);
+  crypto::hash randao_signing_root(uint64_t epoch, const config &c, const crypto::hash &genesis_root);
+  crypto::hash voluntary_exit_signing_root(const voluntary_exit &exit, const config &c, const crypto::hash &genesis_root);
+  // deposits are signed before the chain has a first proof of stake block: the domain names the network only
+  crypto::hash deposit_signing_root(const bls_public_key &pubkey, const withdrawal_address &withdrawal, const config &c);
+  bool is_valid_deposit_signature(const deposit &d, const config &c);
+
+  // ---- arithmetic ----
+
+  uint64_t integer_squareroot(uint64_t n);
+  // floor(a * b / c) without overflow of the product; c > 0. The result must fit 64 bits.
+  uint64_t mul_div(uint64_t a, uint64_t b, uint64_t c);
+
+  // ---- shuffling ----
+
+  // The swap-or-not shuffle of the specification: element i of the result is where index i goes.
+  std::vector<uint64_t> compute_shuffled_permutation(uint64_t index_count, const crypto::hash &seed, const config &c);
+  uint64_t compute_shuffled_index(uint64_t index, uint64_t index_count, const crypto::hash &seed, const config &c);
+
+  // ---- reading a state ----
+
+  std::vector<uint64_t> get_active_validator_indices(const state &s, uint64_t epoch);
+  crypto::hash get_seed(const state &s, uint64_t epoch, uint32_t domain_type, const config &c);
+  uint64_t get_total_active_balance(const state &s, const config &c);
+  bool get_block_root_at_slot(const state &s, uint64_t slot, const config &c, crypto::hash &root);
+  bool get_block_root(const state &s, uint64_t epoch, const config &c, crypto::hash &root);
+  // the proposer of the state's slot
+  uint64_t get_beacon_proposer_index(const state &s, const config &c);
+  // the proposers of all slots of an epoch, drawn from the state as it is
+  std::vector<uint64_t> get_beacon_proposer_indices(const state &s, uint64_t epoch, const config &c);
+  // the committee of a slot of the previous, current or next epoch
+  bool get_beacon_committee(const state &s, uint64_t slot, const config &c, std::vector<uint64_t> &committee);
+  // the validators that an attestation's bits name, in rising order
+  bool get_attesting_indices(const state &s, const attestation &a, const config &c, std::vector<uint64_t> &indices);
+  bool is_valid_indexed_attestation(const state &s, const indexed_attestation &a, const config &c, bool verify_signature);
+  bool is_slashable_attestation_data(const attestation_data &d1, const attestation_data &d2);
+  // the base reward of an epoch: what a validator earns in it when it does every duty
+  uint64_t get_base_reward(const state &s, uint64_t index, const config &c);
+  uint64_t get_finality_delay(const state &s, const config &c);
+  bool is_in_inactivity_leak(const state &s, const config &c);
+  uint64_t get_balance_churn_limit(const state &s, const config &c);
+  uint64_t get_activation_exit_churn_limit(const state &s, const config &c);
+  // the payouts that the next block has to make
+  std::vector<withdrawal> get_expected_withdrawals(const state &s, const config &c);
+
+  // ---- the state transition ----
+
+  // The state at the start of proof of stake. `deposits` are all deposits made up to and including
+  // the block `genesis_root`, in chain order. Validators whose deposits reach the minimum stake
+  // are active from the first epoch.
+  state initialize_state(const crypto::hash &genesis_root, uint64_t genesis_time, uint64_t genesis_supply, const std::vector<deposit> &deposits, const config &c);
+  // how many validators of such a state would be active: proof of stake starts when this reaches the minimum
+  uint64_t count_genesis_validators(const std::vector<deposit> &deposits, const config &c);
+
+  // Moves the state forward to the given slot without a block (slot > s.slot).
+  bool process_slots(state &s, uint64_t slot, const config &c, std::string &err);
+  void process_epoch(state &s, const config &c);
+
+  // Applies a block to the state of its parent, moved to the block's slot. With verify false the
+  // signatures and the state root are taken as checked (blocks from the node's own database).
+  // `withdrawals`, if given, receives the payouts that the block's miner transaction has to make.
+  bool process_block(state &s, const block_info &b, const config &c, bool verify, std::vector<withdrawal> *withdrawals, std::string &err);
+  bool state_transition(state &s, const block_info &b, const config &c, bool verify, std::vector<withdrawal> *withdrawals, std::string &err);
+  // The state root that a block names: the root of the state after the block, taken with the
+  // field for the newest block's root set to zero. That root is the block's own id, which covers
+  // the state root that the block names, so it cannot be part of it. (Ethereum leaves the state
+  // root out of the block header that it keeps in the state for the same reason.)
+  crypto::hash state_root_for_block(state &s);
+
+  // Parts of the transition that the fork choice and the block producer use on their own.
+  void process_justification_and_finalization(state &s, const config &c);
+  bool process_attestation(state &s, const attestation &a, const config &c, bool verify, std::string &err);
+  bool process_proposer_slashing(state &s, const proposer_slashing &ps, const config &c, bool verify, std::string &err);
+  bool process_attester_slashing(state &s, const attester_slashing &as, const config &c, bool verify, std::string &err);
+  bool process_voluntary_exit(state &s, const signed_voluntary_exit &e, const config &c, bool verify, std::string &err);
+}

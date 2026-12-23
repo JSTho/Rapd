@@ -1484,7 +1484,7 @@ namespace nodetool
           return;
         }
 
-        pi = context.peer_id = rsp.node_data.peer_id;
+        context.peer_id = rsp.node_data.peer_id;
         context.m_rpc_port = rsp.node_data.rpc_port;
         context.support_flags = rsp.node_data.support_flags;
         const auto azone = context.m_remote_address.get_zone();
@@ -1503,6 +1503,7 @@ namespace nodetool
       {
         LOG_DEBUG_CC(context, " COMMAND_HANDSHAKE(AND CLOSE) INVOKED OK");
       }
+      pi = rsp.node_data.peer_id;
     }, std::chrono::milliseconds{P2P_DEFAULT_HANDSHAKE_INVOKE_TIMEOUT});
 
     if(r)
@@ -1741,22 +1742,22 @@ namespace nodetool
   }
 
   template<class t_payload_net_handler>
-  bool node_server<t_payload_net_handler>::check_connection_and_handshake_with_peer(const epee::net_utils::network_address& na, uint64_t last_seen_stamp)
+  std::optional<peerid_type> node_server<t_payload_net_handler>::check_connection_and_handshake_with_peer(const epee::net_utils::network_address& na, uint64_t last_seen_stamp)
   {
     network_zone& zone = m_network_zones.at(na.get_zone());
     if (zone.m_connect == nullptr)
-      return false;
+      return std::nullopt;
 
     peerid_type pi;
     boost::optional<p2p_connection_context> con;
     if (!connect_and_handshake_with_peer(zone, na, last_seen_stamp, white, true, pi, con))
-      return false;
+      return std::nullopt;
 
     zone.m_net_server.get_config_object().close(con->m_connection_id, false);
 
     LOG_DEBUG_CC(*con, "CONNECTION HANDSHAKED OK AND CLOSED.");
 
-    return true;
+    return pi;
   }
 
 #undef LOG_PRINT_CC_PRIORITY_NODE
@@ -3193,15 +3194,16 @@ namespace nodetool
       if (should_skip_connect_address(pe.adr, m_use_ipv6))
         continue;
 
-      if (!check_connection_and_handshake_with_peer(pe.adr, pe.last_seen))
+      const auto peer_id = check_connection_and_handshake_with_peer(pe.adr, pe.last_seen);
+      if (!peer_id)
       {
         zone.second.m_peerlist.remove_from_peer_gray(pe);
         LOG_PRINT_L2("PEER EVICTED FROM GRAY PEER LIST: address: " << pe.adr.host_str() << " Peer ID: " << peerid_to_string(pe.id));
       }
       else
       {
-        zone.second.m_peerlist.set_peer_just_seen(pe.id, pe.adr, pe.rpc_port);
-        LOG_PRINT_L2("PEER PROMOTED TO WHITE PEER LIST IP address: " << pe.adr.host_str() << " Peer ID: " << peerid_to_string(pe.id));
+        zone.second.m_peerlist.set_peer_just_seen(*peer_id, pe.adr, pe.rpc_port);
+        LOG_PRINT_L2("PEER PROMOTED TO WHITE PEER LIST IP address: " << pe.adr.host_str() << " Peer ID: " << peerid_to_string(*peer_id));
       }
     }
     return true;

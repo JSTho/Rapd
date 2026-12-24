@@ -36,6 +36,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <boost/multiprecision/cpp_int.hpp>
 #include "gtest/gtest.h"
 #include "cryptonote_config.h"
 #include "cryptonote_basic/connection_context.h"
@@ -306,10 +307,16 @@ namespace
     }
   };
 
+  // a * b / divisor, with room for the product (not every compiler has a type of its own for that)
+  uint64_t share_of(uint64_t a, uint64_t b, uint64_t divisor)
+  {
+    return (boost::multiprecision::uint128_t(a) * b / divisor).convert_to<uint64_t>();
+  }
+
   // what the reward rule gives a validator with this effective balance for one epoch of full duty
   uint64_t base_reward(const pos::config &c, uint64_t effective_balance)
   {
-    return (uint64_t)((unsigned __int128)effective_balance * (c.reward_numerator * c.seconds_per_epoch()) / (c.reward_denominator * c.seconds_per_year));
+    return share_of(effective_balance, c.reward_numerator * c.seconds_per_epoch(), c.reward_denominator * c.seconds_per_year);
   }
 }
 
@@ -927,7 +934,7 @@ TEST(pos_state, half_offline_leaks_until_the_chain_finalizes_again)
   ASSERT_EQ(sim.head.inactivity_scores[1], score + c.inactivity_score_bias);
   const uint64_t stake = c.min_activation_balance;
   const uint64_t base = base_reward(c, stake);
-  const uint64_t leak_penalty = (uint64_t)((unsigned __int128)stake * (score + c.inactivity_score_bias) / (c.inactivity_score_bias * c.inactivity_penalty_quotient));
+  const uint64_t leak_penalty = share_of(stake, score + c.inactivity_score_bias, c.inactivity_score_bias * c.inactivity_penalty_quotient);
   ASSERT_EQ(sim.head.balances[1], balance_offline - (base * 14 / 64 + base * 28 / 64) - leak_penalty);
   // Rapd's rule: those who do their duty are paid in a leak too
   ASSERT_GT(sim.head.rewards_paid, paid);

@@ -2459,7 +2459,22 @@ namespace nodetool
       return true;
     });
 
-    std::for_each(cncts.begin(), cncts.end(), [&](const typename local_connects_type::value_type& vl){do_peer_timed_sync(vl.first, vl.second);});
+    for(const auto& vl: cncts)
+    {
+      bool asked = false;
+      try
+      {
+        asked = do_peer_timed_sync(vl.first, vl.second);
+      }
+      catch(const std::exception& e)
+      {
+        LOG_WARNING_CC(vl.first, "COMMAND_TIMED_SYNC Failed: " << e.what());
+      }
+      // No answer comes that would take the mark back, and a marked peer is not asked again. (This node's
+      // database cannot be read now, for example.)
+      if(!asked)
+        zone.m_net_server.get_config_object().for_connection(vl.first.m_connection_id, [](p2p_connection_context& cntxt) { cntxt.m_in_timedsync = false; return true; });
+    }
 
     MDEBUG("FINISHED PEERLIST IDLE HANDSHAKE");
     return true;

@@ -35,6 +35,7 @@
 #pragma once
 
 #include <boost/program_options/variables_map.hpp>
+#include <exception>
 #include <map>
 #include <set>
 #include <string>
@@ -87,6 +88,7 @@ namespace cryptonote
     t_cryptonote_protocol_handler(t_core& rcore, nodetool::i_p2p_endpoint<connection_context>* p_net_layout, bool offline = false);
 
     BEGIN_INVOKE_MAP2(cryptonote_protocol_handler)
+      const nobody_waits_after_error guard(*this, context, command == NOTIFY_REQUEST_CHAIN::ID || command == NOTIFY_REQUEST_GET_OBJECTS::ID);
       HANDLE_NOTIFY_T2(NOTIFY_NEW_BLOCK, &cryptonote_protocol_handler::handle_notify_new_block)
       HANDLE_NOTIFY_T2(NOTIFY_NEW_TRANSACTIONS, &cryptonote_protocol_handler::handle_notify_new_transactions)
       HANDLE_NOTIFY_T2(NOTIFY_REQUEST_GET_OBJECTS, &cryptonote_protocol_handler::handle_request_get_objects)
@@ -143,6 +145,46 @@ namespace cryptonote
     bool is_busy_syncing();
 
   private:
+    // An error of this node's own can end the handling of a message or of a callback: its database cannot be
+    // read, for example. No end of the connection may be left waiting then for what does not come:
+    // - The peer has asked for something. The connection is closed, since the peer would soon hold it against
+    //   this node that it does not answer.
+    // - This node was about to ask the peer. Nothing would call the connection again. So it starts anew: it is
+    //   called in standby, what was asked of it is free for all peers, and nothing counts of what is known
+    //   about its peer's chain.
+    class nobody_waits_after_error final
+    {
+    public:
+      nobody_waits_after_error(t_cryptonote_protocol_handler& handler, cryptonote_connection_context& context, bool peer_waits = false)
+        : m_handler(handler), m_context(context), m_peer_waits(peer_waits), m_exceptions(std::uncaught_exceptions()) {}
+      ~nobody_waits_after_error()
+      {
+        if (std::uncaught_exceptions() > m_exceptions)
+          try { release(); } catch (...) { /* the first error is the one to report */ }
+      }
+      nobody_waits_after_error(const nobody_waits_after_error&) = delete;
+      nobody_waits_after_error& operator=(const nobody_waits_after_error&) = delete;
+    private:
+      void release()
+      {
+        if (m_context.m_state == cryptonote_connection_context::state_synchronizing && m_context.m_last_request_time.is_not_a_date_time())
+        {
+          m_handler.m_block_queue.flush_spans(m_context.m_connection_id);
+          m_context.m_requested_objects.clear();
+          m_context.m_needed_objects.clear();
+          m_context.m_last_response_height = 0;
+          m_context.m_last_known_hash = crypto::null_hash;
+          m_context.m_state = cryptonote_connection_context::state_standby;
+        }
+        if (m_peer_waits)
+          m_handler.drop_connection(m_context, false, false);
+      }
+      t_cryptonote_protocol_handler& m_handler;
+      cryptonote_connection_context& m_context;
+      const bool m_peer_waits;
+      const int m_exceptions;
+    };
+
     //----------------- commands handlers ----------------------------------------------
     int handle_notify_new_block(int command, NOTIFY_NEW_BLOCK::request& arg, cryptonote_connection_context& context);
     int handle_notify_new_transactions(int command, NOTIFY_NEW_TRANSACTIONS::request& arg, cryptonote_connection_context& context);

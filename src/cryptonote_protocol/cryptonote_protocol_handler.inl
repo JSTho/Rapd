@@ -134,20 +134,7 @@ namespace cryptonote
     CHECK_AND_ASSERT_MES_CC( context.m_callback_request_count > 0, false, "false callback fired, but context.m_callback_request_count=" << context.m_callback_request_count);
     --context.m_callback_request_count;
 
-    // An error of this node's own can end the work below: its database cannot be read, for example. The
-    // connection must not be left waiting then for an answer to a request that was never sent, since
-    // nothing would call it again. So it starts anew: it is called in standby, and nothing counts of what
-    // is known about its peer's chain.
-    const int exceptions = std::uncaught_exceptions();
-    const epee::scope_guard start_anew_after_error([&]() {
-      if(std::uncaught_exceptions() > exceptions && context.m_state == cryptonote_connection_context::state_synchronizing && context.m_last_request_time.is_not_a_date_time())
-      {
-        context.m_needed_objects.clear();
-        context.m_last_response_height = 0;
-        context.m_last_known_hash = crypto::null_hash;
-        context.m_state = cryptonote_connection_context::state_standby;
-      }
-    });
+    const nobody_waits_after_error guard(*this, context);
 
     uint32_t notified = true;
     if (context.m_idle_peer_notification.compare_exchange_strong(notified, not notified))
@@ -2610,6 +2597,8 @@ skip:
     if (m_ask_for_txpool_complement.compare_exchange_strong(val_expected, false))
     {
       bool requested = false;
+      // with only Tor or I2P peers connected, or if the pool cannot be read, ask again later
+      const epee::scope_guard ask_again([&]() { if (!requested) m_ask_for_txpool_complement = true; });
       m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
       {
         if (context.m_remote_address.get_zone() != epee::net_utils::zone::public_)
@@ -2627,9 +2616,6 @@ skip:
         requested = true;
         return false;
       });
-      // with only Tor or I2P peers connected, ask again once a public peer is there
-      if (!requested)
-        m_ask_for_txpool_complement = true;
     }
 
     return true;

@@ -1149,6 +1149,8 @@ namespace cryptonote
     bool m_pos_switching;                   // update_pos_head() is moving the chain
     bool m_pos_rebuild_needed;              // proof of stake blocks left the chain behind the fork choice's back
     bool m_pos_in_batch;                    // a database batch is open whose outcome m_batch_success tells
+    struct pos_reorg { uint64_t split_height; uint64_t height; uint64_t discarded; };
+    std::vector<pos_reorg> m_pos_reorgs;    // changes of branch that the operator's program is yet to be told of
     enum { pos_fail_block, pos_fail_missing_tx, pos_fail_internal } m_pos_fail_reason;  // why handle_block_to_main_chain last failed
     uint64_t m_pos_block_time;              // the timestamp of the proof of stake block that is being checked, or 0
     pos::checkpoint m_pos_pruned_checkpoint; // the final checkpoint that the fork choice was last pruned for
@@ -1492,13 +1494,22 @@ namespace cryptonote
     /**
      * @brief update_pos_head() in a database transaction of its own
      *
-     * If a write fails, the transaction is given up and the proof of stake state is worked out
-     * again from the database. To be called with the pool's and the chain's lock held and no
-     * batch open.
+     * If a write fails, or the transaction cannot be written at its end, nothing of it lasts and
+     * the proof of stake state is worked out again from the database. To be called with the pool's
+     * and the chain's lock held and no batch open.
      *
      * @return true if the chain's top block changed
      */
     bool update_pos_head_in_batch();
+
+    /**
+     * @brief tells the operator's program (--reorg-notify) of the changes that update_pos_head() made
+     *
+     * To be called when the database transaction that they were made in has ended.
+     *
+     * @param lasting whether the transaction was written: if not, the changes did not happen
+     */
+    void tell_pos_reorgs(bool lasting);
 
     /**
      * @brief lets go of the proof of stake blocks beside the main chain
@@ -1584,6 +1595,17 @@ namespace cryptonote
      * @return true unless start_height is greater than the current blockchain height
      */
     bool complete_timestamps_vector(uint64_t start_height, std::vector<uint64_t>& timestamps);
+
+    /**
+     * @brief works out again from the database what is held in memory about the chain's end
+     *
+     * For when a database transaction did not last: it was given up, or it could not be written at
+     * its end (a full disk, for example). Its blocks were not added, or not removed, after all, but
+     * the version and the weight limit of the next block, the pool's lists and the proof of stake
+     * state go by them. Does not throw. To be called with the pool's and the chain's lock held and
+     * no batch open.
+     */
+    void reload_after_lost_batch();
 
     /**
      * @brief calculate the block weight limit for the next block to be added

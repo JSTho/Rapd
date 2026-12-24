@@ -1661,7 +1661,16 @@ namespace cryptonote
   {
     if (!m_blockchain_storage.pos_started())
       return true;
-    m_blockchain_storage.pos_tick();
+    try
+    {
+      m_blockchain_storage.pos_tick();
+    }
+    catch (const std::exception &e)
+    {
+      // the database cannot be written, or not even read. The rest of the periodic work goes on
+      MERROR("Proof of stake: exception in the periodic work: " << e.what());
+      return true;
+    }
     // two blocks of one proposer for one slot, two votes of one validator that contradict each other
     std::vector<pos::proposer_slashing> proposer_slashings;
     std::vector<pos::attester_slashing> attester_slashings;

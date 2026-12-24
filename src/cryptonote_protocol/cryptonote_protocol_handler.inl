@@ -568,8 +568,16 @@ namespace cryptonote
       m_core.handle_incoming_tx(*tx_blob_it, tvc, true, true, false);
       if(tvc.m_verifivation_failed)
       {
-        LOG_PRINT_CCONTEXT_L1("Block verification failed: transaction verification failed, dropping connection");
-        drop_connection(context, false, false);
+        if (tvc.m_no_drop_offense)
+        {
+          // the database could not take it (a full disk, for example): nothing is wrong with what the peer sent
+          LOG_PRINT_CCONTEXT_L1("A transaction of the new block could not be added to the pool. The block is not taken");
+        }
+        else
+        {
+          LOG_PRINT_CCONTEXT_L1("Block verification failed: transaction verification failed, dropping connection");
+          drop_connection(context, false, false);
+        }
         m_core.cleanup_handle_incoming_blocks();
         m_core.resume_mine();
         return 1;
@@ -727,8 +735,17 @@ namespace cryptonote
             cryptonote::tx_verification_context tvc = AUTO_VAL_INIT(tvc);                        
             if(!m_core.handle_incoming_tx(tx_blob, tvc, true, true, false) || tvc.m_verifivation_failed)
             {
-              LOG_PRINT_CCONTEXT_L1("Block verification failed: transaction verification failed, dropping connection");
-              drop_connection(context, false, false);
+              if (tvc.m_no_drop_offense)
+              {
+                // the database could not take it (a full disk, for example): nothing is wrong with what the peer sent
+                LOG_PRINT_CCONTEXT_L1("A transaction of the new block could not be added to the pool. The block is not taken");
+                context.m_requested_objects.clear();
+              }
+              else
+              {
+                LOG_PRINT_CCONTEXT_L1("Block verification failed: transaction verification failed, dropping connection");
+                drop_connection(context, false, false);
+              }
               m_core.resume_mine();
               return 1;
             }

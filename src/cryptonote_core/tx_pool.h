@@ -197,6 +197,14 @@ namespace cryptonote
     bool init(size_t max_txpool_weight = 0);
 
     /**
+     * @brief reads the pool's lists in memory again from the database
+     *
+     * For when a change of the pool did not last because the database could not write it: the
+     * lists went by it already. Does not throw.
+     */
+    void reload();
+
+    /**
      * @brief attempts to save the transaction pool state to disk
      *
      * Currently fails (returns false) if the data directory from init()
@@ -544,6 +552,14 @@ namespace cryptonote
     void add_tx_to_transient_lists(const crypto::hash& txid, double fee, time_t receive_time, bool sensitive);
     void remove_tx_from_transient_lists(const cryptonote::sorted_tx_container::iterator& sorted_it, const crypto::hash& txid, bool sensitive);
     void track_removed_tx(const crypto::hash& txid, bool sensitive);
+
+    /**
+     * @brief takes a transaction out of the lists again that the database could not write
+     *
+     * Its key images would stay spent in memory otherwise: the transaction would be refused from then
+     * on, on its own as a double spend, and with the block that holds it as already there.
+     */
+    void forget_unwritten_tx(const transaction_prefix &tx, const crypto::hash &txid, bool sensitive);
 
     //TODO: confirm the below comments and investigate whether or not this
     //      is the desired behavior

@@ -693,12 +693,51 @@ void Blockchain::pop_blocks(uint64_t nblocks, const bool keep_txs)
   {
     LOG_ERROR("Error when popping blocks after processing " << i << " blocks: " << e.what());
     if (stop_batch)
+    {
       m_db->batch_abort();
+      reload_after_lost_batch();
+    }
     return;
   }
 
   if (stop_batch)
-    m_db->batch_stop();
+  {
+    try
+    {
+      m_db->batch_stop();
+    }
+    catch (const std::exception &e)
+    {
+      LOG_ERROR("The blocks could not be popped: " << e.what());
+      reload_after_lost_batch();
+      throw;
+    }
+  }
+}
+//------------------------------------------------------------------
+void Blockchain::reload_after_lost_batch()
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_tx_pool);
+  CRITICAL_REGION_LOCAL1(m_blockchain_lock);
+  MWARNING("A database transaction did not last. What is held in memory about the chain's end is worked out again from the database");
+  m_timestamps_and_difficulties_height = 0;
+  invalidate_block_template_cache();
+  m_pos_rebuild_needed = m_pos.enabled();
+  try
+  {
+    m_tx_pool.reload();
+    uint64_t bad_height;
+    if (m_pos_rebuild_needed && !rebuild_pos(bad_height))
+      MERROR("Failed to work out the proof of stake state again");
+    m_hardfork->reorganize_from_chain_height(m_db->height());
+    // after the hard fork state: the weight limit goes by the version
+    update_next_cumulative_weight_limit();
+  }
+  catch (const std::exception &e)
+  {
+    MERROR("Failed to work out again from the database what is held in memory: " << e.what());
+  }
 }
 //------------------------------------------------------------------
 // This function tells BlockchainDB to remove the top block from the
@@ -4195,31 +4234,48 @@ void Blockchain::check_against_checkpoints(const checkpoints& points, bool enfor
   CRITICAL_REGION_LOCAL(m_tx_pool);
   CRITICAL_REGION_LOCAL1(m_blockchain_lock);
   stop_batch = m_db->batch_start();
-  for (const auto& pt : pts)
+  bool all_checked = false;
+  try
   {
-    // if the checkpoint is for a block we don't have yet, move on
-    if (pt.first >= m_db->height())
+    for (const auto& pt : pts)
     {
-      continue;
-    }
+      // if the checkpoint is for a block we don't have yet, move on
+      if (pt.first >= m_db->height())
+      {
+        continue;
+      }
 
-    if (!points.check_block(pt.first, m_db->get_block_hash_from_height(pt.first)))
-    {
-      // if asked to enforce checkpoints, roll back to a couple of blocks before the checkpoint
-      if (enforce)
+      if (!points.check_block(pt.first, m_db->get_block_hash_from_height(pt.first)))
       {
-        LOG_ERROR("Local blockchain failed to pass a checkpoint, rolling back!");
-        std::list<block> empty;
-        rollback_blockchain_switching(empty, pt.first - 2);
-      }
-      else
-      {
-        LOG_ERROR("WARNING: local blockchain failed to pass a X-CASHPulse checkpoint, and you could be on a fork. You should either sync up from scratch, OR download a fresh blockchain bootstrap, OR enable checkpoint enforcing with the --enforce-dns-checkpointing command-line option");
+        // if asked to enforce checkpoints, roll back to a couple of blocks before the checkpoint
+        if (enforce)
+        {
+          LOG_ERROR("Local blockchain failed to pass a checkpoint, rolling back!");
+          std::list<block> empty;
+          rollback_blockchain_switching(empty, pt.first - 2);
+        }
+        else
+        {
+          LOG_ERROR("WARNING: local blockchain failed to pass a X-CASHPulse checkpoint, and you could be on a fork. You should either sync up from scratch, OR download a fresh blockchain bootstrap, OR enable checkpoint enforcing with the --enforce-dns-checkpointing command-line option");
+        }
       }
     }
+    all_checked = true;
+    if (stop_batch)
+      m_db->batch_stop();
   }
-  if (stop_batch)
-    m_db->batch_stop();
+  catch (const std::exception &e)
+  {
+    LOG_ERROR("Error when checking the chain against the checkpoints: " << e.what());
+    if (stop_batch)
+    {
+      // a batch that was left open would keep every other write waiting
+      if (!all_checked)
+        m_db->batch_abort();
+      reload_after_lost_batch();
+    }
+    throw;
+  }
 }
 //------------------------------------------------------------------
 // returns false if any of the checkpoints loading returns false.
@@ -4294,6 +4350,7 @@ void Blockchain::block_longhash_worker(uint64_t height, const std::vector<block>
 bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
 {
   bool success = false;
+  bool lasting = false;
 
   MTRACE("Blockchain::" << __func__);
   CRITICAL_REGION_BEGIN(m_blockchain_lock);
@@ -4302,23 +4359,29 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
   try
   {
     if (m_batch_success)
-      m_db->batch_stop();
-    else
     {
-      m_db->batch_abort();
-      // the blocks of the batch are gone from the database again
-      if (m_pos.enabled())
-        m_pos_rebuild_needed = true;
+      m_db->batch_stop();
+      lasting = true;
     }
+    else
+      m_db->batch_abort();
     success = true;
   }
   catch (const std::exception &e)
   {
     MERROR("Exception in cleanup_handle_incoming_blocks: " << e.what());
   }
+  // (without blocks no batch was opened)
+  const bool lost = m_pos_in_batch && !lasting;
   m_pos_in_batch = false;
+  tell_pos_reorgs(lasting);
 
-  if (m_pos_rebuild_needed)
+  if (lost)
+  {
+    // the blocks of the batch are not in the database after all
+    reload_after_lost_batch();
+  }
+  else if (m_pos_rebuild_needed)
   {
     try
     {

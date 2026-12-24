@@ -243,11 +243,17 @@ namespace cryptonote
           if (!insert_key_images(tx, id, kept_by_block))
             return false;
           add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.do_not_relay);
-          lock.commit();
+          if (!lock.commit())
+          {
+            forget_unwritten_tx(tx, id, meta.do_not_relay);
+            tvc.m_no_drop_offense = true;
+            return false;
+          }
         }
         catch (const std::exception &e)
         {
           MERROR("Error adding transaction to txpool: " << e.what());
+          tvc.m_no_drop_offense = true;
           return false;
         }
         tvc.m_verifivation_impossible = true;
@@ -288,11 +294,17 @@ namespace cryptonote
         if (!insert_key_images(tx, id, kept_by_block))
           return false;
         add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.do_not_relay);
-        lock.commit();
+        if (!lock.commit())
+        {
+          forget_unwritten_tx(tx, id, meta.do_not_relay);
+          tvc.m_no_drop_offense = true;
+          return false;
+        }
       }
       catch (const std::exception &e)
       {
         MERROR("internal error: error adding transaction to txpool: " << e.what());
+        tvc.m_no_drop_offense = true;
         return false;
       }
       tvc.m_added_to_pool = true;
@@ -382,6 +394,8 @@ namespace cryptonote
         if (!parse_and_validate_tx_prefix_from_blob(txblob, tx))
         {
           MERROR("Failed to parse tx from txpool");
+          lock.abort();
+          reload();
           return;
         }
         // remove first, in case this throws, so key images aren't removed
@@ -402,10 +416,13 @@ namespace cryptonote
       catch (const std::exception &e)
       {
         MERROR("Error while pruning txpool: " << e.what());
+        lock.abort();
+        reload();
         return;
       }
     }
-    lock.commit();
+    if (!lock.commit())
+      reload();
     if (changed)
       ++m_cookie;
     if (m_txpool_weight > bytes)
@@ -502,7 +519,11 @@ namespace cryptonote
       m_blockchain.remove_txpool_tx(id);
       reduce_txpool_weight(tx_weight);
       remove_transaction_keyimages(tx, id);
-      lock.commit();
+      if (!lock.commit())
+      {
+        reload();
+        return false;
+      }
     }
     catch (const std::exception &e)
     {
@@ -689,7 +710,8 @@ namespace cryptonote
           // ignore error
         }
       }
-      lock.commit();
+      if (!lock.commit())
+        reload();
       ++m_cookie;
     }
     return true;
@@ -1613,7 +1635,8 @@ namespace cryptonote
           // continue
         }
       }
-      lock.commit();
+      if (!lock.commit())
+        reload();
     }
     if (n_removed > 0)
       ++m_cookie;
@@ -1681,6 +1704,13 @@ namespace cryptonote
       MDEBUG("Removing tx " << txid << " from tx pool, but it was not found in the map of added txs");
     }
     track_removed_tx(txid, sensitive);
+  }
+  //---------------------------------------------------------------------------------
+  void tx_memory_pool::forget_unwritten_tx(const transaction_prefix &tx, const crypto::hash &txid, bool sensitive)
+  {
+    MERROR("Transaction " << txid << " is not added to the pool: the database could not write it");
+    remove_transaction_keyimages(tx, txid);
+    remove_tx_from_transient_lists(find_tx_in_sorted_container(txid), txid, sensitive);
   }
   //---------------------------------------------------------------------------------
   void tx_memory_pool::track_removed_tx(const crypto::hash& txid, bool sensitive)
@@ -1785,6 +1815,27 @@ namespace cryptonote
 
     // Ignore deserialization error
     return true;
+  }
+  //---------------------------------------------------------------------------------
+  void tx_memory_pool::reload()
+  {
+    CRITICAL_REGION_LOCAL(m_transactions_lock);
+    CRITICAL_REGION_LOCAL1(m_blockchain);
+    // what these hold may go by blocks that did not last either
+    m_input_cache.clear();
+    m_parsed_tx_cache.clear();
+    const uint64_t cookie = m_cookie;
+    try
+    {
+      if (!init(m_txpool_max_weight))
+        MERROR("Failed to read the transaction pool from the database");
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Failed to read the transaction pool from the database: " << e.what());
+    }
+    // init() starts to count anew, and whoever has looked at the cookie has to see a change
+    m_cookie = cookie + 1;
   }
 
   //---------------------------------------------------------------------------------

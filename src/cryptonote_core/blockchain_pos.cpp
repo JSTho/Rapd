@@ -97,7 +97,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   LOG_PRINT_L3("Blockchain::" << __func__);
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   bad_height = std::numeric_limits<uint64_t>::max();
-  m_pos_rebuild_needed = false;
+  m_pos_rebuild_needed = true;  // until it has worked: if it fails, it is tried again with the next block
   if (m_pos.started())
     m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
   m_pos.reset();
@@ -106,7 +106,10 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   // the fork choice starts again from the main chain alone
   drop_pos_side_blocks();
   if (!m_pos.enabled())
+  {
+    m_pos_rebuild_needed = false;
     return true;
+  }
 
   const uint64_t now_ms = pos_now_ms();
   m_db->block_txn_start(true);
@@ -124,6 +127,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
       {
         MERROR("The block at height " << h << " is a proof of stake block, and proof of stake has not started at that height");
         bad_height = h;
+        m_pos_rebuild_needed = false;
         return true;
       }
       std::vector<transaction> txs;
@@ -184,6 +188,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
     MERROR("Failed to work out the proof of stake state: " << e.what());
     return false;
   }
+  m_pos_rebuild_needed = false;
   m_pos_started = m_pos.started();
   if (m_pos.started())
   {
@@ -363,12 +368,7 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
       m_batch_success = false;
     }
     else
-    {
-      m_pos_rebuild_needed = true;
-      uint64_t bad_height;
-      rebuild_pos(bad_height);
-      m_hardfork->reorganize_from_chain_height(m_db->height());
-    }
+      reload_after_lost_batch();
   }
   if (!moved || (m_pos_in_batch && !m_batch_success))
   {
@@ -576,20 +576,33 @@ bool Blockchain::update_pos_head()
     }
   }
 
-  // The operator's program for reorganisations. A branch that turned out to be invalid may have
+  // For the operator's program for reorganisations. A branch that turned out to be invalid may have
   // been left again: what counts is where the chain differs from the one before this call.
-  const std::shared_ptr<tools::Notify> reorg_notify = m_reorg_notify;
-  if (reorg_notify && !left.empty())
+  if (!left.empty())
   {
     const uint64_t height = m_db->height();
     uint64_t split_height = old_height - left.size();
     while (split_height < old_height && split_height < height && m_db->get_block_hash_from_height(split_height) == left[old_height - 1 - split_height])
       ++split_height;
     if (split_height < old_height)
-      reorg_notify->notify("%s", std::to_string(split_height).c_str(), "%h", std::to_string(height).c_str(),
-          "%n", std::to_string(height - split_height).c_str(), "%d", std::to_string(old_height - split_height).c_str(), NULL);
+      m_pos_reorgs.push_back({split_height, height, old_height - split_height});
+    // (in a database transaction: when that is written)
+    if (!m_pos_in_batch)
+      tell_pos_reorgs(true);
   }
   return changed;
+}
+//------------------------------------------------------------------
+void Blockchain::tell_pos_reorgs(bool lasting)
+{
+  std::vector<pos_reorg> reorgs;
+  reorgs.swap(m_pos_reorgs);
+  const std::shared_ptr<tools::Notify> reorg_notify = m_reorg_notify;
+  if (!lasting || !reorg_notify)
+    return;
+  for (const pos_reorg &r: reorgs)
+    reorg_notify->notify("%s", std::to_string(r.split_height).c_str(), "%h", std::to_string(r.height).c_str(),
+        "%n", std::to_string(r.height - r.split_height).c_str(), "%d", std::to_string(r.discarded).c_str(), NULL);
 }
 //------------------------------------------------------------------
 bool Blockchain::get_pos_fee_amount(size_t median_weight, size_t block_weight, uint64_t fee, uint64_t already_generated_coins, uint8_t version, uint64_t height, uint64_t &fee_amount, uint64_t &base_reward) const
@@ -694,38 +707,37 @@ bool Blockchain::update_pos_head_in_batch()
         m_batch_success = false;
       }
       else
-      {
-        m_pos_rebuild_needed = true;
-        uint64_t bad_height;
-        rebuild_pos(bad_height);
-        m_hardfork->reorganize_from_chain_height(m_db->height());
-      }
+        reload_after_lost_batch();
       return true;
     }
     return changed;
   }
   m_pos_in_batch = was_in_batch;
-  if (failed || !m_batch_success)
+  bool lasting = false;
+  try
   {
-    // What the transaction holds is not to be kept: a block that was written in part, or a
-    // chain that was moved halfway. The database stays as it was before this call, and the
-    // proof of stake state is worked out from it again.
-    try
-    {
+    // After a failure what the transaction holds is not to be kept: a block that was written in
+    // part, or a chain that was moved halfway.
+    if (failed || !m_batch_success)
       m_db->batch_abort();
-    }
-    catch (const std::exception &e)
+    else
     {
-      MERROR("Proof of stake: failed to give up the database transaction: " << e.what());
+      m_db->batch_stop();
+      lasting = true;
     }
-    m_batch_success = true;
-    m_pos_rebuild_needed = true;
-    uint64_t bad_height;
-    rebuild_pos(bad_height);
-    m_hardfork->reorganize_from_chain_height(m_db->height());
+  }
+  catch (const std::exception &e)
+  {
+    MERROR("Proof of stake: the database transaction could not be ended as it should: " << e.what());
+  }
+  m_batch_success = true;
+  tell_pos_reorgs(lasting);
+  if (!lasting)
+  {
+    // the database is as it was before this call
+    reload_after_lost_batch();
     return true;
   }
-  m_db->batch_stop();
   return changed;
 }
 //------------------------------------------------------------------

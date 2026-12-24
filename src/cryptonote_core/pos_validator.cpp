@@ -27,9 +27,13 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <boost/filesystem.hpp>
 #ifndef _WIN32
@@ -94,6 +98,39 @@ namespace cryptonote
       }
       if (close(fd) != 0)
         return false;
+      if (tools::replace_file(tmp, file))
+        return false;
+      // The new name is an entry of the directory, and only what the directory holds on the disk
+      // survives a power failure: without this the old file could be back afterwards.
+      std::string dir = boost::filesystem::path(file).parent_path().string();
+      if (dir.empty())
+        dir = ".";
+      // From here on the file is the new one whatever this function answers, so only what
+      // may have gone wrong with the disk is a failure. Where the system does not let a
+      // directory be synced at all (it cannot be opened for reading, or its file system has no
+      // such operation), nothing more can be done and nothing is wrong with the file.
+      bool synced = false, cannot_sync = false;
+      const int dir_fd = open(dir.c_str(), O_RDONLY);
+      if (dir_fd < 0)
+      {
+        cannot_sync = errno == EACCES;
+      }
+      else
+      {
+        synced = fsync(dir_fd) == 0;
+        if (!synced)
+          cannot_sync = errno == EINVAL || errno == EBADF || errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENOSYS;
+        close(dir_fd);
+      }
+      if (cannot_sync)
+      {
+        static std::atomic<bool> said(false);
+        if (!said.exchange(true))
+        {
+          MWARNING("The directory " << dir << " cannot be synced to the disk: after a power failure " << file << " may be as it was before it was last written");
+        }
+      }
+      return synced || cannot_sync;
 #else
       FILE *f = fopen(tmp.c_str(), "wb");
       if (!f)
@@ -101,8 +138,36 @@ namespace cryptonote
       const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size() && fflush(f) == 0 && _commit(_fileno(f)) == 0;
       if (fclose(f) != 0 || !ok)
         return false;
+      if (tools::replace_file(tmp, file))
+        return false;
+      // the same for the file under its new name: the file system writes its log of the renaming with it
+      f = fopen(file.c_str(), "rb+");
+      if (f)
+      {
+        _commit(_fileno(f));
+        fclose(f);
+      }
+      return true;
 #endif
-      return !tools::replace_file(tmp, file);
+    }
+
+    // a number of a protection file: decimal digits and nothing else
+    bool parse_record_number(const std::string &text, uint64_t &value)
+    {
+      if (text.empty() || text.size() > 20)
+        return false;
+      uint64_t v = 0;
+      for (char ch: text)
+      {
+        if (ch < '0' || ch > '9')
+          return false;
+        const uint64_t digit = (uint64_t)(ch - '0');
+        if (v > (std::numeric_limits<uint64_t>::max() - digit) / 10)
+          return false;
+        v = v * 10 + digit;
+      }
+      value = v;
+      return true;
     }
   }
   //------------------------------------------------------------------
@@ -250,17 +315,15 @@ namespace cryptonote
     return true;
   }
   //------------------------------------------------------------------
-  bool pos_validator::load_protection()
+  bool pos_validator::read_protection_file(const std::string &file, std::vector<protection_record> &records, std::string &err)
   {
-    if (!boost::filesystem::exists(m_protection_file))
-    {
-      MWARNING("Validator keys: " << m_protection_file << " does not exist yet. If these keys have signed before, on this or another computer, wait for two final epochs before running them here.");
+    records.clear();
+    if (!boost::filesystem::exists(file))
       return true;
-    }
-    std::ifstream in(m_protection_file);
+    std::ifstream in(file);
     if (!in)
     {
-      MERROR("Validator keys: cannot open " << m_protection_file);
+      err = "cannot open " + file;
       return false;
     }
     std::string line;
@@ -268,62 +331,142 @@ namespace cryptonote
     while (std::getline(in, line))
     {
       ++n;
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+        line.pop_back();
       if (line.empty() || line[0] == '#')
         continue;
       std::istringstream ss(line);
-      std::string pubkey_hex, proposal, source, target;
-      pos::bls_public_key pubkey;
-      if (!(ss >> pubkey_hex >> proposal >> source >> target) || pubkey_hex.size() != 2 * sizeof(pubkey) || !epee::string_tools::hex_to_pod(pubkey_hex, pubkey))
+      std::string pubkey_hex, proposal, source, target, more;
+      protection_record r;
+      r.proposed = false;
+      r.last_proposal_slot = 0;
+      r.attested = false;
+      r.last_source_epoch = 0;
+      r.last_target_epoch = 0;
+      bool ok = (bool)(ss >> pubkey_hex >> proposal >> source >> target) && !(ss >> more);
+      ok = ok && pubkey_hex.size() == 2 * sizeof(r.pubkey) && epee::string_tools::hex_to_pod(pubkey_hex, r.pubkey);
+      if (ok && proposal != "-")
       {
-        MERROR("Validator keys: " << m_protection_file << ", line " << n << " cannot be read. Nothing is signed with a record that cannot be trusted.");
+        r.proposed = true;
+        ok = parse_record_number(proposal, r.last_proposal_slot);
+      }
+      // a vote has a source and a target: both are there or neither is
+      if (ok && (source != "-" || target != "-"))
+      {
+        r.attested = true;
+        ok = parse_record_number(source, r.last_source_epoch) && parse_record_number(target, r.last_target_epoch);
+      }
+      if (!ok)
+      {
+        err = file + ", line " + std::to_string(n) + " cannot be read";
+        records.clear();
         return false;
       }
-      try
+      bool merged = false;
+      for (protection_record &o: records)
       {
-        for (key_entry &k: m_keys)
+        if (!(o.pubkey == r.pubkey))
+          continue;
+        // Two lines for one key (two files put together, say): whatever either of them rules
+        // out stays ruled out.
+        if (r.proposed)
         {
-          if (!(k.pubkey == pubkey))
-            continue;
-          if (proposal != "-")
-          {
-            k.proposed = true;
-            k.last_proposal_slot = std::stoull(proposal);
-          }
-          if (target != "-")
-          {
-            k.attested = true;
-            k.last_source_epoch = std::stoull(source);
-            k.last_target_epoch = std::stoull(target);
-          }
+          o.last_proposal_slot = o.proposed ? std::max(o.last_proposal_slot, r.last_proposal_slot) : r.last_proposal_slot;
+          o.proposed = true;
         }
+        if (r.attested)
+        {
+          o.last_source_epoch = o.attested ? std::max(o.last_source_epoch, r.last_source_epoch) : r.last_source_epoch;
+          o.last_target_epoch = o.attested ? std::max(o.last_target_epoch, r.last_target_epoch) : r.last_target_epoch;
+          o.attested = true;
+        }
+        merged = true;
       }
-      catch (const std::exception &)
+      if (!merged)
+        records.push_back(r);
+    }
+    if (in.bad() || !in.eof())
+    {
+      err = "cannot read " + file + " to its end";
+      records.clear();
+      return false;
+    }
+    return true;
+  }
+  //------------------------------------------------------------------
+  bool pos_validator::write_protection_file(const std::string &file, const std::vector<protection_record> &records)
+  {
+    std::ostringstream ss;
+    ss << "# Rapd validator slashing protection: public key, newest slot with a signed block, newest source and target epoch of a signed vote\n";
+    for (const protection_record &r: records)
+    {
+      ss << epee::string_tools::pod_to_hex(r.pubkey) << ' ';
+      if (r.proposed)
+        ss << r.last_proposal_slot;
+      else
+        ss << '-';
+      if (r.attested)
+        ss << ' ' << r.last_source_epoch << ' ' << r.last_target_epoch;
+      else
+        ss << " - -";
+      ss << '\n';
+    }
+    return write_file_durably(file, ss.str(), false);
+  }
+  //------------------------------------------------------------------
+  bool pos_validator::load_protection()
+  {
+    if (!boost::filesystem::exists(m_protection_file))
+    {
+      MWARNING("Validator keys: " << m_protection_file << " does not exist yet. If these keys have signed before, on this or another computer, wait for two final epochs before running them here.");
+      return true;
+    }
+    std::vector<protection_record> records;
+    std::string err;
+    if (!read_protection_file(m_protection_file, records, err))
+    {
+      MERROR("Validator keys: " << err << ". Nothing is signed with a record that cannot be trusted.");
+      return false;
+    }
+    m_other_records.clear();
+    for (const protection_record &r: records)
+    {
+      bool mine = false;
+      for (key_entry &k: m_keys)
       {
-        MERROR("Validator keys: " << m_protection_file << ", line " << n << " cannot be read. Nothing is signed with a record that cannot be trusted.");
-        return false;
+        if (!(k.pubkey == r.pubkey))
+          continue;
+        k.proposed = r.proposed;
+        k.last_proposal_slot = r.last_proposal_slot;
+        k.attested = r.attested;
+        k.last_source_epoch = r.last_source_epoch;
+        k.last_target_epoch = r.last_target_epoch;
+        mine = true;
       }
+      // what a key that is not here now has signed is kept for the day it is here again
+      if (!mine)
+        m_other_records.push_back(r);
     }
     return true;
   }
   //------------------------------------------------------------------
   bool pos_validator::save_protection() const
   {
-    std::ostringstream ss;
-    ss << "# Rapd validator slashing protection: public key, newest slot with a signed block, newest source and target epoch of a signed vote\n";
+    std::vector<protection_record> records;
+    records.reserve(m_keys.size() + m_other_records.size());
     for (const key_entry &k: m_keys)
     {
-      ss << epee::string_tools::pod_to_hex(k.pubkey) << ' ';
-      if (k.proposed)
-        ss << k.last_proposal_slot;
-      else
-        ss << '-';
-      if (k.attested)
-        ss << ' ' << k.last_source_epoch << ' ' << k.last_target_epoch;
-      else
-        ss << " - -";
-      ss << '\n';
+      protection_record r;
+      r.pubkey = k.pubkey;
+      r.proposed = k.proposed;
+      r.last_proposal_slot = k.last_proposal_slot;
+      r.attested = k.attested;
+      r.last_source_epoch = k.last_source_epoch;
+      r.last_target_epoch = k.last_target_epoch;
+      records.push_back(r);
     }
-    return write_file_durably(m_protection_file, ss.str(), false);
+    records.insert(records.end(), m_other_records.begin(), m_other_records.end());
+    return write_protection_file(m_protection_file, records);
   }
   //------------------------------------------------------------------
   std::vector<pos::bls_public_key> pos_validator::get_public_keys() const
@@ -578,7 +721,14 @@ namespace cryptonote
     // Never a second vote for an epoch, and never one that reaches back before an earlier
     // vote's source: with both rules no two votes of a key can contradict each other.
     std::vector<duty> allowed;
-    const std::vector<key_entry> before = m_keys;
+    struct vote_record
+    {
+      key_entry *key;
+      bool attested;
+      uint64_t last_source_epoch;
+      uint64_t last_target_epoch;
+    };
+    std::vector<vote_record> before;
     for (const duty &d: duties)
     {
       key_entry &k = *d.key;
@@ -595,6 +745,7 @@ namespace cryptonote
             << "), a vote with source " << k.last_source_epoch << " and target " << k.last_target_epoch << " was already signed");
         continue;
       }
+      before.push_back({&k, k.attested, k.last_source_epoch, k.last_target_epoch});
       k.attested = true;
       k.last_source_epoch = data.source.epoch;
       k.last_target_epoch = data.target.epoch;
@@ -604,7 +755,13 @@ namespace cryptonote
       return;
     if (!save_protection())
     {
-      m_keys = before;
+      // (only what was changed is put back: other threads read the keys)
+      for (auto it = before.rbegin(); it != before.rend(); ++it)
+      {
+        it->key->attested = it->attested;
+        it->key->last_source_epoch = it->last_source_epoch;
+        it->key->last_target_epoch = it->last_target_epoch;
+      }
       MERROR("Validator keys: cannot write " << m_protection_file << ": no vote is signed in slot " << slot);
       return;
     }

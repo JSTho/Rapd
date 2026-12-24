@@ -76,6 +76,7 @@ set(unit_tests_sources
   parse_amount.cpp
   pos.cpp
   pos_tx.cpp
+  pos_validator.cpp
   random.cpp
   serialization.cpp
   sha256.cpp

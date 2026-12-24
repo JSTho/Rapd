@@ -48,8 +48,10 @@
 // the newest epochs that it signed a vote for. A signature is only made after the file has
 // been written, and never for a slot or an epoch that is not newer than the recorded one: that
 // way a validator cannot commit the offences that are punished by slashing (two blocks for one
-// slot, two votes for one epoch, a vote that surrounds another), not even after a crash. The
-// price is that a key must never be used by two nodes at the same time.
+// slot, two votes for one epoch, a vote that surrounds another), not even after a crash or a
+// power failure. The price is that a key must never be used by two nodes at the same time.
+// The record of a key that is not in the key file (any more) stays in the protection file: the
+// key may come back.
 
 namespace cryptonote
 {
@@ -78,6 +80,25 @@ namespace cryptonote
     // adds a new key to the file (creating it, readable by its owner only) and returns it
     static bool add_key_to_file(const std::string &file, pos::bls_secret_key &key, pos::bls_public_key &pubkey, std::string &err);
 
+    // What a key has signed: a line of a protection file.
+    struct protection_record
+    {
+      pos::bls_public_key pubkey;
+      bool proposed;                // a block was signed
+      uint64_t last_proposal_slot;
+      bool attested;                // a vote was signed
+      uint64_t last_source_epoch;
+      uint64_t last_target_epoch;
+    };
+    // Reads a protection file: one record for each key that it names. Where it has several lines
+    // for a key they are taken together, each number being the newest of them. A file that
+    // does not exist gives no records. False if the file cannot be read to its end or holds a
+    // line that is not a record: nothing may be signed on a record that cannot be trusted.
+    static bool read_protection_file(const std::string &file, std::vector<protection_record> &records, std::string &err);
+    // Writes a protection file so that after a crash or a power failure it holds either what it
+    // held before or the given records.
+    static bool write_protection_file(const std::string &file, const std::vector<protection_record> &records);
+
   private:
     struct key_entry
     {
@@ -100,6 +121,7 @@ namespace cryptonote
     std::string m_key_file;
     std::string m_protection_file;
     std::vector<key_entry> m_keys;
+    std::vector<protection_record> m_other_records;     // of keys that are not in the key file
     boost::thread m_thread;
     std::atomic<bool> m_stop;
     bool m_running;

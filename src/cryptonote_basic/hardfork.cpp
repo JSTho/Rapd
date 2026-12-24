@@ -32,6 +32,7 @@
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "blockchain_db/blockchain_db.h"
 #include "hardfork.h"
+#include "scope_guard.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
 #define XCASH_DEFAULT_LOG_CATEGORY "hardfork"
@@ -257,7 +258,10 @@ bool HardFork::reorganize_from_block_height(uint64_t height)
   if (height >= db.height())
     return false;
 
-  bool stop_batch = db.batch_start();
+  const bool stop_batch = db.batch_start();
+  // An error in between must not leave the batch open: every later write would wait for its end, and it never comes.
+  bool worked_out = false;
+  const epee::scope_guard give_batch_up([&]() { if (stop_batch && !worked_out) db.batch_abort(); });
 
   versions.clear();
 
@@ -285,6 +289,7 @@ bool HardFork::reorganize_from_block_height(uint64_t height)
     add(db.get_block_from_height(h), h);
   }
 
+  worked_out = true;
   if (stop_batch)
     db.batch_stop();
 
@@ -301,11 +306,9 @@ bool HardFork::reorganize_from_chain_height(uint64_t height)
 bool HardFork::rescan_from_block_height(uint64_t height)
 {
   CRITICAL_REGION_LOCAL(lock);
-  db.block_txn_start(true);
-  if (height >= db.height()) {
-    db.block_txn_stop();
+  const db_rtxn_guard rtxn_guard(db);
+  if (height >= db.height())
     return false;
-  }
 
   versions.clear();
 
@@ -327,8 +330,6 @@ bool HardFork::rescan_from_block_height(uint64_t height)
   if (voted > current_fork_index) {
     current_fork_index = voted;
   }
-
-  db.block_txn_stop();
 
   return true;
 }

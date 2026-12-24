@@ -52,7 +52,7 @@ public:
   virtual void batch_stop() override {}
   virtual void batch_abort() override {}
   virtual void set_batch_transactions(bool) override {}
-  virtual void block_txn_start(bool readonly=false) override {}
+  virtual bool block_txn_start(bool readonly=false) override { return false; }
   virtual void block_txn_stop() override {}
   virtual void block_txn_abort() override {}
   virtual void drop_hard_fork_info() override {}

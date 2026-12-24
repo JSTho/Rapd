@@ -338,4 +338,56 @@ TYPED_TEST(BlockchainDBTest, RetrieveBlockData)
   ASSERT_HASH_EQ(get_block_hash(this->m_blocks[1]), hashes[1]);
 }
 
+// A thread that looks at the chain through one object sees it as it was when the object was made, and goes on with the
+// chain as it is when the object has gone
+TYPED_TEST(BlockchainDBTest, AViewEndsWithItsGuard)
+{
+  boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+  std::string dirPath = tempPath.string();
+
+  this->set_prefix(dirPath);
+
+  ASSERT_NO_THROW(this->m_db->open(dirPath));
+  this->get_filenames();
+  this->init_hard_fork();
+
+  const auto add = [this](size_t i) {
+    std::thread([&]() { EXPECT_NO_THROW(this->m_db->add_block(this->m_blocks[i], t_sizes[i], t_diffs[i], t_coins[i], this->m_txs[i])); }).join();
+  };
+  {
+    db_rtxn_guard guard(*this->m_db);
+    ASSERT_EQ(0, this->m_db->height());
+    add(0);
+    ASSERT_EQ(0, this->m_db->height());
+    {
+      const db_rtxn_guard inner(*this->m_db);
+    }
+    // (the inner one has ended nothing)
+    ASSERT_EQ(0, this->m_db->height());
+    guard.stop();
+    ASSERT_EQ(1, this->m_db->height());
+  }
+  try
+  {
+    const db_rtxn_guard guard(*this->m_db);
+    ASSERT_EQ(1, this->m_db->height());
+    add(1);
+    throw std::runtime_error("an error");
+  }
+  catch (const std::runtime_error&) {}
+  ASSERT_EQ(2, this->m_db->height());
+
+  // in a batch the thread sees what it writes, with or without
+  block b;
+  ASSERT_TRUE(this->m_db->batch_start());
+  {
+    const db_rtxn_guard guard(*this->m_db);
+    this->m_db->pop_block(b, NULL);
+    ASSERT_EQ(1, this->m_db->height());
+  }
+  ASSERT_EQ(1, this->m_db->height());
+  this->m_db->batch_abort();
+  ASSERT_EQ(2, this->m_db->height());
+}
+
 }  // anonymous namespace

@@ -3339,14 +3339,13 @@ void BlockchainLMDB::block_rtxn_stop() const
   memset(&m_tinfo->m_ti_rflags, 0, sizeof(m_tinfo->m_ti_rflags));
 }
 
-void BlockchainLMDB::block_txn_start(bool readonly)
+bool BlockchainLMDB::block_txn_start(bool readonly)
 {
   if (readonly)
   {
     MDB_txn *mtxn;
-	mdb_txn_cursors *mcur;
-	block_rtxn_start(&mtxn, &mcur);
-    return;
+    mdb_txn_cursors *mcur;
+    return block_rtxn_start(&mtxn, &mcur);
   }
 
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
@@ -3376,8 +3375,10 @@ void BlockchainLMDB::block_txn_start(bool readonly)
         mdb_txn_reset(m_tinfo->m_ti_rtxn);
       memset(&m_tinfo->m_ti_rflags, 0, sizeof(m_tinfo->m_ti_rflags));
     }
+    return true;
   } else if (m_writer != boost::this_thread::get_id())
     throw0(DB_ERROR_TXN_START((std::string("Attempted to start new write txn when batch txn already exists in ")+__FUNCTION__).c_str()));
+  return false;
 }
 
 void BlockchainLMDB::block_txn_stop()

@@ -296,7 +296,7 @@ public:
   void batch_stop() override;
   void batch_abort() override;
 
-  void block_txn_start(bool readonly) override;
+  bool block_txn_start(bool readonly) override;
   void block_txn_stop() override;
   void block_txn_abort() override;
   bool block_rtxn_start(MDB_txn **mtxn, mdb_txn_cursors **mcur) const;

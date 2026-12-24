@@ -738,7 +738,12 @@ public:
    */
   virtual void set_batch_transactions(bool) = 0;
 
-  virtual void block_txn_start(bool readonly=false) = 0;
+  /**
+   * @brief starts a transaction for a block, or one that only reads (see db_rtxn_guard)
+   *
+   * @return true if this call has started one, false if the thread had one already
+   */
+  virtual bool block_txn_start(bool readonly=false) = 0;
   virtual void block_txn_stop() = 0;
   virtual void block_txn_abort() = 0;
 
@@ -1612,6 +1617,34 @@ public:
   mutable epee::critical_section m_synchronization_lock;  //!< A lock, currently for when BlockchainLMDB needs to resize the backing db file
 
 };  // class BlockchainDB
+
+/**
+ * @brief shows the thread one and the same state of the database for as long as the object lives
+ *
+ * The transaction that does this ends with the object, also if an exception leaves the code in between.
+ * One that is left open goes on showing its thread the state of that moment, whatever is written after it.
+ * If the thread has a transaction already, the object does nothing: that one ends with whoever started it.
+ */
+class db_rtxn_guard
+{
+public:
+  explicit db_rtxn_guard(BlockchainDB &db): m_db(db), m_started(db.block_txn_start(true)) {}
+  ~db_rtxn_guard() { try { stop(); } catch (...) { /* nothing was written in it */ } }
+  db_rtxn_guard(const db_rtxn_guard&) = delete;
+  db_rtxn_guard &operator=(const db_rtxn_guard&) = delete;
+
+  void stop()
+  {
+    if (!m_started)
+      return;
+    m_started = false;
+    m_db.block_txn_stop();
+  }
+
+private:
+  BlockchainDB &m_db;
+  bool m_started;
+};
 
 BlockchainDB *new_db();
 

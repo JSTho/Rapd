@@ -136,8 +136,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   }
 
   const uint64_t now_ms = pos_now_ms();
-  m_db->block_txn_start(true);
-  const epee::scope_guard txn_guard([this]() { m_db->block_txn_stop(); });
+  const db_rtxn_guard rtxn_guard(*m_db);
   const uint64_t height = m_db->height();
   uint64_t h = m_pos.config().deposit_start_height;
   uint64_t replayed = 0;

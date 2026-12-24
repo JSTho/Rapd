@@ -492,7 +492,7 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
      m_db->set_batch_transactions(true);
   }
 
-  m_db->block_txn_start(true);
+  db_rtxn_guard rtxn_guard(*m_db);
   // check how far behind we are
   uint64_t top_block_timestamp = m_db->get_top_block_timestamp();
   uint64_t timestamp_diff = time(NULL) - top_block_timestamp;
@@ -513,7 +513,7 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
 #endif
 
   MINFO("Blockchain initialized. last block: " << m_db->height() - 1 << ", " << epee::misc_utils::get_time_interval_string(timestamp_diff) << " time ago, current difficulty: " << get_difficulty_for_next_block());
-  m_db->block_txn_stop();
+  rtxn_guard.stop();
 
   uint64_t num_popped_blocks = 0;
   while (!m_db->is_read_only())
@@ -899,7 +899,7 @@ bool Blockchain::get_short_chain_history(std::list<crypto::hash>& ids, uint64_t&
   if(!sz)
     return true;
 
-  m_db->block_txn_start(true);
+  const db_rtxn_guard rtxn_guard(*m_db);
   bool genesis_included = false;
   uint64_t current_back_offset = 1;
   while(current_back_offset < sz)
@@ -926,7 +926,6 @@ bool Blockchain::get_short_chain_history(std::list<crypto::hash>& ids, uint64_t&
   {
     ids.push_back(m_db->get_block_hash_from_height(0));
   }
-  m_db->block_txn_stop();
 
   return true;
 }
@@ -1490,7 +1489,7 @@ void Blockchain::get_last_n_blocks_weights(std::vector<size_t>& weights, size_t 
   if(h == 0)
     return;
 
-  m_db->block_txn_start(true);
+  const db_rtxn_guard rtxn_guard(*m_db);
   // add weight of last <count> blocks to vector <weights> (or less, if blockchain size < count)
   size_t start_offset = h - std::min<size_t>(h, count);
   weights.reserve(weights.size() + h - start_offset);
@@ -1498,7 +1497,6 @@ void Blockchain::get_last_n_blocks_weights(std::vector<size_t>& weights, size_t 
   {
     weights.push_back(m_db->get_block_weight(i));
   }
-  m_db->block_txn_stop();
 }
 //------------------------------------------------------------------
 uint64_t Blockchain::get_current_cumulative_block_weight_limit() const
@@ -1976,7 +1974,7 @@ bool Blockchain::handle_get_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, NO
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
-  m_db->block_txn_start(true);
+  const db_rtxn_guard rtxn_guard(*m_db);
   rsp.current_blockchain_height = get_current_blockchain_height();
   std::vector<std::pair<cryptonote::blobdata,block>> blocks;
   get_blocks(arg.blocks, blocks, rsp.missed_ids);
@@ -2003,7 +2001,6 @@ bool Blockchain::handle_get_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, NO
       // as done below if any standalone transactions were requested
       // and missed.
       rsp.missed_ids.insert(rsp.missed_ids.end(), missed_tx_ids.begin(), missed_tx_ids.end());
-      m_db->block_txn_stop();
       return false;
     }
 
@@ -2011,7 +2008,6 @@ bool Blockchain::handle_get_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, NO
     e.block = std::move(bl.first);
   }
 
-  m_db->block_txn_stop();
   return true;
 }
 //------------------------------------------------------------------
@@ -2175,14 +2171,13 @@ bool Blockchain::find_blockchain_supplement(const std::list<crypto::hash>& qbloc
     return false;
   }
 
-  m_db->block_txn_start(true);
+  const db_rtxn_guard rtxn_guard(*m_db);
   // make sure that the last block in the request's block list matches
   // the genesis block
   auto gen_hash = m_db->get_block_hash_from_height(0);
   if(qblock_ids.back() != gen_hash)
   {
     MCERROR("net.p2p", "Client sent wrong NOTIFY_REQUEST_CHAIN: genesis block mismatch: " << std::endl << "id: " << qblock_ids.back() << ", " << std::endl << "expected: " << gen_hash);
-	m_db->block_txn_abort();
     return false;
   }
 
@@ -2200,11 +2195,9 @@ bool Blockchain::find_blockchain_supplement(const std::list<crypto::hash>& qbloc
     catch (const std::exception& e)
     {
       MWARNING("Non-critical error trying to find block by hash in BlockchainDB, hash: " << *bl_it);
-	  m_db->block_txn_abort();
       return false;
     }
   }
-  m_db->block_txn_stop();
 
   // this should be impossible, as we checked that we share the genesis block,
   // but just in case...
@@ -2352,7 +2345,7 @@ bool Blockchain::find_blockchain_supplement(const std::list<crypto::hash>& qbloc
     return false;
   }
 
-  m_db->block_txn_start(true);
+  const db_rtxn_guard rtxn_guard(*m_db);
   current_height = get_current_blockchain_height();
   size_t count = 0;
   hashes.reserve(std::min((size_t)(current_height - start_height), (size_t)BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT));
@@ -2361,7 +2354,6 @@ bool Blockchain::find_blockchain_supplement(const std::list<crypto::hash>& qbloc
     hashes.push_back(m_db->get_block_hash_from_height(i));
   }
 
-  m_db->block_txn_stop();
   return true;
 }
 
@@ -2423,21 +2415,10 @@ bool Blockchain::find_blockchain_supplement(const uint64_t req_start_block, cons
   }
 
   CHECK_AND_ASSERT_MES(total_height > start_height, false, "chain height expected to be higher than start block");
-  m_db->block_txn_start(true);
+  const db_rtxn_guard rtxn_guard(*m_db);
   blocks.reserve(std::min(std::min(max_count, (size_t)10000), (size_t)(total_height - start_height)));
   // the tx count cap (round 2's port of upstream 1eb14af1a) is applied inside get_blocks_from
-  bool r = false;
-  try
-  {
-    r = m_db->get_blocks_from(start_height, 3, max_count, COMMAND_RPC_GET_BLOCKS_FAST_MAX_TX_COUNT, FIND_BLOCKCHAIN_SUPPLEMENT_MAX_SIZE, blocks, pruned, get_miner_tx_hash);
-  }
-  catch (...)
-  {
-    m_db->block_txn_stop();
-    throw;
-  }
-  m_db->block_txn_stop();
-  CHECK_AND_ASSERT_MES(r, false, "Error getting blocks");
+  CHECK_AND_ASSERT_MES(m_db->get_blocks_from(start_height, 3, max_count, COMMAND_RPC_GET_BLOCKS_FAST_MAX_TX_COUNT, FIND_BLOCKCHAIN_SUPPLEMENT_MAX_SIZE, blocks, pruned, get_miner_tx_hash), false, "Error getting blocks");
   return true;
 }
 //------------------------------------------------------------------
@@ -3665,14 +3646,13 @@ bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash&
   m_pos_fail_reason = pos_fail_block;
 
   MINFO("=== DEBUG: handle_block_to_main_chain START ===");
-  m_db->block_txn_start(true);
+  db_rtxn_guard rtxn_guard(*m_db);
   MINFO("=== DEBUG: after block_txn_start ===");
   if(bl.prev_id != get_tail_id())
   {
     MERROR_VER("Block with id: " << id << std::endl << "has wrong prev_id: " << bl.prev_id << std::endl << "expected: " << get_tail_id());
     bvc.m_verifivation_failed = true;
 leave:
-    m_db->block_txn_stop();
     return false;
   }
   MINFO("=== DEBUG: after prev_id check ===");
@@ -4046,7 +4026,7 @@ leave:
   if(precomputed)
     block_processing_time += m_fake_pow_calc_time;
 
-  m_db->block_txn_stop();
+  rtxn_guard.stop();
   TIME_MEASURE_START(addblock);
   uint64_t new_height = 0;
   if (!bvc.m_verifivation_failed)
@@ -4152,26 +4132,18 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
   crypto::hash id = get_block_hash(bl);
   CRITICAL_REGION_LOCAL(m_tx_pool);//to avoid deadlock lets lock tx_pool for whole add/reorganize process
   CRITICAL_REGION_LOCAL1(m_blockchain_lock);
-  m_db->block_txn_start(true);
-  // If anything below throws, release the read txn (otherwise it stays open in this thread and
-  // pins an old DB snapshot) and drop the block template tx check cache, as the error returns
+  // If anything below throws, drop the block template tx check cache, as the error returns
   // below do. What was written until then is a part of a block at most: the batch is given up.
   // The exception itself still reaches the caller unchanged.
-  struct add_new_block_rtxn_guard
-  {
-    BlockchainDB *db;
-    std::vector<crypto::hash> &txs_check;
-    bool &batch_success;
-    const int exceptions;
-    bool active;
-    add_new_block_rtxn_guard(BlockchainDB *d, std::vector<crypto::hash> &c, bool &s): db(d), txs_check(c), batch_success(s), exceptions(std::uncaught_exceptions()), active(true) {}
-    ~add_new_block_rtxn_guard()
+  const int exceptions = std::uncaught_exceptions();
+  const epee::scope_guard give_up_after_error([&]() {
+    if (std::uncaught_exceptions() > exceptions)
     {
-      if (active) { try { db->block_txn_stop(); } catch (...) {} txs_check.clear(); }
-      if (std::uncaught_exceptions() > exceptions) { txs_check.clear(); batch_success = false; }
+      m_blocks_txs_check.clear();
+      m_batch_success = false;
     }
-    void stop() { active = false; db->block_txn_stop(); }
-  } rtxn_guard(m_db, m_blocks_txs_check, m_batch_success);
+  });
+  db_rtxn_guard rtxn_guard(*m_db);
   if(have_block(id))
   {
     LOG_PRINT_L3("block with id = " << id << " already exists");

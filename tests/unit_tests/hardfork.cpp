@@ -29,6 +29,7 @@
 // Parts of this file are originally copyright (c) 2012-2013 The Cryptonote developers
 
 #include <algorithm>
+#include <limits>
 #include "gtest/gtest.h"
 
 #include "blockchain_db/blockchain_db.h"
@@ -357,6 +358,70 @@ TEST(reorganize, Changed)
   for (int hh = 0; hh < 15; ++hh) {
     ASSERT_EQ(hf.get(hh), expected_versions_new[hh]);
   }
+}
+
+// The database can fail while the table is worked out anew. A batch that stays open after that would let nobody write any more, and
+// a view of the database would stay as it is.
+TEST(reorganize, an_error_of_the_database_leaves_nothing_open)
+{
+  struct failing_db: public TestDB
+  {
+    virtual bool batch_start(uint64_t = 0, uint64_t = 0) override { return !open && (open = true); }
+    virtual void batch_stop() override { open = false; ++written; }
+    virtual void batch_abort() override { open = false; ++given_up; }
+    virtual bool block_txn_start(bool) override { ++views; return true; }
+    virtual void block_txn_stop() override { --views; }
+    virtual block get_block_from_height(const uint64_t &height) const override
+    {
+      if (height == unreadable)
+        throw DB_ERROR("the disk gives an error");
+      return TestDB::get_block_from_height(height);
+    }
+    bool open = false;
+    int written = 0, given_up = 0, views = 0;
+    uint64_t unreadable = std::numeric_limits<uint64_t>::max();
+  };
+  failing_db db;
+  HardFork hf(db, 1, 0, 1, 1, 4, 100);
+  ASSERT_TRUE(hf.add_fork(1, 0, 0));
+  ASSERT_TRUE(hf.add_fork(4, 2, 1));
+  hf.init();
+  for (uint64_t h = 0; h < 12; ++h) {
+    db.add_block(mkblock(hf, h, h < 2 ? 1 : 4), 0, 0, 0, 0, crypto::hash());
+    ASSERT_TRUE(hf.add(db.get_block_from_height(h), h));
+  }
+
+  db.written = db.given_up = 0;
+  for (const uint64_t unreadable : {3, 7, 11})
+  {
+    db.unreadable = unreadable;
+    EXPECT_THROW(hf.reorganize_from_block_height(5), DB_ERROR);
+    EXPECT_FALSE(db.open);
+  }
+  EXPECT_EQ(db.written, 0);
+  EXPECT_EQ(db.given_up, 3);
+
+  // (when a node starts it only reads)
+  HardFork at_start(db, 1, 0, 1, 1, 4, 100);
+  ASSERT_TRUE(at_start.add_fork(1, 0, 0));
+  ASSERT_TRUE(at_start.add_fork(4, 2, 1));
+  EXPECT_THROW(at_start.init(), DB_ERROR);
+  EXPECT_EQ(db.views, 0);
+
+  // a batch of the caller stays the caller's
+  db.open = true;
+  EXPECT_THROW(hf.reorganize_from_block_height(5), DB_ERROR);
+  EXPECT_TRUE(db.open);
+  db.open = false;
+
+  db.unreadable = std::numeric_limits<uint64_t>::max();
+  EXPECT_TRUE(hf.reorganize_from_block_height(5));
+  EXPECT_FALSE(db.open);
+  EXPECT_EQ(db.written, 1);
+  EXPECT_EQ(db.given_up, 3);
+  EXPECT_EQ(db.views, 0);
+  EXPECT_EQ(hf.get(5), 1);
+  EXPECT_EQ(hf.get(6), 4);
 }
 
 TEST(voting, threshold)

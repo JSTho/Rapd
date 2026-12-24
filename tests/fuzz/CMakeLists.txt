@@ -190,6 +190,21 @@ set_property(TARGET block_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
+xcash_add_minimal_executable(pos_fuzz_tests pos.cpp fuzzer.cpp)
+target_link_libraries(pos_fuzz_tests
+  PRIVATE
+    cryptonote_core
+    pos
+    p2p
+    epee
+    device
+    ${CMAKE_THREAD_LIBS_INIT}
+    ${EXTRA_LIBRARIES}
+    $ENV{LIB_FUZZING_ENGINE})
+set_property(TARGET pos_fuzz_tests
+  PROPERTY
+    FOLDER "tests")
+
 xcash_add_minimal_executable(transaction_fuzz_tests transaction.cpp fuzzer.cpp)
 target_link_libraries(transaction_fuzz_tests
   PRIVATE

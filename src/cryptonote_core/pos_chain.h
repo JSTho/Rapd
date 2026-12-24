@@ -30,7 +30,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -55,8 +57,8 @@
 // first block from that height on after which the validators with a full stake number at least
 // config.min_genesis_active_validator_count is the "anchor": the last block of the old kind. Its
 // id is the root that proof of stake starts from (slot 0), its timestamp the start of time for
-// the slots, the coins in existence at it the supply that the rewards add to. Every later block
-// is a proof of stake block (HF_VERSION_ETH_POS).
+// the slots, the chain's count of the coins issued up to it the figure that the rewards add to.
+// Every later block is a proof of stake block (HF_VERSION_ETH_POS).
 
 namespace cryptonote
 {
@@ -78,9 +80,14 @@ namespace cryptonote
     {
       accepted,         // new and valid: kept, and to be passed on to other nodes
       known,            // nothing new in it
-      later,            // cannot be checked yet (it names a block that is not known here)
-      stale,            // too old to matter
-      invalid
+      later,            // cannot be checked yet (it names a block that is not known here), or
+                        // there is no room for it now
+      stale,            // too old to matter, or nothing that this node can use
+      refused,          // not valid as the chain looks from here (a validator that is not known
+                        // here, an exit that is not due). Another node may see it differently,
+                        // so it is held against nobody
+      invalid           // no node can take it: it contradicts itself, breaks a rule that does
+                        // not depend on the chain's state, or is not signed by its signer
     };
 
     struct anchor_info
@@ -100,6 +107,8 @@ namespace cryptonote
       crypto::hash parent;
       pos::withdrawal_address proposer_address;       // the block's transaction fees go here
       std::vector<pos::withdrawal> withdrawals;       // the payouts that the block has to make
+      uint64_t arrival;                               // counts the blocks in the order in which they were taken in here
+      block_meta(): slot(0), proposer_index(0), parent(crypto::null_hash), arrival(0) { memset(&proposer_address, 0, sizeof(proposer_address)); }
     };
 
     pos_chain();
@@ -162,12 +171,25 @@ namespace cryptonote
     // Forgets a block and its descendants (its transactions turned out not to be valid). Returns
     // the forgotten blocks.
     std::vector<crypto::hash> forget_block(const crypto::hash &id);
+    // A proposer that signs many blocks for one slot must not fill the node's memory: of the
+    // blocks of one proposer for one slot only a few are kept. Gives the blocks to let go of
+    // after the block `id` was taken in: blocks of its proposer for its slot, never `id` itself,
+    // never the fork choice's head, never a block that another block was built on and never one
+    // that `keep` says yes to (the caller names the blocks of its main chain that way). Of the
+    // others the ones that count least for the choice of the head go first, and of those the
+    // ones that came last.
+    std::vector<crypto::hash> get_surplus_blocks(const crypto::hash &id, const std::function<bool(const crypto::hash&)> &keep) const;
+    // Lets go of a valid block that no block was built on. Unlike with forget_block(), what the
+    // fork choice learned from the block stays learned, and the block is taken like any new
+    // block when it comes again (it does when the network builds on it). False if the block is
+    // not known or has a block built on it.
+    bool evict_block(const crypto::hash &id);
     // Forgets what does not descend from the final checkpoint. Only to be called when the final
     // checkpoint's block is on the main chain. Returns the forgotten blocks.
     std::vector<crypto::hash> prune();
 
     // ---- votes, exits and proofs of offences, from the network and from this node ----
-    message_result add_attestation(const pos::attestation &a, uint64_t now_ms, std::string &err);
+    message_result add_attestation(const pos::single_attestation &vote, uint64_t now_ms, std::string &err);
     message_result add_voluntary_exit(const pos::signed_voluntary_exit &e, uint64_t now_ms, std::string &err);
     message_result add_proposer_slashing(const pos::proposer_slashing &ps, uint64_t now_ms, std::string &err);
     message_result add_attester_slashing(const pos::attester_slashing &as, uint64_t now_ms, std::string &err);
@@ -175,6 +197,10 @@ namespace cryptonote
     // for one slot, two votes of one validator that contradict each other) and that have not
     // been handed out yet: to be passed on to other nodes.
     void take_new_proofs(std::vector<pos::proposer_slashing> &proposer_slashings, std::vector<pos::attester_slashing> &attester_slashings);
+    // Votes from the network that came before their block and were taken in when the block was
+    // there, and that have not been handed out yet: to be passed on to other nodes, like a vote
+    // that add_attestation() accepts.
+    void take_late_votes(std::vector<pos::single_attestation> &votes);
     // what waits to be put into a block
     void get_pool(std::vector<pos::attestation> &attestations, std::vector<pos::signed_voluntary_exit> &exits, std::vector<pos::proposer_slashing> &proposer_slashings, std::vector<pos::attester_slashing> &attester_slashings) const;
 
@@ -184,6 +210,13 @@ namespace cryptonote
       exits = m_exit_pool.size();
       proofs = m_proposer_slashing_pool.size() + m_attester_slashing_pool.size();
     }
+    // the votes that wait for their block or for their slot (how many of them are not checked
+    // yet), and the memory they take
+    size_t pending_vote_count() const { return m_pending_votes.size() + m_unchecked_votes.size(); }
+    size_t unchecked_vote_count() const { return m_unchecked_votes.size(); }
+    size_t pending_vote_bytes() const { return m_pending_bytes + m_unchecked_votes.size() * sizeof(pos::single_attestation); }
+    // how often prepare_block() made a copy of the validators' state
+    uint64_t block_states_made() const { return m_block_states_made; }
 
     // ---- for validators and for questions about the chain ----
     const pos::fork_choice *fork_choice() const { return m_fc.get(); }
@@ -220,12 +253,13 @@ namespace cryptonote
       std::vector<pos::attester_slashing> attester_slashings;
     };
 
+    // a vote that the fork choice cannot count yet: one that a block carries, or one from the
+    // network that went through its whole check and is recorded and in the pool
     struct pending_vote
     {
       pos::attestation a;
       bool from_block;
       crypto::hash block;       // the block that carries it, if from_block
-      bool checked;             // the signature was checked when the vote arrived
     };
 
     // the single votes for one text, added up
@@ -250,14 +284,30 @@ namespace cryptonote
       pos::bls_signature signature;
     };
 
+    // who joined the chain of a block without another block, up to an epoch
+    struct joined_validators
+    {
+      uint64_t epoch;
+      std::map<uint64_t, pos::bls_public_key> keys;     // by the validators' numbers
+    };
+
     void start(uint64_t now_ms);
+    // The key of the validator that a block on top of `parent` names as its proposer, checked
+    // before anything else of the block; null if there is no such validator. (Whether the slot is
+    // that validator's is another question.)
+    const pos::bls_public_key *get_proposer_key(const crypto::hash &parent, const pos::state &parent_state, uint64_t index, uint64_t epoch);
     void retry_pending_votes();
-    void queue_vote(const pending_vote &v);
+    void queue_vote(const pos::attestation &a, const crypto::hash *including_block);
+    // The whole check of one validator's vote from the network. `later`: it cannot be checked
+    // yet. `accepted`: it is checked, recorded and in the pool; `a` is then the vote in the form
+    // in which blocks carry votes, and `counted` says whether the fork choice counts it already
+    // (it takes a vote when the vote's slot is over).
+    message_result take_vote(const pos::single_attestation &vote, pos::attestation &a, bool &counted, std::string &err);
+    message_result take_proposer_slashing(const pos::proposer_slashing &ps, bool is_new_proof, std::string &err);
+    message_result take_attester_slashing(const pos::attester_slashing &as, bool is_new_proof, std::string &err);
     void note_votes(const pos::attestation_data &data, const std::vector<uint64_t> &indices, const pos::bls_signature &signature);
     void note_proposal(uint64_t slot, uint64_t proposer_index, const crypto::hash &id, const pos::bls_signature &signature);
     void pool_vote(const pos::attestation &a);
-    bool pool_proposer_slashing(const pos::proposer_slashing &ps, bool is_new_proof);
-    bool pool_attester_slashing(const pos::attester_slashing &as, bool is_new_proof);
     void clean_pools();
     std::shared_ptr<const pos::state> head_state() const;
 
@@ -270,6 +320,7 @@ namespace cryptonote
 
     std::unique_ptr<pos::fork_choice> m_fc;
     std::unordered_map<crypto::hash, prepared_block> m_prepared;
+    std::unordered_map<crypto::hash, joined_validators> m_joined;    // by the block; for this epoch
     std::unordered_map<crypto::hash, block_meta> m_meta;
 
     // replay after a restart: the state after the newest replayed block, and the blocks from the
@@ -277,11 +328,21 @@ namespace cryptonote
     std::shared_ptr<const pos::state> m_replay_state;
     std::deque<replayed_block> m_replay;
 
+    uint64_t m_now_ms;                          // the time that on_tick() was last called with
     uint64_t m_last_tick_slot;
     uint64_t m_last_clean_epoch;
+    uint64_t m_block_counter;                   // for block_meta::arrival
+    // The votes that wait. The ones that are known to be signed (checked here, or carried by a
+    // block) wait for their slot to end or for their block; the ones from the network that could
+    // not be checked yet, which anybody can make up, wait apart from them.
     std::deque<pending_vote> m_pending_votes;
-    std::unordered_set<crypto::hash> m_seen_votes;
-    std::deque<crypto::hash> m_seen_votes_order;
+    size_t m_pending_bytes;
+    std::deque<pos::single_attestation> m_unchecked_votes;
+    bool m_pending_ready;                       // the last pass over the waiting votes stopped at its limit
+    uint64_t m_pending_retry_ms;                // when the last pass was
+    uint64_t m_vote_signature_checks;           // counts the signatures that take_vote() checked
+    uint64_t m_block_states_made;               // counts the states that prepare_block() copied
+    std::vector<pos::single_attestation> m_late_votes;
     std::map<uint64_t, epoch_votes> m_votes;                                  // by target epoch
     std::map<uint64_t, std::map<uint64_t, seen_proposal>> m_proposals;       // by slot, then proposer
 

@@ -38,6 +38,9 @@
 #include <vector>
 #include "gtest/gtest.h"
 #include "cryptonote_config.h"
+#include "cryptonote_basic/connection_context.h"
+#include "cryptonote_protocol/cryptonote_protocol_defs.h"
+#include "storages/portable_storage_template_helper.h"
 #include "pos/pos_state.h"
 #include "pos/fork_choice.h"
 #include "pos_vectors.h"
@@ -2088,6 +2091,58 @@ TEST(pos_config, the_length_of_a_year_is_bounded)
   ASSERT_FALSE(pos::check_config(c, err));
   c.seconds_per_year = c.seconds_per_epoch() - 1;
   ASSERT_FALSE(pos::check_config(c, err));
+}
+
+TEST(pos_p2p, the_limits_for_messages_between_nodes_fit_together)
+{
+  // (a copy of the number: the class has no definition of it for a reference to bind to)
+  ASSERT_EQ((int)cryptonote::NOTIFY_POS_MESSAGES::ID, 2050);
+  // what a node takes in one notification
+  ASSERT_EQ(cryptonote::cryptonote_connection_context::get_max_bytes(cryptonote::NOTIFY_POS_MESSAGES::ID), (size_t)P2P_POS_NOTIFICATION_MAX_SIZE);
+  // what a node sends in one: about a megabyte of messages, or one message alone if it is
+  // larger than that. Both leave room for the packing.
+  ASSERT_LE((size_t)P2P_POS_NOTIFICATION_RELAY_SIZE, (size_t)P2P_POS_MESSAGE_MAX_SIZE);
+  ASSERT_LE(2 * (size_t)P2P_POS_MESSAGE_MAX_SIZE, (size_t)P2P_POS_NOTIFICATION_MAX_SIZE);
+  // the packing of a message is a few bytes: the most messages of one notification, each with
+  // 16 bytes of it, are still less than what is left
+  const size_t most = (size_t)P2P_POS_NOTIFICATION_MAX_VOTES + (size_t)P2P_POS_NOTIFICATION_MAX_EXITS + 2 * (size_t)P2P_POS_NOTIFICATION_MAX_PROOFS;
+  ASSERT_LE((size_t)P2P_POS_MESSAGE_MAX_SIZE + 16 * most + 4096, (size_t)P2P_POS_NOTIFICATION_MAX_SIZE);
+}
+
+TEST(pos_p2p, a_vote_travels_with_the_number_of_its_validator)
+{
+  pos::single_attestation vote;
+  vote.attester_index = 300;
+  vote.data.slot = 77;
+  vote.data.beacon_block_root = tag_hash("block");
+  vote.data.source = pos::checkpoint(1, tag_hash("source"));
+  vote.data.target = pos::checkpoint(2, tag_hash("target"));
+  memset(vote.signature.data, 0x42, sizeof(vote.signature.data));
+  const std::string blob = dump(vote);
+  ASSERT_LT(blob.size(), 256u);
+  pos::single_attestation read;
+  ASSERT_TRUE(serialization::parse_binary(blob, read));
+  ASSERT_EQ(read.attester_index, vote.attester_index);
+  ASSERT_TRUE(read.data == vote.data);
+  ASSERT_EQ(memcmp(read.signature.data, vote.signature.data, sizeof(vote.signature.data)), 0);
+  // there is one way to write it: nothing is left out, nothing follows, and the number takes
+  // no more bytes than it needs
+  for (size_t n = 0; n < blob.size(); ++n)
+    ASSERT_FALSE(parses<pos::single_attestation>(blob.substr(0, n))) << n;
+  ASSERT_FALSE(parses<pos::single_attestation>(blob + '\0'));
+  ASSERT_EQ(blob.substr(0, 2), std::string("\xac\x02"));
+  ASSERT_FALSE(parses<pos::single_attestation>(std::string("\xac\x82\x00", 3) + blob.substr(2)));
+
+  // The notification that carries votes. It names them so that a program which knows only votes
+  // with the bits of a committee does not take them for such.
+  cryptonote::NOTIFY_POS_MESSAGES::request sent = AUTO_VAL_INIT(sent), received = AUTO_VAL_INIT(received);
+  sent.attestations.push_back(blob);
+  epee::byte_slice packed;
+  ASSERT_TRUE(epee::serialization::store_t_to_binary(sent, packed));
+  ASSERT_TRUE(epee::serialization::load_t_from_binary(received, epee::to_span(packed)));
+  ASSERT_EQ(received.attestations, sent.attestations);
+  const std::string text((const char*)packed.data(), packed.size());
+  ASSERT_NE(text.find("single_attestations"), std::string::npos);
 }
 
 TEST(pos_types, shared_queue_behaves_like_a_vector)

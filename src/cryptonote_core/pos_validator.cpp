@@ -676,12 +676,11 @@ namespace cryptonote
     struct duty
     {
       key_entry *key;
-      size_t position;
+      uint64_t index;       // the validator's
       bool other_vote;      // another vote of the validator for this epoch has been seen
     };
     std::vector<duty> duties;
     pos::attestation_data data;
-    size_t committee_size = 0;
     crypto::hash signing_root = crypto::null_hash;
     std::string err;
     const bool ok = bc.with_pos([&](const pos_chain &p) {
@@ -696,16 +695,15 @@ namespace cryptonote
         err = "no committee";
         return false;
       }
-      committee_size = committee.size();
-      for (size_t i = 0; i < committee.size(); ++i)
+      for (uint64_t index: committee)
       {
         // (the vote of a slashed validator earns nothing and counts for nothing)
-        if (s->validators()[committee[i]].slashed)
+        if (s->validators()[index].slashed)
           continue;
-        const pos::bls_public_key &pubkey = s->validators()[committee[i]].pubkey;
+        const pos::bls_public_key &pubkey = s->validators()[index].pubkey;
         for (key_entry &k: m_keys)
           if (k.pubkey == pubkey)
-            duties.push_back({&k, i, p.has_other_vote(committee[i], data)});
+            duties.push_back({&k, index, p.has_other_vote(index, data)});
       }
       signing_root = pos::attestation_signing_root(data, p.config(), p.anchor().id);
       return true;
@@ -769,16 +767,15 @@ namespace cryptonote
     NOTIFY_POS_MESSAGES::request arg = AUTO_VAL_INIT(arg);
     for (const duty &d: allowed)
     {
-      pos::attestation a;
-      a.aggregation_bits = pos::bitlist(committee_size);
-      a.aggregation_bits.set(d.position);
-      a.data = data;
-      if (!pos::bls::sign(d.key->secret, signing_root, a.signature))
+      pos::single_attestation vote;
+      vote.attester_index = d.index;
+      vote.data = data;
+      if (!pos::bls::sign(d.key->secret, signing_root, vote.signature))
       {
         MERROR("Validator " << epee::string_tools::pod_to_hex(d.key->pubkey).substr(0, 16) << ": failed to sign the vote of slot " << slot);
         continue;
       }
-      arg.attestations.push_back(t_serializable_object_to_blob(a));
+      arg.attestations.push_back(t_serializable_object_to_blob(vote));
     }
     NOTIFY_POS_MESSAGES::request relay = AUTO_VAL_INIT(relay);
     if (!m_core.handle_incoming_pos_messages(arg, relay))

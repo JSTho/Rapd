@@ -36,6 +36,7 @@
 #include <boost/optional/optional.hpp>
 #include "net/net_utils_base.h"
 #include "crypto/hash.h"
+#include "cryptonote_config.h"
 
 namespace cryptonote
 {
@@ -63,6 +64,7 @@ namespace cryptonote
         case 2007: return 1024 * 1024 * 4;    // response chain entry
         case 2008: return 1024 * 1024 * 4;    // fluffy block
         case 2009: return 1024 * 1024;        // request fluffy missing tx
+        case 2050: return P2P_POS_NOTIFICATION_MAX_SIZE;  // proof of stake messages
         default:   return static_cast<std::size_t>(-1); // bounded by the 100 MB global cap
       }
     }

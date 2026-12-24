@@ -2676,22 +2676,25 @@ skip:
       return 1;
     }
 
-    // more than a peer has any reason to send at once
-    if (arg.attestations.size() > 16384 || arg.voluntary_exits.size() > 4096 || arg.proposer_slashings.size() > 256 || arg.attester_slashings.size() > 256)
+    // more than a node ever sends at once
+    if (arg.attestations.size() > P2P_POS_NOTIFICATION_MAX_VOTES || arg.voluntary_exits.size() > P2P_POS_NOTIFICATION_MAX_EXITS
+        || arg.proposer_slashings.size() > P2P_POS_NOTIFICATION_MAX_PROOFS || arg.attester_slashings.size() > P2P_POS_NOTIFICATION_MAX_PROOFS)
     {
       LOG_PRINT_CCONTEXT_L1("Too many proof of stake messages in one notification, dropping connection");
-      drop_connection(context, false, false);
+      drop_connection(context, true, false);
       return 1;
     }
 
     NOTIFY_POS_MESSAGES::request relay = AUTO_VAL_INIT(relay);
-    if (!m_core.handle_incoming_pos_messages(arg, relay))
-    {
-      LOG_PRINT_CCONTEXT_L1("Proof of stake message verification failed, dropping connection");
-      drop_connection(context, false, false);
-      return 1;
-    }
+    const bool good = m_core.handle_incoming_pos_messages(arg, relay);
+    // what was taken before a bad message is as good as it would be without that message
     relay_pos_messages(relay, context);
+    if (!good)
+    {
+      // a message that no node can take: it counts against the sender's address, as an invalid block does
+      LOG_PRINT_CCONTEXT_L1("Proof of stake message verification failed, dropping connection");
+      drop_connection(context, true, false);
+    }
     return 1;
   }
   //------------------------------------------------------------------------------------------------------------------------

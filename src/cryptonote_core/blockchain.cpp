@@ -199,6 +199,7 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_pos_started = false;
   m_pos_switching = false;
   m_pos_rebuild_needed = false;
+  m_pos_in_batch = false;
   m_pos_fail_reason = pos_fail_block;
   m_pos_block_time = 0;
 }
@@ -745,6 +746,7 @@ block Blockchain::pop_block_from_blockchain(bool keep_txs)
     {
       m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
       m_pos_started = false;
+      drop_pos_side_blocks();
     }
   }
 
@@ -2060,6 +2062,8 @@ bool Blockchain::get_outs(const COMMAND_RPC_GET_OUTPUTS_BIN::request& req, COMMA
 //------------------------------------------------------------------
 void Blockchain::get_output_key_mask_unlocked(const uint64_t& amount, const uint64_t& index, crypto::public_key& key, rct::key& mask, bool& unlocked) const
 {
+  // (while a proof of stake block is checked, is_tx_spendtime_unlocked goes by that block's time)
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
   const auto o_data = m_db->get_output_key(amount, index);
   key = o_data.pubkey;
   mask = o_data.commitment;
@@ -3381,6 +3385,39 @@ bool Blockchain::is_tx_spendtime_unlocked(uint64_t unlock_time) const
   return false;
 }
 //------------------------------------------------------------------
+bool Blockchain::is_pos_tx_unlocked_at(const transaction &tx, uint64_t block_time)
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  struct unlock_visitor
+  {
+    const Blockchain &m_bch;
+    explicit unlock_visitor(const Blockchain &bch): m_bch(bch) {}
+    bool handle_output(uint64_t unlock_time, const crypto::public_key &pubkey, const rct::key &commitment)
+    {
+      return m_bch.is_tx_spendtime_unlocked(unlock_time);
+    }
+  } visitor(*this);
+  const uint64_t time_before = m_pos_block_time;
+  m_pos_block_time = block_time;
+  const epee::scope_guard time_guard([this, time_before]() { m_pos_block_time = time_before; });
+  try
+  {
+    const crypto::hash prefix_hash = get_transaction_prefix_hash(tx);
+    for (const txin_v &in: tx.vin)
+    {
+      if (in.type() != typeid(txin_to_key))
+        return false;
+      if (!scan_outputkeys_for_indexes(tx.version, boost::get<txin_to_key>(in), visitor, prefix_hash))
+        return false;
+    }
+  }
+  catch (const std::exception &e)
+  {
+    return false;
+  }
+  return true;
+}
+//------------------------------------------------------------------
 // This function locates all outputs associated with a given input (mixins)
 // and validates that they exist and are usable.  It also checks the ring
 // signature for each input.
@@ -3827,6 +3864,25 @@ leave:
     txs.push_back(tx);
     TIME_MEASURE_START(dd);
 
+    // For a proof of stake block the check that is switched off below is made here. A block of
+    // the old kind is costly to make, a proof of stake block is not: the slot's validator signs
+    // it, that is all. One with two transactions that spend the same key image must be refused
+    // as invalid before the database is written to, not by a failed write.
+    if (pos_block)
+    {
+      bool spent_twice = false;
+      for (const txin_v &in: tx.vin)
+        if (in.type() == typeid(txin_to_key) && !keys.insert(boost::get<txin_to_key>(in).k_image).second)
+          spent_twice = true;
+      if (spent_twice)
+      {
+        MERROR_VER("Block with id: " << id << " has a transaction (id: " << tx_id << ") that spends a key image that the block spends already");
+        bvc.m_verifivation_failed = true;
+        return_tx_to_pool(txs);
+        goto leave;
+      }
+    }
+
     // FIXME: the storage should not be responsible for validation.
     //        If it does any, it is merely a sanity check.
     //        Validation is the purview of the Blockchain class
@@ -3955,6 +4011,9 @@ leave:
       LOG_ERROR("Error adding block with hash: " << id << " to blockchain, what = " << e.what());
       m_batch_success = false;
       bvc.m_verifivation_failed = true;
+      // (a proof of stake block's key images were looked at above: this is the database's trouble, not the block's)
+      if (pos_block)
+        m_pos_fail_reason = pos_fail_internal;
       return_tx_to_pool(txs);
       return false;
     }
@@ -4257,6 +4316,7 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
   {
     MERROR("Exception in cleanup_handle_incoming_blocks: " << e.what());
   }
+  m_pos_in_batch = false;
 
   if (m_pos_rebuild_needed)
   {
@@ -4489,6 +4549,7 @@ bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete
     m_blockchain_lock.lock();
   }
   m_batch_success = true;
+  m_pos_in_batch = true;
 
   if ((m_db->height() + blocks_entry.size()) < m_blocks_hash_check.size())
     return true;
@@ -4940,6 +5001,7 @@ std::vector<std::pair<Blockchain::block_extended_info,std::vector<crypto::hash>>
 {
   std::vector<std::pair<Blockchain::block_extended_info,std::vector<crypto::hash>>> chains;
 
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
   for (const auto &i: m_alternative_chains)
   {
     const crypto::hash &top = i.first;

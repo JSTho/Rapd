@@ -1538,71 +1538,123 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
   bool core::handle_incoming_pos_messages(const NOTIFY_POS_MESSAGES::request &arg, NOTIFY_POS_MESSAGES::request &relay)
   {
-    // A vote is checked against the state of the block that it names, which is the same on
-    // every node, so an invalid vote is the sender's fault. Whether an exit or a proof of an
-    // offence can be taken depends on this node's head: one that cannot is only not passed on.
-    const size_t max_blob_size = 4 * 1024 * 1024;
-    bool good = true;
+    // What no node can take is its sender's fault: a message that cannot be read, a vote, an
+    // exit or a proof that contradicts itself or carries a wrong signature. The first one ends
+    // the work on the notification: a peer must not get this node to check signature after
+    // signature for nothing. What depends on how this node sees the chain (a validator that it
+    // does not know, an exit that is not due, a proof against a validator that has left) is
+    // only not passed on.
     std::string err;
     for (const blobdata &blob: arg.attestations)
     {
-      pos::attestation a;
-      if (blob.size() > max_blob_size || !::serialization::parse_binary(blob, a))
+      pos::single_attestation vote;
+      if (blob.size() > P2P_POS_MESSAGE_MAX_SIZE || !::serialization::parse_binary(blob, vote))
       {
-        good = false;
-        continue;
+        MDEBUG("Invalid vote: it cannot be read");
+        return false;
       }
-      const pos_chain::message_result r = m_blockchain_storage.add_pos_attestation(a, err);
+      const pos_chain::message_result r = m_blockchain_storage.add_pos_attestation(vote, err);
       if (r == pos_chain::message_result::accepted)
         relay.attestations.push_back(blob);
       else if (r == pos_chain::message_result::invalid)
       {
         MDEBUG("Invalid vote: " << err);
-        good = false;
+        return false;
       }
     }
     for (const blobdata &blob: arg.voluntary_exits)
     {
       pos::signed_voluntary_exit e;
-      if (blob.size() > max_blob_size || !::serialization::parse_binary(blob, e))
+      if (blob.size() > P2P_POS_MESSAGE_MAX_SIZE || !::serialization::parse_binary(blob, e))
       {
-        good = false;
-        continue;
+        MDEBUG("Invalid exit: it cannot be read");
+        return false;
       }
-      if (m_blockchain_storage.add_pos_voluntary_exit(e, err) == pos_chain::message_result::accepted)
+      const pos_chain::message_result r = m_blockchain_storage.add_pos_voluntary_exit(e, err);
+      if (r == pos_chain::message_result::accepted)
         relay.voluntary_exits.push_back(blob);
+      else if (r == pos_chain::message_result::invalid)
+      {
+        MDEBUG("Invalid exit: " << err);
+        return false;
+      }
     }
     for (const blobdata &blob: arg.proposer_slashings)
     {
       pos::proposer_slashing ps;
-      if (blob.size() > max_blob_size || !::serialization::parse_binary(blob, ps))
+      if (blob.size() > P2P_POS_MESSAGE_MAX_SIZE || !::serialization::parse_binary(blob, ps))
       {
-        good = false;
-        continue;
+        MDEBUG("Invalid proof of two blocks for one slot: it cannot be read");
+        return false;
       }
-      if (m_blockchain_storage.add_pos_proposer_slashing(ps, err) == pos_chain::message_result::accepted)
+      const pos_chain::message_result r = m_blockchain_storage.add_pos_proposer_slashing(ps, err);
+      if (r == pos_chain::message_result::accepted)
         relay.proposer_slashings.push_back(blob);
+      else if (r == pos_chain::message_result::invalid)
+      {
+        MDEBUG("Invalid proof of two blocks for one slot: " << err);
+        return false;
+      }
     }
     for (const blobdata &blob: arg.attester_slashings)
     {
       pos::attester_slashing as;
-      if (blob.size() > max_blob_size || !::serialization::parse_binary(blob, as))
+      if (blob.size() > P2P_POS_MESSAGE_MAX_SIZE || !::serialization::parse_binary(blob, as))
       {
-        good = false;
-        continue;
+        MDEBUG("Invalid proof of two votes that contradict each other: it cannot be read");
+        return false;
       }
-      if (m_blockchain_storage.add_pos_attester_slashing(as, err) == pos_chain::message_result::accepted)
+      const pos_chain::message_result r = m_blockchain_storage.add_pos_attester_slashing(as, err);
+      if (r == pos_chain::message_result::accepted)
         relay.attester_slashings.push_back(blob);
+      else if (r == pos_chain::message_result::invalid)
+      {
+        MDEBUG("Invalid proof of two votes that contradict each other: " << err);
+        return false;
+      }
     }
-    return good;
+    return true;
   }
   //-----------------------------------------------------------------------------------------------
   bool core::relay_pos_messages(NOTIFY_POS_MESSAGES::request &arg)
   {
     if (arg.empty())
       return true;
-    cryptonote_connection_context exclude_context = {};
-    return m_pprotocol->relay_pos_messages(arg, exclude_context);
+    // as many notifications as it takes: none is larger than what a node accepts
+    bool r = true;
+    NOTIFY_POS_MESSAGES::request part = AUTO_VAL_INIT(part);
+    size_t part_size = 0;
+    const auto send = [this, &part, &part_size, &r]()
+    {
+      if (part.empty())
+        return;
+      cryptonote_connection_context exclude_context = {};
+      r = m_pprotocol->relay_pos_messages(part, exclude_context) && r;
+      part = NOTIFY_POS_MESSAGES::request();
+      part_size = 0;
+    };
+    const auto add = [&part, &part_size, &send](std::vector<blobdata> NOTIFY_POS_MESSAGES::request::*list, std::vector<blobdata> &blobs, size_t max_count)
+    {
+      for (blobdata &blob: blobs)
+      {
+        if (blob.size() > P2P_POS_MESSAGE_MAX_SIZE)
+        {
+          MWARNING("A proof of stake message of " << blob.size() << " bytes is larger than nodes accept. It is not sent.");
+          continue;
+        }
+        if ((part_size > 0 && part_size + blob.size() > P2P_POS_NOTIFICATION_RELAY_SIZE) || (part.*list).size() >= max_count)
+          send();
+        part_size += blob.size();
+        (part.*list).push_back(std::move(blob));
+      }
+      blobs.clear();
+    };
+    add(&NOTIFY_POS_MESSAGES::request::attestations, arg.attestations, P2P_POS_NOTIFICATION_MAX_VOTES);
+    add(&NOTIFY_POS_MESSAGES::request::voluntary_exits, arg.voluntary_exits, P2P_POS_NOTIFICATION_MAX_EXITS);
+    add(&NOTIFY_POS_MESSAGES::request::proposer_slashings, arg.proposer_slashings, P2P_POS_NOTIFICATION_MAX_PROOFS);
+    add(&NOTIFY_POS_MESSAGES::request::attester_slashings, arg.attester_slashings, P2P_POS_NOTIFICATION_MAX_PROOFS);
+    send();
+    return r;
   }
   //-----------------------------------------------------------------------------------------------
   bool core::pos_idle()
@@ -1614,6 +1666,9 @@ namespace cryptonote
     std::vector<pos::proposer_slashing> proposer_slashings;
     std::vector<pos::attester_slashing> attester_slashings;
     m_blockchain_storage.take_new_pos_proofs(proposer_slashings, attester_slashings);
+    // votes that came before their block and were taken in when the block was there
+    std::vector<pos::single_attestation> late_votes;
+    m_blockchain_storage.take_late_pos_votes(late_votes);
 
     // Once per epoch the exits and proofs that still wait for a block are sent out again: a node
     // that proposes later may not have been connected when they were first passed on. A node
@@ -1633,9 +1688,11 @@ namespace cryptonote
     });
     m_pos_pool_relay_epoch = epoch;
 
-    if (!exits.empty() || !proposer_slashings.empty() || !attester_slashings.empty())
+    if (!late_votes.empty() || !exits.empty() || !proposer_slashings.empty() || !attester_slashings.empty())
     {
       NOTIFY_POS_MESSAGES::request arg = AUTO_VAL_INIT(arg);
+      for (const pos::single_attestation &vote: late_votes)
+        arg.attestations.push_back(t_serializable_object_to_blob(vote));
       for (const pos::signed_voluntary_exit &e: exits)
         arg.voluntary_exits.push_back(t_serializable_object_to_blob(e));
       for (const pos::proposer_slashing &ps: proposer_slashings)

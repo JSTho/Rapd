@@ -44,11 +44,20 @@ namespace cryptonote
   namespace
   {
     // limits on what is kept in memory for the network's sake; none of them is a rule of the chain
+    // (the votes that wait: for the checked and for the unchecked ones each)
     const size_t MAX_PENDING_VOTES = 16384;
+    const size_t MAX_PENDING_VOTE_BYTES = 16 * 1024 * 1024;
+    // How many of the waiting votes get their whole check, a signature each, in one go. The
+    // chain's lock is held meanwhile; the rest follow a second later. A vote whose committee has
+    // to be worked out (it names an old block, see take_vote) counts as more than one.
+    const uint64_t PENDING_VOTE_CHECKS_PER_PASS = 128;
+    const uint64_t PENDING_VOTE_RETRY_MS = 1000;
     const uint64_t VOTE_RECORD_EPOCHS = 16;         // how far back contradicting votes are looked for
     const size_t PROPOSAL_RECORD_SLOTS = 1024;
     const size_t MAX_POOLED_EXITS = 4096;
     const size_t MAX_POOLED_SLASHINGS = 256;
+    // how many blocks of one proposer for one slot are kept (an honest proposer signs one)
+    const size_t MAX_BLOCKS_PER_PROPOSAL = 4;
 
     pos::block_info make_block_info(const block &b, const crypto::hash &id)
     {
@@ -76,8 +85,15 @@ namespace cryptonote
     m_config(pos::mainnet_config()),
     m_started(false),
     m_old_validators(0),
+    m_now_ms(0),
     m_last_tick_slot(0),
     m_last_clean_epoch(0),
+    m_block_counter(0),
+    m_pending_bytes(0),
+    m_pending_ready(false),
+    m_pending_retry_ms(0),
+    m_vote_signature_checks(0),
+    m_block_states_made(0),
     m_slot_state_block(crypto::null_hash),
     m_slot_state_slot(0)
   {
@@ -103,9 +119,16 @@ namespace cryptonote
     m_meta.clear();
     m_replay_state.reset();
     m_replay.clear();
+    m_now_ms = 0;
     m_last_tick_slot = 0;
     m_last_clean_epoch = 0;
+    m_block_counter = 0;
     m_pending_votes.clear();
+    m_pending_bytes = 0;
+    m_unchecked_votes.clear();
+    m_pending_ready = false;
+    m_pending_retry_ms = 0;
+    m_late_votes.clear();
     m_votes.clear();
     m_proposals.clear();
     m_vote_pool.clear();
@@ -114,6 +137,7 @@ namespace cryptonote
     m_attester_slashing_pool.clear();
     m_new_proposer_slashings.clear();
     m_new_attester_slashings.clear();
+    m_joined.clear();
     m_slot_state.reset();
     m_slot_state_block = crypto::null_hash;
     m_slot_state_slot = 0;
@@ -168,6 +192,7 @@ namespace cryptonote
     m_fc.reset(new pos::fork_choice(m_config));
     m_fc->init(m_anchor.id, genesis, now_ms);
     m_started = true;
+    m_now_ms = now_ms;
     m_last_tick_slot = m_fc->current_slot();
     m_last_clean_epoch = m_fc->current_epoch();
   }
@@ -320,6 +345,7 @@ namespace cryptonote
     m_prepared.clear();
     m_fc.reset(new pos::fork_choice(m_config));
     m_fc->init(base_root, base_state, now_ms);
+    m_now_ms = now_ms;
     for (size_t i = first; i < replayed.size(); ++i)
     {
       const replayed_block &r = replayed[i];
@@ -328,7 +354,9 @@ namespace cryptonote
         err = "block " + epee::string_tools::pod_to_hex(r.id) + ": " + err;
         return false;
       }
-      m_meta[r.id] = r.meta;
+      block_meta &meta = m_meta[r.id];
+      meta = r.meta;
+      meta.arrival = ++m_block_counter;
     }
     // the votes that the blocks carry. The blocks and votes are also what a second block of a
     // proposer for a slot, or a second vote of a validator, is told by when it comes later
@@ -343,14 +371,7 @@ namespace cryptonote
           note_votes(a.data, indices, a.signature);
         std::string e;
         if (m_fc->on_attestation(a, &r.id, e) == pos::fork_choice::vote_result::later)
-        {
-          pending_vote v;
-          v.a = a;
-          v.from_block = true;
-          v.block = r.id;
-          v.checked = false;
-          queue_vote(v);
-        }
+          queue_vote(a, &r.id);
       }
       for (const pos::attester_slashing &as: r.attester_slashings)
       {
@@ -367,10 +388,16 @@ namespace cryptonote
   {
     if (!m_started)
       return;
+    m_now_ms = now_ms;
     m_fc->on_tick(now_ms);
     const uint64_t slot = m_fc->current_slot();
     if (slot == m_last_tick_slot)
+    {
+      // waiting votes that the last pass did not get to
+      if (m_pending_ready && (now_ms < m_pending_retry_ms || now_ms - m_pending_retry_ms >= PENDING_VOTE_RETRY_MS))
+        retry_pending_votes();
       return;
+    }
     m_last_tick_slot = slot;
     // votes count from the slot after their own
     retry_pending_votes();
@@ -379,7 +406,34 @@ namespace cryptonote
     {
       m_last_clean_epoch = epoch;
       clean_pools();
+      m_joined.clear();
     }
+  }
+  //------------------------------------------------------------------
+  const pos::bls_public_key *pos_chain::get_proposer_key(const crypto::hash &parent, const pos::state &parent_state, uint64_t index, uint64_t epoch)
+  {
+    // a validator keeps its number and its key: the state after the parent knows them as well as
+    // the state at the block's slot
+    const std::vector<pos::validator> &validators = parent_state.validators();
+    if (index < validators.size())
+      return &validators[index].pubkey;
+    if (!pos::can_join_without_blocks(parent_state, epoch, m_config))
+      return NULL;
+    // Somebody may have joined since, if the chain has lost all its validators. That has to be
+    // worked out, and a block that nobody has signed can ask for it: so it is done at most twice
+    // for a parent in an epoch, first for the epoch asked about, then for all epochs up to now.
+    auto it = m_joined.find(parent);
+    if (it == m_joined.end() || it->second.epoch < epoch)
+    {
+      joined_validators j;
+      j.epoch = it == m_joined.end() ? epoch : std::max(epoch, m_fc->current_epoch());
+      j.keys = pos::get_joined_without_blocks(parent_state, j.epoch, m_config);
+      ++m_block_states_made;
+      m_joined[parent] = std::move(j);
+      it = m_joined.find(parent);
+    }
+    const auto key = it->second.keys.find(index);
+    return key != it->second.keys.end() ? &key->second : NULL;
   }
   //------------------------------------------------------------------
   pos_chain::block_result pos_chain::prepare_block(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err)
@@ -427,33 +481,71 @@ namespace cryptonote
       err = "the block's slot has not started";
       return block_result::future;
     }
-    // a block that is early by less than clocks may differ is taken as arriving at the start of its slot
-    if (slot_start_ms > m_fc->time_ms())
-      on_tick(slot_start_ms);
-    if (!m_fc->check_block(b.prev_id, slot, err))
+    // A block that is early by less than clocks may differ is taken as arriving at the start of
+    // its slot. This node's clock is moved there further down, once it is certain that the
+    // validator drawn for the slot made the block: nobody else gets to end a slot early here.
+    const bool early = slot_start_ms > m_fc->time_ms();
+    if (!m_fc->check_block(b.prev_id, slot, err, early))
       return block_result::invalid;
 
+    // Who made the block comes before everything of it that costs work. The block id does not
+    // cover the signature, so a block with a wrong signature may be a changed copy of a good
+    // block; and a block that anybody could have made must not cost a copy of the validators'
+    // state.
+    const pos::state &parent_state = *parent->post_state;
+    pos::block_proposal proposal;
+    proposal.slot = slot;
+    proposal.proposer_index = b.pos_proposer_index;
+    proposal.block_root = id;
+    const crypto::hash signing_root = pos::block_signing_root(proposal, m_config, parent_state.genesis_root);
+    const uint64_t parent_epoch = parent_state.current_epoch(m_config), block_epoch = m_config.epoch_at_slot(slot);
+    const pos::bls_public_key *proposer_key = get_proposer_key(b.prev_id, parent_state, b.pos_proposer_index, block_epoch);
+    if (!proposer_key)
+    {
+      err = "the proposer index is not a validator";
+      return block_result::invalid;
+    }
+    bool proposer_checked = false;
+    if (slot > parent_state.slot && block_epoch - parent_epoch <= m_config.min_seed_lookahead)
+    {
+      // the validator of the slot is drawn in the parent's state already, and no block can change it
+      const size_t lookahead_index = (block_epoch - parent_epoch) * m_config.slots_per_epoch + slot % m_config.slots_per_epoch;
+      if (lookahead_index >= parent_state.proposer_lookahead.size() || b.pos_proposer_index != parent_state.proposer_lookahead[lookahead_index])
+      {
+        err = "the block's proposer is not the validator drawn for its slot";
+        return block_result::invalid;
+      }
+      proposer_checked = true;
+    }
+    if (!pos::bls::verify(*proposer_key, signing_root, b.pos_signature))
+    {
+      err = "the block is not signed by the proposer that it names";
+      return block_result::bad_signature;
+    }
+
     // the validators' state at the block's slot
+    ++m_block_states_made;
     std::shared_ptr<pos::state> s = std::make_shared<pos::state>(*parent->post_state);
     if (!pos::process_slots(*s, slot, m_config, err))
       return block_result::invalid;
-
-    // The proposer's signature comes before everything else of the block: the block id does not
-    // cover it, so a block with a wrong signature may be a changed copy of a good block.
     if (b.pos_proposer_index >= s->validators().size())
     {
       err = "the proposer index is not a validator";
       return block_result::invalid;
     }
-    pos::block_proposal proposal;
-    proposal.slot = slot;
-    proposal.proposer_index = b.pos_proposer_index;
-    proposal.block_root = id;
-    if (!pos::bls::verify(s->validators()[b.pos_proposer_index].pubkey, pos::block_signing_root(proposal, m_config, s->genesis_root), b.pos_signature))
+    if (!proposer_checked && b.pos_proposer_index != pos::get_beacon_proposer_index(*s, m_config))
     {
-      err = "the block is not signed by the proposer that it names";
-      return block_result::bad_signature;
+      err = "the block's proposer is not the validator drawn for its slot";
+      return block_result::invalid;
     }
+    if (early)
+    {
+      on_tick(slot_start_ms);
+      // (the start of an epoch can bring a newer final checkpoint)
+      if (!m_fc->check_block(b.prev_id, slot, err))
+        return block_result::invalid;
+    }
+    // only now: what is recorded here is what the slot's own validator signed
     note_proposal(slot, b.pos_proposer_index, id, b.pos_signature);
 
     prepared_block p;
@@ -491,7 +583,9 @@ namespace cryptonote
     m_prepared.erase(it);
     if (!m_fc->on_block(id, p.meta.parent, p.meta.slot, p.state, err))
       return false;
-    m_meta[id] = p.meta;
+    block_meta &meta = m_meta[id];
+    meta = p.meta;
+    meta.arrival = ++m_block_counter;
 
     // the votes and proofs that the block carries count like those that come over the network
     for (const pos::attestation &a: b.pos_body.attestations)
@@ -501,14 +595,7 @@ namespace cryptonote
         note_votes(a.data, indices, a.signature);
       std::string e;
       if (m_fc->on_attestation(a, &id, e) == pos::fork_choice::vote_result::later)
-      {
-        pending_vote v;
-        v.a = a;
-        v.from_block = true;
-        v.block = id;
-        v.checked = false;
-        queue_vote(v);
-      }
+        queue_vote(a, &id);
     }
     for (const pos::attester_slashing &as: b.pos_body.attester_slashings)
     {
@@ -561,23 +648,145 @@ namespace cryptonote
     return removed;
   }
   //------------------------------------------------------------------
-  void pos_chain::queue_vote(const pending_vote &v)
+  std::vector<crypto::hash> pos_chain::get_surplus_blocks(const crypto::hash &id, const std::function<bool(const crypto::hash&)> &keep) const
   {
-    m_pending_votes.push_back(v);
-    while (m_pending_votes.size() > MAX_PENDING_VOTES)
+    std::vector<crypto::hash> surplus;
+    if (!m_started)
+      return surplus;
+    const auto own = m_meta.find(id);
+    if (own == m_meta.end())
+      return surplus;
+    struct candidate
+    {
+      crypto::hash id;
+      uint64_t arrival;
+      uint64_t weight;
+      bool newest_checkpoint;     // its state knows the newest justified checkpoint that the fork choice holds
+    };
+    std::vector<candidate> candidates;
+    size_t count = 0;
+    crypto::hash head = crypto::null_hash;
+    for (const auto &m: m_meta)
+    {
+      if (m.second.slot != own->second.slot || m.second.proposer_index != own->second.proposer_index)
+        continue;
+      const pos::fork_choice::node *n = m_fc->get_node(m.first);
+      if (!n)
+        continue;
+      ++count;
+      if (m.first == id || m_fc->has_children(m.first) || keep(m.first))
+        continue;
+      // (nor the block that the fork choice names as the head, wherever the caller's chain stands)
+      if (head == crypto::null_hash)
+        head = m_fc->get_head();
+      if (m.first == head)
+        continue;
+      candidate c;
+      c.id = m.first;
+      c.arrival = m.second.arrival;
+      c.weight = 0;
+      c.newest_checkpoint = n->unrealized_justification.epoch >= m_fc->justified_checkpoint().epoch;
+      candidates.push_back(c);
+    }
+    if (count <= MAX_BLOCKS_PER_PROPOSAL || candidates.empty())
+      return surplus;
+    for (candidate &c: candidates)
+      c.weight = m_fc->get_weight(c.id);
+    std::sort(candidates.begin(), candidates.end(), [](const candidate &a, const candidate &b) {
+      if (a.newest_checkpoint != b.newest_checkpoint)
+        return b.newest_checkpoint;
+      if (a.weight != b.weight)
+        return a.weight < b.weight;
+      return a.arrival > b.arrival;
+    });
+    const size_t n = std::min(count - MAX_BLOCKS_PER_PROPOSAL, candidates.size());
+    for (size_t i = 0; i < n; ++i)
+      surplus.push_back(candidates[i].id);
+    return surplus;
+  }
+  //------------------------------------------------------------------
+  bool pos_chain::evict_block(const crypto::hash &id)
+  {
+    if (!m_started || !m_fc->evict_block(id))
+      return false;
+    m_meta.erase(id);
+    if (m_slot_state_block == id)
+      m_slot_state.reset();
+    return true;
+  }
+  //------------------------------------------------------------------
+  namespace
+  {
+    size_t vote_bytes(const pos::attestation &a)
+    {
+      return sizeof(pos::attestation) + 2 * sizeof(crypto::hash) + a.aggregation_bits.bytes.size();
+    }
+  }
+  //------------------------------------------------------------------
+  void pos_chain::queue_vote(const pos::attestation &a, const crypto::hash *including_block)
+  {
+    pending_vote v;
+    v.a = a;
+    v.from_block = including_block != NULL;
+    v.block = including_block ? *including_block : crypto::null_hash;
+    m_pending_bytes += vote_bytes(v.a);
+    m_pending_votes.push_back(std::move(v));
+    // the oldest make room
+    while (m_pending_votes.size() > MAX_PENDING_VOTES || (m_pending_bytes > MAX_PENDING_VOTE_BYTES && m_pending_votes.size() > 1))
+    {
+      m_pending_bytes -= vote_bytes(m_pending_votes.front().a);
       m_pending_votes.pop_front();
+    }
   }
   //------------------------------------------------------------------
   void pos_chain::retry_pending_votes()
   {
-    const size_t count = m_pending_votes.size();
+    m_pending_ready = false;
+    m_pending_retry_ms = m_now_ms;
+    // the votes that are known to be signed: the fork choice takes them when their slot is over
+    // and their block is there
+    size_t count = m_pending_votes.size();
     for (size_t i = 0; i < count; ++i)
     {
       pending_vote v = std::move(m_pending_votes.front());
       m_pending_votes.pop_front();
+      m_pending_bytes -= vote_bytes(v.a);
       std::string e;
-      if (m_fc->on_attestation(v.a, v.from_block ? &v.block : NULL, e, NULL, v.checked) == pos::fork_choice::vote_result::later)
+      if (m_fc->on_attestation(v.a, v.from_block ? &v.block : NULL, e, NULL, !v.from_block) == pos::fork_choice::vote_result::later)
+      {
+        m_pending_bytes += vote_bytes(v.a);
         m_pending_votes.push_back(std::move(v));
+      }
+    }
+    // The votes from the network that came before their block: now that it may be there, each
+    // gets the check that it would have got then, and is passed on if it holds. One go checks
+    // only so many signatures; the votes that it does not get to keep their places and come
+    // first in the next one.
+    const auto checks = [this]() { return m_vote_signature_checks + m_fc->old_committees_work(); };
+    const uint64_t checks_before = checks();
+    count = m_unchecked_votes.size();
+    for (size_t i = 0; i < count; ++i)
+    {
+      if (checks() - checks_before >= PENDING_VOTE_CHECKS_PER_PASS)
+      {
+        m_pending_ready = true;
+        break;
+      }
+      const pos::single_attestation vote = m_unchecked_votes.front();
+      m_unchecked_votes.pop_front();
+      std::string e;
+      pos::attestation a;
+      bool counted = false;
+      const message_result r = take_vote(vote, a, counted, e);
+      if (r == message_result::later)
+        m_unchecked_votes.push_back(vote);
+      else if (r == message_result::accepted)
+      {
+        if (m_late_votes.size() < MAX_PENDING_VOTES)
+          m_late_votes.push_back(vote);
+        if (!counted)
+          queue_vote(a, NULL);
+      }
     }
   }
   //------------------------------------------------------------------
@@ -635,7 +844,8 @@ namespace cryptonote
     ps.signed_header_2.message.proposer_index = proposer_index;
     ps.signed_header_2.message.block_root = id;
     ps.signed_header_2.signature = signature;
-    if (pool_proposer_slashing(ps, true))
+    std::string err;
+    if (take_proposer_slashing(ps, true, err) == message_result::accepted)
       MWARNING("Proof of stake: validator " << proposer_index << " signed two blocks for slot " << slot << ": <" << it->second.id << "> and <" << id << ">");
   }
   //------------------------------------------------------------------
@@ -662,7 +872,8 @@ namespace cryptonote
       pos::attester_slashing as;
       as.attestation_1 = *first;
       as.attestation_2 = *second;
-      if (pool_attester_slashing(as, true))
+      std::string err;
+      if (take_attester_slashing(as, true, err) == message_result::accepted)
         MWARNING("Proof of stake: " << common_indices(*first, *second).size() << " validator(s) signed two votes that contradict each other (target epochs "
             << first->data.target.epoch << " and " << second->data.target.epoch << ")");
     };
@@ -754,7 +965,7 @@ namespace cryptonote
     return get_state_at_slot(head, std::max(n->slot, m_fc->current_slot()), err);
   }
   //------------------------------------------------------------------
-  pos_chain::message_result pos_chain::add_attestation(const pos::attestation &a, uint64_t now_ms, std::string &err)
+  pos_chain::message_result pos_chain::add_attestation(const pos::single_attestation &vote, uint64_t now_ms, std::string &err)
   {
     if (!m_started)
     {
@@ -762,22 +973,50 @@ namespace cryptonote
       return message_result::stale;
     }
     on_tick(now_ms);
-
-    // over the network votes travel one validator at a time; blocks carry the sums
-    if (a.aggregation_bits.popcount() != 1)
+    pos::attestation a;
+    bool counted = false;
+    const message_result r = take_vote(vote, a, counted, err);
+    if (r == message_result::later)
     {
-      err = "not the vote of one validator";
-      return message_result::invalid;
+      // Anybody can make up a vote that cannot be checked yet. These wait apart from the votes
+      // that are known to be signed: no number of them takes the room of those. The oldest make room.
+      m_unchecked_votes.push_back(vote);
+      if (m_unchecked_votes.size() > MAX_PENDING_VOTES)
+        m_unchecked_votes.pop_front();
     }
-    const pos::checkpoint &target = a.data.target;
-    if (target.epoch != m_config.epoch_at_slot(a.data.slot))
+    else if (r == message_result::accepted && !counted)
+      queue_vote(a, NULL);
+    return r;
+  }
+  //------------------------------------------------------------------
+  namespace
+  {
+    // Whether a validator of a state can be in a committee of an epoch if no block comes before
+    // that. One that has left by then cannot. One that waits for its turn can, but only some
+    // epochs later.
+    bool may_vote(const pos::state &s, const pos::validator &v, uint64_t epoch, const pos::config &c)
+    {
+      if (v.activation_epoch == pos::FAR_FUTURE_EPOCH)
+        return epoch >= c.activation_exit_epoch(s.current_epoch(c));
+      return v.is_active(epoch);
+    }
+  }
+  //------------------------------------------------------------------
+  pos_chain::message_result pos_chain::take_vote(const pos::single_attestation &vote, pos::attestation &a, bool &counted, std::string &err)
+  {
+    counted = false;
+    const pos::checkpoint &target = vote.data.target;
+    if (target.epoch != m_config.epoch_at_slot(vote.data.slot))
     {
       err = "the vote's slot is not in its target epoch";
       return message_result::invalid;
     }
-    if (a.data.slot > m_fc->current_slot())
+    // A validator votes during its slot, never before it. Its clock may be ahead of this node's,
+    // though, by as much as clocks may differ. Such a vote is taken like one whose slot has
+    // started: checked at once, and counted when its slot is over.
+    const uint64_t current_slot = m_fc->current_slot();
+    if (vote.data.slot > current_slot && (vote.data.slot > current_slot + 1 || m_fc->slot_start_ms(vote.data.slot) > m_fc->time_ms() + m_config.maximum_clock_disparity_ms))
     {
-      // a validator votes during its slot, never before it
       err = "the vote's slot has not started";
       return message_result::stale;
     }
@@ -786,79 +1025,93 @@ namespace cryptonote
       err = "the vote's target epoch is before the previous epoch";
       return message_result::stale;
     }
-    const pos::fork_choice::node *voted = m_fc->get_node(a.data.beacon_block_root);
+    const pos::fork_choice::node *voted = m_fc->get_node(vote.data.beacon_block_root);
     if (!voted || !m_fc->has_block(target.root))
     {
-      // it may be for a block that is still on its way: kept without being checked, counted when the block is there
+      // it may be for a block that is still on its way: it waits, unchecked, until the block is there
       err = "the vote names a block that is not known";
-      if (target.epoch < m_fc->finalized_checkpoint().epoch)
-        return message_result::stale;
-      pending_vote v;
-      v.a = a;
-      v.from_block = false;
-      v.block = crypto::null_hash;
-      v.checked = false;
-      queue_vote(v);
-      return message_result::later;
+      return target.epoch < m_fc->finalized_checkpoint().epoch ? message_result::stale : message_result::later;
     }
-    if (voted->slot > a.data.slot)
+    if (voted->slot > vote.data.slot)
     {
       err = "the vote names a block from a later slot than its own";
       return message_result::invalid;
     }
-    if (target.root != m_fc->get_checkpoint_block(a.data.beacon_block_root, target.epoch))
+    if (target.root != m_fc->get_checkpoint_block(vote.data.beacon_block_root, target.epoch))
     {
       err = "the vote's target is not on the chain of the block it names";
-      return message_result::invalid;
-    }
-    const std::shared_ptr<const pos::state> target_state = m_fc->get_checkpoint_state(target);
-    if (!target_state)
-    {
-      err = "no state for the vote's target";
-      return message_result::invalid;
-    }
-    std::vector<uint64_t> indices;
-    if (!pos::get_attesting_indices(*target_state, a, m_config, indices) || indices.size() != 1)
-    {
-      err = "the vote's bits do not fit the committee of its slot";
       return message_result::invalid;
     }
 
     // is it news? One vote of a validator for a target epoch is; a second one that differs is
     // too, because it proves an offence; more are not
-    const uint64_t index = indices[0];
+    const uint64_t index = vote.attester_index;
     const auto recorded = m_votes.find(target.epoch);
     if (recorded != m_votes.end())
     {
       const evidence_ptr first = index < recorded->second.first.size() ? recorded->second.first[index] : evidence_ptr();
       const auto second = recorded->second.second.find(index);
-      if (first && (first->data == a.data || second != recorded->second.second.end()))
+      if (first && (first->data == vote.data || second != recorded->second.second.end()))
         return message_result::known;
     }
 
+    // The signature comes before the work that is left, so that only validators can cause it. The
+    // state after the block that the vote names has the key, and it tells who can be in no
+    // committee of the epoch: who has left by then, and who has not joined early enough.
+    const std::vector<pos::validator> &validators = voted->post_state->validators();
+    if (index >= validators.size())
+    {
+      // (on a chain that has lost all its validators a new one may be active without another
+      // block; its votes count from the next block on, see get_vote_context())
+      err = "the vote names no validator";
+      return pos::can_join_without_blocks(*voted->post_state, target.epoch, m_config) ? message_result::refused : message_result::invalid;
+    }
+    if (!may_vote(*voted->post_state, validators[index], target.epoch, m_config))
+    {
+      err = "the vote's validator is not active in its epoch";
+      return message_result::invalid;
+    }
     pos::indexed_attestation indexed;
-    indexed.attesting_indices = indices;
-    indexed.data = a.data;
-    indexed.signature = a.signature;
-    if (!pos::is_valid_indexed_attestation(*target_state, indexed, m_config, true))
+    indexed.attesting_indices.push_back(index);
+    indexed.data = vote.data;
+    indexed.signature = vote.signature;
+    ++m_vote_signature_checks;
+    if (!pos::is_valid_indexed_attestation(*voted->post_state, indexed, m_config, true))
     {
       err = "the vote's signature is not valid";
       return message_result::invalid;
     }
 
-    note_votes(a.data, indices, a.signature);
+    // The committee of the vote's slot. Where the vote names an old block, as votes do while no
+    // block comes for more than an epoch, the committees of its epoch have to be worked out. That
+    // happens once for each target.
+    pos::fork_choice::vote_context context;
+    if (!m_fc->get_vote_context(vote.data.beacon_block_root, target, context))
+    {
+      // this node's trouble, not the vote's
+      err = "no committees for the vote's target";
+      return message_result::refused;
+    }
+    size_t first_member, last_member;
+    context.committees->slot_range(vote.data.slot, first_member, last_member);
+    const auto members = context.committees->shuffled.begin();
+    const auto member = std::find(members + first_member, members + last_member, index);
+    if (member == members + last_member)
+    {
+      err = "the validator is not in the committee of the vote's slot";
+      return message_result::invalid;
+    }
+    a = pos::attestation();
+    a.aggregation_bits = pos::bitlist(last_member - first_member);
+    a.aggregation_bits.set(member - (members + first_member));
+    a.data = vote.data;
+    a.signature = vote.signature;
+
+    note_votes(a.data, indexed.attesting_indices, a.signature);
     pool_vote(a);
     // it counts from the slot after its own
     std::string e;
-    if (m_fc->on_attestation(a, NULL, e, NULL, true) == pos::fork_choice::vote_result::later)
-    {
-      pending_vote v;
-      v.a = a;
-      v.from_block = false;
-      v.block = crypto::null_hash;
-      v.checked = true;
-      queue_vote(v);
-    }
+    counted = m_fc->on_attestation(a, NULL, e, NULL, true) != pos::fork_choice::vote_result::later;
     return message_result::accepted;
   }
   //------------------------------------------------------------------
@@ -876,47 +1129,67 @@ namespace cryptonote
     if (!s)
     {
       err = "no state of the head of the chain";
-      return message_result::invalid;
+      return message_result::refused;
     }
-    pos::state trial = *s;
-    if (!pos::process_voluntary_exit(trial, e, m_config, true, err))
-      return message_result::invalid;
+    // what costs nothing is looked at first, the signature last
+    bool objective = false;
+    if (!pos::check_voluntary_exit(*s, e, m_config, false, err, &objective))
+      return objective ? message_result::invalid : message_result::refused;
     if (m_exit_pool.size() >= MAX_POOLED_EXITS)
     {
       err = "too many exits wait already";
       return message_result::later;
     }
+    if (!pos::check_voluntary_exit(*s, e, m_config, true, err, &objective))
+      return objective ? message_result::invalid : message_result::refused;
     m_exit_pool[e.message.validator_index] = e;
     return message_result::accepted;
   }
   //------------------------------------------------------------------
-  bool pos_chain::pool_proposer_slashing(const pos::proposer_slashing &ps, bool is_new_proof)
+  pos_chain::message_result pos_chain::take_proposer_slashing(const pos::proposer_slashing &ps, bool is_new_proof, std::string &err)
   {
     const uint64_t key = ps.signed_header_1.message.proposer_index;
-    if (m_proposer_slashing_pool.count(key) || m_proposer_slashing_pool.size() >= MAX_POOLED_SLASHINGS)
-      return false;
+    if (m_proposer_slashing_pool.count(key))
+      return message_result::known;
     const std::shared_ptr<const pos::state> s = head_state();
     if (!s)
-      return false;
-    pos::state trial = *s;
-    std::string err;
-    // a proof that this node made itself is made of two signatures that it has checked
-    if (!pos::process_proposer_slashing(trial, ps, m_config, !is_new_proof, err))
-      return false;
+    {
+      err = "no state of the head of the chain";
+      return message_result::refused;
+    }
+    // what costs nothing is looked at first, the signatures last
+    bool objective = false;
+    if (!pos::check_proposer_slashing(*s, ps, m_config, false, err, &objective))
+      return objective ? message_result::invalid : message_result::refused;
+    if (m_proposer_slashing_pool.size() >= MAX_POOLED_SLASHINGS)
+    {
+      err = "too many proofs wait already";
+      return message_result::later;
+    }
+    // (a proof that this node made itself is made of two signatures that it has checked)
+    if (!is_new_proof && !pos::check_proposer_slashing(*s, ps, m_config, true, err, &objective))
+      return objective ? message_result::invalid : message_result::refused;
     m_proposer_slashing_pool[key] = ps;
     if (is_new_proof)
       m_new_proposer_slashings.push_back(ps);
-    return true;
+    return message_result::accepted;
   }
   //------------------------------------------------------------------
-  bool pos_chain::pool_attester_slashing(const pos::attester_slashing &as, bool is_new_proof)
+  pos_chain::message_result pos_chain::take_attester_slashing(const pos::attester_slashing &as, bool is_new_proof, std::string &err)
   {
     const crypto::hash key = pos::hash_object(as);
-    if (m_attester_slashing_pool.count(key) || m_attester_slashing_pool.size() >= MAX_POOLED_SLASHINGS)
-      return false;
+    if (m_attester_slashing_pool.count(key))
+      return message_result::known;
     const std::shared_ptr<const pos::state> s = head_state();
     if (!s)
-      return false;
+    {
+      err = "no state of the head of the chain";
+      return message_result::refused;
+    }
+    // what the proof is made of and whom it names, before any signature
+    bool objective = false;
+    if (!pos::check_attester_slashing(*s, as, m_config, false, err, &objective))
+      return objective ? message_result::invalid : message_result::refused;
     // it has to name a validator that no proof in the pool names yet and that can still be slashed
     const std::vector<uint64_t> indices = common_indices(as.attestation_1, as.attestation_2);
     std::set<uint64_t> pooled;
@@ -929,19 +1202,23 @@ namespace cryptonote
       if (!pooled.count(index) && index < s->validators().size() && s->validators()[index].is_slashable(epoch))
         news = true;
     if (!news)
-      return false;
-    pos::state trial = *s;
-    std::string err;
-    if (!pos::process_attester_slashing(trial, as, m_config, !is_new_proof, err))
-      return false;
+      return message_result::known;
+    if (m_attester_slashing_pool.size() >= MAX_POOLED_SLASHINGS)
+    {
+      err = "too many proofs wait already";
+      return message_result::later;
+    }
+    // (its signatures are checked: now, or, for a proof that this node made itself, when the votes came)
+    if (!is_new_proof && !pos::check_attester_slashing(*s, as, m_config, true, err, &objective))
+      return objective ? message_result::invalid : message_result::refused;
     m_attester_slashing_pool[key] = as;
     if (is_new_proof)
       m_new_attester_slashings.push_back(as);
     // From now on the votes of these validators do not count for the choice of the head, as with
-    // a proof that comes in a block. (Its signatures are checked: just now, or when the votes came.)
+    // a proof that comes in a block.
     std::string e;
     m_fc->on_attester_slashing(as, false, e);
-    return true;
+    return message_result::accepted;
   }
   //------------------------------------------------------------------
   pos_chain::message_result pos_chain::add_proposer_slashing(const pos::proposer_slashing &ps, uint64_t now_ms, std::string &err)
@@ -952,14 +1229,7 @@ namespace cryptonote
       return message_result::stale;
     }
     on_tick(now_ms);
-    if (m_proposer_slashing_pool.count(ps.signed_header_1.message.proposer_index))
-      return message_result::known;
-    if (!pool_proposer_slashing(ps, false))
-    {
-      err = "the proof does not hold, or its validator cannot be slashed any more";
-      return message_result::invalid;
-    }
-    return message_result::accepted;
+    return take_proposer_slashing(ps, false, err);
   }
   //------------------------------------------------------------------
   pos_chain::message_result pos_chain::add_attester_slashing(const pos::attester_slashing &as, uint64_t now_ms, std::string &err)
@@ -970,14 +1240,7 @@ namespace cryptonote
       return message_result::stale;
     }
     on_tick(now_ms);
-    if (m_attester_slashing_pool.count(pos::hash_object(as)))
-      return message_result::known;
-    if (!pool_attester_slashing(as, false))
-    {
-      err = "the proof does not hold, or names no validator that can still be slashed and is not named by a proof that waits already";
-      return message_result::invalid;
-    }
-    return message_result::accepted;
+    return take_attester_slashing(as, false, err);
   }
   //------------------------------------------------------------------
   void pos_chain::take_new_proofs(std::vector<pos::proposer_slashing> &proposer_slashings, std::vector<pos::attester_slashing> &attester_slashings)
@@ -986,6 +1249,12 @@ namespace cryptonote
     attester_slashings.clear();
     proposer_slashings.swap(m_new_proposer_slashings);
     attester_slashings.swap(m_new_attester_slashings);
+  }
+  //------------------------------------------------------------------
+  void pos_chain::take_late_votes(std::vector<pos::single_attestation> &votes)
+  {
+    votes.clear();
+    votes.swap(m_late_votes);
   }
   //------------------------------------------------------------------
   void pos_chain::get_pool(std::vector<pos::attestation> &attestations, std::vector<pos::signed_voluntary_exit> &exits, std::vector<pos::proposer_slashing> &proposer_slashings, std::vector<pos::attester_slashing> &attester_slashings) const
@@ -1031,24 +1300,21 @@ namespace cryptonote
     std::string err;
     for (auto it = m_exit_pool.begin(); it != m_exit_pool.end(); )
     {
-      pos::state trial = *s;
-      if (!pos::process_voluntary_exit(trial, it->second, m_config, false, err))
+      if (!pos::check_voluntary_exit(*s, it->second, m_config, false, err))
         it = m_exit_pool.erase(it);
       else
         ++it;
     }
     for (auto it = m_proposer_slashing_pool.begin(); it != m_proposer_slashing_pool.end(); )
     {
-      pos::state trial = *s;
-      if (!pos::process_proposer_slashing(trial, it->second, m_config, false, err))
+      if (!pos::check_proposer_slashing(*s, it->second, m_config, false, err))
         it = m_proposer_slashing_pool.erase(it);
       else
         ++it;
     }
     for (auto it = m_attester_slashing_pool.begin(); it != m_attester_slashing_pool.end(); )
     {
-      pos::state trial = *s;
-      if (!pos::process_attester_slashing(trial, it->second, m_config, false, err))
+      if (!pos::check_attester_slashing(*s, it->second, m_config, false, err))
         it = m_attester_slashing_pool.erase(it);
       else
         ++it;
@@ -1190,26 +1456,25 @@ namespace cryptonote
       if (!pos::process_block(work, info, c, false, NULL, err))
         return false;
 
-      // from the pools whatever the state takes, in the order in which a block's parts are applied
+      // From the pools whatever the state takes, in the order in which a block's parts are
+      // applied. Every signature is checked against this very state: what waits in the pools was
+      // checked when it came, against the chain as it looked then, and a block with one part
+      // that does not hold on its own chain is no block at all.
       std::string e;
       for (const auto &p: m_proposer_slashing_pool)
       {
         if (body.proposer_slashings.size() >= c.max_proposer_slashings)
           break;
-        pos::state trial = work;
-        if (!pos::process_proposer_slashing(trial, p.second, c, false, e))
+        if (!pos::process_proposer_slashing(work, p.second, c, true, e))
           continue;
-        work = std::move(trial);
         body.proposer_slashings.push_back(p.second);
       }
       for (const auto &p: m_attester_slashing_pool)
       {
         if (body.attester_slashings.size() >= c.max_attester_slashings)
           break;
-        pos::state trial = work;
-        if (!pos::process_attester_slashing(trial, p.second, c, false, e))
+        if (!pos::process_attester_slashing(work, p.second, c, true, e))
           continue;
-        work = std::move(trial);
         body.attester_slashings.push_back(p.second);
       }
 
@@ -1234,12 +1499,10 @@ namespace cryptonote
         a.aggregation_bits = p->bits;
         a.data = p->data;
         a.signature = p->signature;
-        pos::state trial = work;
-        if (!pos::process_attestation(trial, a, c, false, e))
+        if (!pos::is_attestation_news(work, a, c))
           continue;
-        if (trial.current_epoch_participation == work.current_epoch_participation && trial.previous_epoch_participation == work.previous_epoch_participation)
+        if (!pos::process_attestation(work, a, c, true, e))
           continue;
-        work = std::move(trial);
         body.attestations.push_back(a);
       }
 
@@ -1254,22 +1517,34 @@ namespace cryptonote
       {
         if (body.voluntary_exits.size() >= c.max_voluntary_exits)
           break;
-        pos::state trial = work;
-        if (!pos::process_voluntary_exit(trial, p.second, c, false, e))
+        if (!pos::process_voluntary_exit(work, p.second, c, true, e))
           continue;
-        work = std::move(trial);
         body.voluntary_exits.push_back(p.second);
       }
 
-      // the state after the whole block
+      // The state after the whole block, worked out as every other node will do it, signatures
+      // and all: a validator signs no block that it has not seen to hold.
       pos::state after = *base;
+      meta = block_meta();
       meta.slot = slot;
       meta.proposer_index = proposer_index;
       meta.parent = parent;
       meta.proposer_address = base->validators()[proposer_index].withdrawal;
-      meta.withdrawals.clear();
-      if (!pos::process_block(after, info, c, false, &meta.withdrawals, err))
-        return false;
+      if (!pos::process_block(after, info, c, true, &meta.withdrawals, err))
+      {
+        // Cannot be: each part was checked against the state that it is applied to. The chain
+        // needs the block more than the block needs them, so it is made without them.
+        MERROR("Proof of stake: the votes, proofs and exits chosen for the block of slot " << slot << " do not hold together (" << err << "). The block is made without them");
+        body.proposer_slashings.clear();
+        body.attester_slashings.clear();
+        body.attestations.clear();
+        body.voluntary_exits.clear();
+        after = *base;
+        meta.withdrawals.clear();
+        err.clear();
+        if (!pos::process_block(after, info, c, true, &meta.withdrawals, err))
+          return false;
+      }
       state_root = pos::state_root_for_block(after);
     }
     catch (const std::exception &ex)

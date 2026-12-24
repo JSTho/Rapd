@@ -828,7 +828,7 @@ namespace cryptonote
      *
      * @return accepted: it is new and valid and should be passed on to other nodes
      */
-    pos_chain::message_result add_pos_attestation(const pos::attestation &a, std::string &err);
+    pos_chain::message_result add_pos_attestation(const pos::single_attestation &vote, std::string &err);
     pos_chain::message_result add_pos_voluntary_exit(const pos::signed_voluntary_exit &e, std::string &err);
     pos_chain::message_result add_pos_proposer_slashing(const pos::proposer_slashing &ps, std::string &err);
     pos_chain::message_result add_pos_attester_slashing(const pos::attester_slashing &as, std::string &err);
@@ -837,6 +837,11 @@ namespace cryptonote
      * @brief the proofs of offences that this node has put together itself and not handed out yet
      */
     void take_new_pos_proofs(std::vector<pos::proposer_slashing> &proposer_slashings, std::vector<pos::attester_slashing> &attester_slashings);
+
+    /**
+     * @brief the votes from the network that waited for their block and were taken in since the last call
+     */
+    void take_late_pos_votes(std::vector<pos::single_attestation> &votes);
 
     /**
      * @brief makes the block of a slot for the validator with the given key, on top of the chain
@@ -1143,6 +1148,7 @@ namespace cryptonote
     std::atomic<bool> m_pos_started;        // m_pos.started(), readable without the lock
     bool m_pos_switching;                   // update_pos_head() is moving the chain
     bool m_pos_rebuild_needed;              // proof of stake blocks left the chain behind the fork choice's back
+    bool m_pos_in_batch;                    // a database batch is open whose outcome m_batch_success tells
     enum { pos_fail_block, pos_fail_missing_tx, pos_fail_internal } m_pos_fail_reason;  // why handle_block_to_main_chain last failed
     uint64_t m_pos_block_time;              // the timestamp of the proof of stake block that is being checked, or 0
     pos::checkpoint m_pos_pruned_checkpoint; // the final checkpoint that the fork choice was last pruned for
@@ -1482,6 +1488,33 @@ namespace cryptonote
      * @return true if the chain's top block changed
      */
     bool update_pos_head();
+
+    /**
+     * @brief update_pos_head() in a database transaction of its own
+     *
+     * If a write fails, the transaction is given up and the proof of stake state is worked out
+     * again from the database. To be called with the pool's and the chain's lock held and no
+     * batch open.
+     *
+     * @return true if the chain's top block changed
+     */
+    bool update_pos_head_in_batch();
+
+    /**
+     * @brief lets go of the proof of stake blocks beside the main chain
+     *
+     * For when the fork choice is given up (it is set up again from the main chain, or proof of
+     * stake has not started any more): a side block that stayed would count as known, though
+     * nothing knows how to build on it.
+     */
+    void drop_pos_side_blocks();
+
+    /**
+     * @brief whether what a transaction spends is unlocked for a proof of stake block with this timestamp
+     *
+     * The answer that check_tx_inputs() gives for the unlock times when the block is checked.
+     */
+    bool is_pos_tx_unlocked_at(const transaction &tx, uint64_t block_time);
 
     /**
      * @brief checks the miner transaction of a proof of stake block

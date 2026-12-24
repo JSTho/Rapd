@@ -217,15 +217,22 @@ namespace cryptonote
      /**
       * @brief takes in votes, exits and proofs of offences of the validator proof of stake
       *
+      * Stops at the first message that no node can take: one that cannot be read, that
+      * contradicts itself or that carries a wrong signature. That is its sender's fault. A
+      * message that only this node cannot use as it sees the chain is not passed on, and held
+      * against nobody.
+      *
       * @param arg the messages, from a peer or from this node's own validators
       * @param relay return-by-reference those that are new and valid: to be passed on
       *
-      * @return false if a message is malformed or a vote is invalid
+      * @return false if a message was one that no node can take
       */
      bool handle_incoming_pos_messages(const NOTIFY_POS_MESSAGES::request &arg, NOTIFY_POS_MESSAGES::request &relay);
 
      /**
       * @brief sends votes, exits and proofs of offences to every peer
+      *
+      * In as many notifications as it takes to keep each within what a node accepts.
       */
      bool relay_pos_messages(NOTIFY_POS_MESSAGES::request &arg);
 

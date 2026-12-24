@@ -33,6 +33,7 @@
 #include "blockchain.h"
 #include "tx_pool.h"
 #include "pos_tx.h"
+#include "common/notify.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_config.h"
@@ -102,6 +103,8 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   m_pos.reset();
   m_pos_started = false;
   m_pos_pruned_checkpoint = pos::checkpoint();
+  // the fork choice starts again from the main chain alone
+  drop_pos_side_blocks();
   if (!m_pos.enabled())
     return true;
 
@@ -196,6 +199,24 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   return true;
 }
 //------------------------------------------------------------------
+void Blockchain::drop_pos_side_blocks()
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  size_t dropped = 0;
+  for (auto it = m_alternative_chains.begin(); it != m_alternative_chains.end(); )
+  {
+    if (it->second.bl.major_version >= HF_VERSION_ETH_POS)
+    {
+      it = m_alternative_chains.erase(it);
+      ++dropped;
+    }
+    else
+      ++it;
+  }
+  if (dropped)
+    MINFO("Proof of stake: " << dropped << " block(s) beside the main chain are dropped with the fork choice that knew them");
+}
+//------------------------------------------------------------------
 bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block_verification_context &bvc)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
@@ -207,6 +228,29 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
     MERROR_VER("Block with id: " << id << " is a proof of stake block, and this chain has not reached the start of proof of stake");
     bvc.m_marked_as_orphaned = true;
     return false;
+  }
+  if (m_pos_in_batch && !m_batch_success)
+  {
+    // A write of the database transaction that this block arrives in has failed: the
+    // transaction is given up when it ends, and the proof of stake state is worked out again
+    // from the database then. Nothing is held against the block or its sender.
+    MERROR_VER("Block with id: " << id << " is not taken now: the database transaction that it arrives in has failed");
+    return false;
+  }
+
+  // a block that names a transaction twice is no block, whoever signed it (the id covers the list)
+  {
+    std::unordered_set<crypto::hash> tx_ids;
+    for (const crypto::hash &tx_id: bl.tx_hashes)
+    {
+      if (!tx_ids.insert(tx_id).second)
+      {
+        MERROR_VER("Block with id: " << id << " is invalid: it names transaction " << tx_id << " twice");
+        m_invalid_blocks.insert(id);
+        bvc.m_verifivation_failed = true;
+        return false;
+      }
+    }
   }
 
   const uint64_t now_ms = pos_now_ms();
@@ -304,7 +348,45 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
   m_alternative_chains[id] = bei;
   MINFO("Proof of stake block " << id << " at height " << bei.height << ", slot " << bl.pos_slot << ", proposer " << bl.pos_proposer_index << ": taken");
 
-  update_pos_head();
+  bool moved = true;
+  try
+  {
+    update_pos_head();
+  }
+  catch (const std::exception &e)
+  {
+    MERROR("Proof of stake: exception while moving the chain to the fork choice's head: " << e.what());
+    moved = false;
+    if (m_pos_in_batch)
+    {
+      // the chain was being moved: what the database transaction holds now is not to be kept
+      m_batch_success = false;
+    }
+    else
+    {
+      m_pos_rebuild_needed = true;
+      uint64_t bad_height;
+      rebuild_pos(bad_height);
+      m_hardfork->reorganize_from_chain_height(m_db->height());
+    }
+  }
+  if (!moved || (m_pos_in_batch && !m_batch_success))
+  {
+    // A write failed (see above). Whoever opened the database transaction gives it up; nothing
+    // is held against the block or its sender.
+    return false;
+  }
+
+  // A proposer that signs many blocks for one slot must not fill this node's memory: of its
+  // blocks for the slot only a few are kept. The chain stands at the fork choice's head now, so
+  // every block that is not on it and that nothing was built on can go.
+  for (const crypto::hash &h: m_pos.get_surplus_blocks(id, [this](const crypto::hash &h) { return m_db->block_exists(h); }))
+  {
+    if (!m_pos.evict_block(h))
+      continue;
+    m_alternative_chains.erase(h);
+    MINFO("Proof of stake: block " << h << " is let go: proposer " << bl.pos_proposer_index << " signed more blocks for slot " << bl.pos_slot << " than are kept");
+  }
 
   bvc.m_pos_do_not_relay = !m_pos.is_first_proposal(bl.pos_slot, bl.pos_proposer_index, id);
   if (m_db->block_exists(id))
@@ -335,10 +417,18 @@ bool Blockchain::update_pos_head()
   const bool was_switching = m_pos_switching;
   m_pos_switching = true;
   const epee::scope_guard switching_guard([this, was_switching]() { m_pos_switching = was_switching; });
+  // the blocks of the chain as it is now that leave it, the newest first
+  const uint64_t old_height = m_db->height();
+  std::vector<crypto::hash> left;
 
   // every round either ends the loop or takes at least one block out of the fork choice
   for (;;)
   {
+    // After a failed write the database transaction holds a part of a block: nothing can be
+    // judged in it any more. Whoever opened it gives it up and has the proof of stake state
+    // worked out again from the database.
+    if (m_pos_in_batch && !m_batch_success)
+      return changed;
     const crypto::hash head = m_pos.get_head();
     if (head == crypto::null_hash || head == get_tail_id())
       break;
@@ -362,8 +452,12 @@ bool Blockchain::update_pos_head()
     {
       // cannot be: every block of the fork choice is on the main chain or an alternative block
       MERROR("Proof of stake: the fork choice names block " << cur << ", which the chain does not have. It is forgotten.");
-      for (const crypto::hash &h: m_pos.forget_block(cur))
+      const std::vector<crypto::hash> gone = m_pos.forget_block(cur);
+      for (const crypto::hash &h: gone)
         m_alternative_chains.erase(h);
+      // (nor may this go round for ever if the fork choice does not know the block itself)
+      if (gone.empty())
+        break;
       continue;
     }
     const uint64_t split_height = m_db->get_block_height(cur);
@@ -383,7 +477,10 @@ bool Blockchain::update_pos_head()
       bei.block_cumulative_weight = m_db->get_block_weight(bei.height);
       bei.already_generated_coins = m_db->get_block_already_generated_coins(bei.height);
       bei.bl = pop_block_from_blockchain(true);
-      m_alternative_chains[get_block_hash(bei.bl)] = bei;
+      const crypto::hash id = get_block_hash(bei.bl);
+      m_alternative_chains[id] = bei;
+      if (bei.height + left.size() + 1 == old_height)
+        left.push_back(id);
       ++popped;
       changed = true;
     }
@@ -427,6 +524,11 @@ bool Blockchain::update_pos_head()
       }
       m_alternative_chains.erase(*it);
       changed = true;
+    }
+    if (failed && m_pos_in_batch && !m_batch_success)
+    {
+      MERROR("Proof of stake: a write to the database failed while block " << failed_id << " was added. The database transaction is given up");
+      return changed;
     }
     if (failed)
     {
@@ -472,6 +574,20 @@ bool Blockchain::update_pos_head()
       MGINFO("Proof of stake: epoch " << final_checkpoint.epoch << " is final. Its first block is at height " << final_height << " <" << final_checkpoint.root << ">"
           << (dropped ? ", " + std::to_string(dropped) + " block(s) beside the final chain are dropped" : std::string()));
     }
+  }
+
+  // The operator's program for reorganisations. A branch that turned out to be invalid may have
+  // been left again: what counts is where the chain differs from the one before this call.
+  const std::shared_ptr<tools::Notify> reorg_notify = m_reorg_notify;
+  if (reorg_notify && !left.empty())
+  {
+    const uint64_t height = m_db->height();
+    uint64_t split_height = old_height - left.size();
+    while (split_height < old_height && split_height < height && m_db->get_block_hash_from_height(split_height) == left[old_height - 1 - split_height])
+      ++split_height;
+    if (split_height < old_height)
+      reorg_notify->notify("%s", std::to_string(split_height).c_str(), "%h", std::to_string(height).c_str(),
+          "%n", std::to_string(height - split_height).c_str(), "%d", std::to_string(old_height - split_height).c_str(), NULL);
   }
   return changed;
 }
@@ -543,8 +659,21 @@ bool Blockchain::pos_tick()
   CRITICAL_REGION_LOCAL1(m_blockchain_lock);
   if (!m_pos.started())
     return false;
-  bool changed = false;
+  return update_pos_head_in_batch();
+}
+//------------------------------------------------------------------
+bool Blockchain::update_pos_head_in_batch()
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
   const bool stop_batch = m_db->batch_start();
+  const bool was_in_batch = m_pos_in_batch;
+  if (stop_batch)
+  {
+    m_pos_in_batch = true;
+    m_batch_success = true;
+  }
+  bool changed = false, failed = false;
   try
   {
     changed = update_pos_head();
@@ -552,20 +681,55 @@ bool Blockchain::pos_tick()
   catch (const std::exception &e)
   {
     MERROR("Proof of stake: exception while moving the chain to the fork choice's head: " << e.what());
-    if (stop_batch)
+    failed = true;
+  }
+  if (!stop_batch)
+  {
+    // no database transaction of this call's own: one is open already
+    if (failed)
+    {
+      if (m_pos_in_batch)
+      {
+        // its owner looks at this, gives the transaction up and has the proof of stake state worked out again
+        m_batch_success = false;
+      }
+      else
+      {
+        m_pos_rebuild_needed = true;
+        uint64_t bad_height;
+        rebuild_pos(bad_height);
+        m_hardfork->reorganize_from_chain_height(m_db->height());
+      }
+      return true;
+    }
+    return changed;
+  }
+  m_pos_in_batch = was_in_batch;
+  if (failed || !m_batch_success)
+  {
+    // What the transaction holds is not to be kept: a block that was written in part, or a
+    // chain that was moved halfway. The database stays as it was before this call, and the
+    // proof of stake state is worked out from it again.
+    try
+    {
       m_db->batch_abort();
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Proof of stake: failed to give up the database transaction: " << e.what());
+    }
+    m_batch_success = true;
     m_pos_rebuild_needed = true;
     uint64_t bad_height;
     rebuild_pos(bad_height);
     m_hardfork->reorganize_from_chain_height(m_db->height());
     return true;
   }
-  if (stop_batch)
-    m_db->batch_stop();
+  m_db->batch_stop();
   return changed;
 }
 //------------------------------------------------------------------
-pos_chain::message_result Blockchain::add_pos_attestation(const pos::attestation &a, std::string &err)
+pos_chain::message_result Blockchain::add_pos_attestation(const pos::single_attestation &vote, std::string &err)
 {
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   if (!m_pos.started())
@@ -573,7 +737,7 @@ pos_chain::message_result Blockchain::add_pos_attestation(const pos::attestation
     err = "proof of stake has not started";
     return pos_chain::message_result::later;
   }
-  return m_pos.add_attestation(a, pos_now_ms(), err);
+  return m_pos.add_attestation(vote, pos_now_ms(), err);
 }
 //------------------------------------------------------------------
 pos_chain::message_result Blockchain::add_pos_voluntary_exit(const pos::signed_voluntary_exit &e, std::string &err)
@@ -615,6 +779,12 @@ void Blockchain::take_new_pos_proofs(std::vector<pos::proposer_slashing> &propos
   m_pos.take_new_proofs(proposer_slashings, attester_slashings);
 }
 //------------------------------------------------------------------
+void Blockchain::take_late_pos_votes(std::vector<pos::single_attestation> &votes)
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  m_pos.take_late_votes(votes);
+}
+//------------------------------------------------------------------
 bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot, bool with_transactions, block &b, std::string &err)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
@@ -628,7 +798,12 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
   }
   // the block goes on top of the fork choice's head as it is now
   m_pos.on_tick(pos_now_ms());
-  update_pos_head();
+  update_pos_head_in_batch();
+  if (!m_pos.started())
+  {
+    err = "proof of stake has not started";
+    return false;
+  }
   const crypto::hash parent = get_tail_id();
   if (m_pos.get_head() != parent)
   {
@@ -677,28 +852,33 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
     }
     chosen.reserve(b.tx_hashes.size());
     size_t n_deposits = 0;
-    for (size_t i = 0; i < b.tx_hashes.size(); ++i)
+    std::vector<crypto::hash> kept;
+    kept.reserve(b.tx_hashes.size());
+    for (const crypto::hash &tx_id: b.tx_hashes)
     {
       chosen_tx c = AUTO_VAL_INIT(c);
       cryptonote::blobdata bd;
       transaction tx;
       txpool_tx_meta_t meta;
-      if (!m_tx_pool.get_transaction(b.tx_hashes[i], bd) || !parse_and_validate_tx_from_blob(bd, tx) || !m_db->get_txpool_tx_meta(b.tx_hashes[i], meta))
+      if (!m_tx_pool.get_transaction(tx_id, bd) || !parse_and_validate_tx_from_blob(bd, tx) || !m_db->get_txpool_tx_meta(tx_id, meta))
       {
         // leave it and everything after it out
-        b.tx_hashes.resize(i);
         break;
       }
+      // The pool chose by the clock. The block is checked with its own time, the start of its
+      // slot, which is behind the clock: a transaction that spends an output whose unlock time
+      // lies between the two is not for this block.
+      if (!is_pos_tx_unlocked_at(tx, b.timestamp))
+        continue;
       c.weight = meta.weight;
       c.fee = meta.fee;
       c.has_deposit = get_pos_deposit_from_tx(tx, m_pos.config(), c.deposit);
       if (c.has_deposit && ++n_deposits > pos::MAX_DEPOSITS_PER_BLOCK)
-      {
-        b.tx_hashes.resize(i);
         break;
-      }
+      kept.push_back(tx_id);
       chosen.push_back(c);
     }
+    b.tx_hashes.swap(kept);
   }
 
   // The miner transaction pays the withdrawals that the state names and the fees less the

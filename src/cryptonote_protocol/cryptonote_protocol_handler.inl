@@ -2715,9 +2715,12 @@ skip:
         drop_connection_with_score(context, 5, false);
         return 1;
       }
+      // (While this list is looked at, another thread can add blocks of the queue to the chain, or change it. What
+      // speaks against the peer is looked at again: it must hold for the chain as it is afterwards as well.)
       int where;
       const bool have_block = m_core.have_block(arg.m_block_ids[i], &where);
-      if (i > 0 && !have_block && previous_on_main_chain && m_core.pos_cannot_take(arg.m_block_ids[i], arg.m_block_ids[i - 1]))
+      if (i > 0 && !have_block && previous_on_main_chain && m_core.pos_cannot_take(arg.m_block_ids[i], arg.m_block_ids[i - 1])
+          && !m_core.have_block(arg.m_block_ids[i]))
       {
         // The validators' proof of stake: the peer's chain leaves this node's chain at a block
         // before the final checkpoint, so none of its blocks can ever be taken here. The peer can
@@ -2760,6 +2763,8 @@ skip:
         // they should be at the same height if on the main chain
         if (have_block)
         {
+          if (expect_unknown && m_core.have_block(arg.m_block_ids[i - 1]))
+            expect_unknown = false;
           switch (where)
           {
             default:
@@ -2774,7 +2779,8 @@ skip:
                 drop_connection_with_score(context, 5, false);
                 return 1;
               }
-              if (m_core.get_block_id_by_height(arg.start_height + i) != arg.m_block_ids[i])
+              if (m_core.get_block_id_by_height(arg.start_height + i) != arg.m_block_ids[i]
+                  && m_core.have_block(arg.m_block_ids[i], &where) && where == HAVE_BLOCK_MAIN_CHAIN)
               {
                 LOG_ERROR_CCONTEXT("Block is on the main chain, but not at the expected height, dropping connection");
                 drop_connection_with_score(context, 5, false);
@@ -2895,7 +2901,10 @@ skip:
       epee::serialization::store_t_to_binary(fluffy_arg, fluffyBlob.buffer);
       m_p2p->relay_notify_to_list(NOTIFY_NEW_FLUFFY_BLOCK::ID, std::move(fluffyBlob), std::move(fluffyConnections));
     }
-    if (!fullConnections.empty())
+    // (A transaction may not have been found any more. A peer that takes no blocks without their transactions would take
+    // this one for a bad block: it gets it from somebody else, or asks for it.)
+    block b;
+    if (!fullConnections.empty() && parse_and_validate_block_from_blob(arg.b.block, b) && b.tx_hashes.size() == arg.b.txs.size())
     {
       epee::levin::message_writer fullBlob{128 * 1024};
       epee::serialization::store_t_to_binary(arg, fullBlob.buffer);

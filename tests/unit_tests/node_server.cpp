@@ -1757,6 +1757,8 @@ namespace
     std::atomic<size_t> looked_at{0};
     std::set<crypto::hash> has;     // the blocks that were taken
     std::map<uint64_t, crypto::hash> at_height;
+    std::set<crypto::hash> beside;  // those of them that are on another chain than the node's own
+    mutable std::function<void(const crypto::hash&)> looks_for;   // called each time a block is looked for
     std::function<void()> in_between;   // called once, while a block is looked at
     std::function<void()> each_time;    // and this one for every block
     size_t pos_messages = 0;
@@ -1765,6 +1767,7 @@ namespace
     cryptonote::blobdata side_block;                              // a block that is not on the main chain
     std::vector<cryptonote::transaction> in_chain, in_pool;       // where the node has which transactions
     mutable size_t transactions_read = 0;                         // of these
+    crypto::hash cannot_find{};                                   // this one is there, but not when it is looked for
 
     bool can_judge_blocks(cryptonote::block_verification_context& bvc) const
     {
@@ -1881,10 +1884,12 @@ namespace
     bool have_block(const crypto::hash& id, int* where = nullptr) const
     {
       read(unreadable::everything);
+      if (looks_for)
+        looks_for(id);
       if (id != known && !(remembers && has.count(id)))
         return false;
       if (where)
-        *where = cryptonote::HAVE_BLOCK_MAIN_CHAIN;
+        *where = beside.count(id) ? cryptonote::HAVE_BLOCK_ALT_CHAIN : cryptonote::HAVE_BLOCK_MAIN_CHAIN;
       return true;
     }
     bool find_blockchain_supplement(const std::list<crypto::hash>&, cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request&) const
@@ -1937,12 +1942,13 @@ namespace
       return std::any_of(txs.begin(), txs.end(), [&](const cryptonote::transaction& t) { return cryptonote::get_transaction_hash(t) == id; });
     }
     bool have_tx(const crypto::hash& id) const { return has_tx(in_chain, id) || has_tx(in_pool, id); }
+    bool fluffy_blocks_enabled() const { return true; }
     bool get_transactions(const std::vector<crypto::hash>& ids, std::vector<cryptonote::transaction>& txs, std::vector<crypto::hash>& missed) const
     {
       for (const auto& id : ids)
       {
         const auto tx = std::find_if(in_chain.begin(), in_chain.end(), [&](const cryptonote::transaction& t) { return cryptonote::get_transaction_hash(t) == id; });
-        if (tx == in_chain.end())
+        if (tx == in_chain.end() || id == cannot_find)
           missed.push_back(id);
         else
         {
@@ -1955,7 +1961,7 @@ namespace
     bool get_pool_transaction(const crypto::hash& id, cryptonote::blobdata& blob) const
     {
       for (const auto& tx : in_pool)
-        if (cryptonote::get_transaction_hash(tx) == id)
+        if (id != cannot_find && cryptonote::get_transaction_hash(tx) == id)
         {
           ++transactions_read;
           blob = cryptonote::tx_to_blob(tx);
@@ -1978,6 +1984,7 @@ namespace
     epee::net_utils::network_address blamed{};
     size_t passed_on = 0;           // to how many peers a block was passed on, in all
     epee::byte_slice last_passed_on;
+    uint32_t support_flags = 0;     // of the peers
     std::function<void()> before_a_look;    // called once, right before the connections are looked at
 
     bool add_host_fail(const epee::net_utils::network_address& address, unsigned score) override
@@ -2013,7 +2020,7 @@ namespace
       if (before_a_look)
         std::exchange(before_a_look, nullptr)();
       for (auto* connection : connections)
-        if (!f(*connection, 1, 0))
+        if (!f(*connection, 1, support_flags))
           break;
     }
     bool for_connection(const boost::uuids::uuid& id, std::function<bool(cryptonote::cryptonote_connection_context&, nodetool::peerid_type, uint32_t)> f) override
@@ -4539,6 +4546,112 @@ TEST(cryptonote_protocol_handler, of_blocks_announced_at_the_same_time_only_one_
   EXPECT_EQ(p2p.fail_score, 0u);
 }
 
+// While a node looks at a peer's list of blocks another of its threads adds blocks that wait in the queue, or goes over to
+// another chain. What it finds then need not fit together, and that is not the peer's fault.
+TEST(cryptonote_protocol_handler, a_list_of_blocks_is_looked_at_while_the_chain_changes)
+{
+  crypto::hash known{}, other{}, ids[3];
+  known.data[0] = 1;
+  other.data[0] = 2;
+  make_test_block(8, known, 7, ids[0]);
+  make_test_block(9, ids[0], 8, ids[1]);
+  make_test_block(10, ids[1], 9, ids[2]);
+  struct result { unsigned fail_score; bool dropped, apart, asked_for_blocks; };
+  const auto look = [&](const std::vector<crypto::hash>& list, const std::function<void(surplus_blocks_test_core&)>& before, const std::function<void(surplus_blocks_test_core&, const crypto::hash&)>& meanwhile)
+  {
+    surplus_blocks_test_core core;
+    surplus_blocks_test_p2p p2p;
+    surplus_blocks_test_handler handler{core, &p2p, true};
+    EXPECT_TRUE(handler.init(boost::program_options::variables_map{}));
+    core.known = known;
+    core.remembers = true;
+    cryptonote::cryptonote_connection_context peer;
+    set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+    p2p.connections = {&peer};
+    cryptonote::CORE_SYNC_DATA data{};
+    data.current_height = 12;
+    data.top_id = other;
+    EXPECT_TRUE(handler.process_payload_sync_data(data, peer, false));
+    ++peer.m_callback_request_count;
+    EXPECT_TRUE(handler.on_callback(peer));
+    EXPECT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+    p2p.asked.clear();
+    before(core);
+    core.looks_for = [&](const crypto::hash& id) { meanwhile(core, id); };
+    cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request chain{};
+    chain.start_height = 7;
+    chain.total_height = 12;
+    chain.cumulative_difficulty = 1;
+    chain.m_block_ids = list;
+    EXPECT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, peer, chain));
+    return result{p2p.fail_score, !p2p.dropped.empty(), peer.m_pos_apart, p2p.asked == std::vector<int>{cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID}};
+  };
+  const auto take = [&](surplus_blocks_test_core& core, size_t first, size_t last)
+  {
+    for (size_t i = first; i <= last; ++i)
+    {
+      core.has.insert(ids[i]);
+      core.at_height[8 + i] = ids[i];
+    }
+  };
+  const auto nothing = [](surplus_blocks_test_core&) {};
+  const auto nothing_changes = [](surplus_blocks_test_core&, const crypto::hash&) {};
+  const std::vector<crypto::hash> list{known, ids[0], ids[1], ids[2], other};
+
+  // nothing changes
+  result r = look(list, nothing, nothing_changes);
+  EXPECT_TRUE(!r.fail_score && !r.dropped && !r.apart && r.asked_for_blocks);
+  // the blocks are added when some of them have been looked for already
+  for (const size_t at : {0, 1, 2})
+    for (const bool to_another_chain : {false, true})
+    {
+      SCOPED_TRACE(testing::Message() << "block " << at << ", to another chain: " << to_another_chain);
+      r = look(list, nothing, [&](surplus_blocks_test_core& core, const crypto::hash& id) {
+        if (id != ids[at])
+          return;
+        take(core, 0, 2);
+        if (to_another_chain)
+          core.beside = {ids[0], ids[1], ids[2]};
+      });
+      EXPECT_EQ(r.fail_score, 0u);
+      EXPECT_FALSE(r.dropped);
+      EXPECT_FALSE(r.apart);
+      EXPECT_TRUE(r.asked_for_blocks);
+    }
+  // the node leaves the chain of these blocks between two looks at one of them
+  size_t looks = 0;
+  r = look(list, [&](surplus_blocks_test_core& core) { take(core, 0, 2); core.at_height[9] = other; }, [&](surplus_blocks_test_core& core, const crypto::hash& id) {
+    if (id == ids[1] && ++looks == 2)
+      core.beside = {ids[1], ids[2]};
+  });
+  EXPECT_GE(looks, 2u);
+  EXPECT_TRUE(!r.fail_score && !r.dropped && !r.apart && r.asked_for_blocks);
+  // the block whose parent is before the final checkpoint is one of the node's own meanwhile
+  looks = 0;
+  r = look(list, [&](surplus_blocks_test_core& core) { core.cannot_take = ids[0]; }, [&](surplus_blocks_test_core& core, const crypto::hash& id) {
+    if (id == ids[0] && ++looks == 2)
+      take(core, 0, 0);
+  });
+  EXPECT_GE(looks, 2u);
+  EXPECT_TRUE(!r.fail_score && !r.dropped && !r.apart && r.asked_for_blocks);
+
+  // Lists that do not hold are found out: one that leaves the node's chain and comes back to it,
+  r = look({known, other, ids[1], ids[2]}, [&](surplus_blocks_test_core& core) { take(core, 0, 2); }, nothing_changes);
+  EXPECT_EQ(r.fail_score, 5u);
+  EXPECT_TRUE(r.dropped);
+  // or another one of the node's chains,
+  r = look({known, other, ids[1], ids[2]}, [&](surplus_blocks_test_core& core) { take(core, 0, 2); core.beside = {ids[1], ids[2]}; }, nothing_changes);
+  EXPECT_EQ(r.fail_score, 5u);
+  EXPECT_TRUE(r.dropped);
+  // one with a gap,
+  r = look({known, ids[1], ids[2]}, [&](surplus_blocks_test_core& core) { take(core, 0, 2); }, nothing_changes);
+  EXPECT_EQ(r.fail_score, 5u);
+  EXPECT_TRUE(r.dropped);
+  // and one that leaves the node's chain before the final checkpoint
+  r = look(list, [&](surplus_blocks_test_core& core) { core.cannot_take = ids[0]; }, nothing_changes);
+  EXPECT_TRUE(!r.fail_score && !r.dropped && r.apart && !r.asked_for_blocks);
+}
+
 // The validators of another chain are none here, or have other numbers. What a peer on such a chain passes on from them says
 // nothing about the peer. But of a peer whose chain can become this node's chain every message counts.
 TEST(cryptonote_protocol_handler, messages_of_another_chains_validators_are_passed_over)
@@ -4834,6 +4947,35 @@ TEST(cryptonote_protocol_handler, what_a_block_names_is_not_read_before_the_bloc
       cryptonote::NOTIFY_NEW_BLOCK::request passed_on{};
       ASSERT_TRUE(read_sent<cryptonote::NOTIFY_NEW_BLOCK>(std::move(p2p.last_passed_on), passed_on));
       EXPECT_EQ(passed_on.b.txs, test.blobs);
+    }
+}
+
+// A peer that takes no blocks without their transactions would take one for a bad block that lacks some of them.
+TEST(cryptonote_protocol_handler, a_block_that_lacks_a_transaction_only_goes_to_peers_that_ask_for_it)
+{
+  const block_with_transactions test;
+  for (const uint32_t support_flags : {0, P2P_SUPPORT_FLAG_FLUFFY_BLOCKS})
+    for (const size_t lost : {0, 1, 3})   // the one of the chain, the one of the pool, none
+    {
+      SCOPED_TRACE(testing::Message() << "support flags: " << support_flags << ", lost: " << lost);
+      surplus_blocks_test_core core;
+      surplus_blocks_test_p2p p2p;
+      surplus_blocks_test_handler handler{core, &p2p, true};
+      cryptonote::cryptonote_connection_context sender, other;
+      set_test_peer(sender, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+      set_test_peer(other, 2, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
+      p2p.connections = {&sender, &other};
+      p2p.support_flags = support_flags;
+      core.in_chain = {test.txs[0]};
+      core.in_pool = {test.txs[1]};
+      core.cannot_find = lost < test.hashes.size() ? test.hashes[lost] : crypto::null_hash;
+
+      crypto::hash block_id;
+      const cryptonote::blobdata block = make_test_block(7, crypto::null_hash, 1, block_id, test.hashes);
+      ASSERT_TRUE(test.announce(handler, sender, true, block, {test.blobs[2]}));
+      EXPECT_EQ(core.looked_at, 1u);
+      EXPECT_EQ(p2p.passed_on, support_flags || lost == 3 ? 1u : 0u);
+      EXPECT_EQ(p2p.fail_score, 0u);
     }
 }
 

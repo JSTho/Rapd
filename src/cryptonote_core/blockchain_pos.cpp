@@ -60,8 +60,6 @@ namespace
   // Every transaction in a block spends something: it has a key image, an output key and a
   // signature, 128 bytes together. So none weighs less than this.
   const uint64_t MIN_TX_WEIGHT = 100;
-  // how many ids of refused blocks are kept in memory
-  const size_t MAX_REFUSED_BLOCKS = 100000;
 }
 
 //------------------------------------------------------------------
@@ -362,7 +360,7 @@ void Blockchain::release_block_txs(const std::vector<crypto::hash> &tx_ids)
     m_tx_pool.release_block_txs(std::vector<crypto::hash>(gone.begin(), gone.end()));
 }
 //------------------------------------------------------------------
-bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, const crypto::hash &id, const std::string &err, block_verification_context &bvc)
+bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, const crypto::hash &id, bool is_signed, const std::string &err, block_verification_context &bvc)
 {
   switch (res)
   {
@@ -401,7 +399,9 @@ bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, c
       return false;
     case pos_chain::block_result::invalid:
       MERROR_VER("Block with id: " << id << " is invalid: " << err);
-      m_invalid_blocks.insert(id);
+      // (anybody can make up blocks that nobody has signed, and those are refused as quickly the next time)
+      if (is_signed)
+        remember_invalid_block(id);
       bvc.m_verifivation_failed = true;
       return false;
     default:
@@ -438,7 +438,7 @@ bool Blockchain::check_pos_block_maker(const block &bl, const crypto::hash &id, 
 
   std::string err;
   const pos_chain::block_result res = m_pos.check_proposer(bl, id, pos_now_ms(), err);
-  if (!judge_pos_block(res, bl, id, err, bvc))
+  if (!judge_pos_block(res, bl, id, false, err, bvc))
     return false;
 
   // a block that names a transaction twice is no block, whoever signed it (the id covers the list)
@@ -448,7 +448,7 @@ bool Blockchain::check_pos_block_maker(const block &bl, const crypto::hash &id, 
     if (!tx_ids.insert(tx_id).second)
     {
       MERROR_VER("Block with id: " << id << " is invalid: it names transaction " << tx_id << " twice");
-      m_invalid_blocks.insert(id);
+      remember_invalid_block(id);
       bvc.m_verifivation_failed = true;
       return false;
     }
@@ -506,14 +506,14 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
   if (weight > bound)
   {
     MERROR_VER("Block with id: " << id << " is invalid: it weighs " << weight << " or more, and no block in its place can weigh more than " << bound);
-    m_invalid_blocks.insert(id);
+    remember_invalid_block(id);
     bvc.m_verifivation_failed = true;
     return false;
   }
 
   std::string err;
   const pos_chain::block_result res = m_pos.prepare_block(bl, id, pos_now_ms(), err);
-  if (!judge_pos_block(res, bl, id, err, bvc))
+  if (!judge_pos_block(res, bl, id, true, err, bvc))
     return false;
 
   // the block's place in the chain: its parent is a block of the main chain or an alternative block
@@ -557,7 +557,7 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
   {
     MERROR_VER("Block with id: " << id << " is invalid: its miner transaction does not name the height " << bei.height);
     m_pos.discard_block(id);
-    m_invalid_blocks.insert(id);
+    remember_invalid_block(id);
     bvc.m_verifivation_failed = true;
     return false;
   }
@@ -786,7 +786,7 @@ bool Blockchain::update_pos_head()
       m_pos_dropped[failed_id] = m_pos_fail_reason;
       if (m_pos_fail_reason == pos_fail_block)
       {
-        m_invalid_blocks.insert(failed_id);
+        remember_invalid_block(failed_id);
         MGINFO("Proof of stake: block " << failed_id << " is invalid. It is dropped with " << (gone.empty() ? 0 : gone.size() - 1) << " block(s) built on it");
       }
       else

@@ -2448,10 +2448,19 @@ bool Blockchain::add_block_as_invalid(const block_extended_info& bei, const cryp
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
-  auto i_res = m_invalid_blocks.insert(h);
-  CHECK_AND_ASSERT_MES(i_res.second, false, "at insertion invalid by tx returned status existed");
+  CHECK_AND_ASSERT_MES(remember_invalid_block(h), false, "at insertion invalid by tx returned status existed");
   MINFO("BLOCK ADDED AS INVALID: " << h << std::endl << ", prev_id=" << bei.bl.prev_id << ", m_invalid_blocks count=" << m_invalid_blocks.size());
   return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::remember_invalid_block(const crypto::hash& h)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  // (all that is lost with the list is that its blocks are checked again if they come again)
+  if (m_invalid_blocks.size() >= MAX_REFUSED_BLOCKS)
+    m_invalid_blocks.clear();
+  return m_invalid_blocks.insert(h).second;
 }
 //------------------------------------------------------------------
 void Blockchain::flush_invalid_blocks()

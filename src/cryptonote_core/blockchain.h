@@ -1212,6 +1212,7 @@ namespace cryptonote
 
     // some invalid blocks
     std::unordered_set<crypto::hash> m_invalid_blocks; // hashes only: blocks are not kept in memory
+    static constexpr size_t MAX_REFUSED_BLOCKS = 10000; // the most hashes in here, and in m_pos_before_final
 
 
     checkpoints m_checkpoints;
@@ -1491,6 +1492,17 @@ namespace cryptonote
      */
     bool add_block_as_invalid(const block_extended_info& bei, const crypto::hash& h);
 
+    /**
+     * @brief remembers that a block is invalid, so that it is not checked again when it comes once more
+     *
+     * Only for blocks that not everybody can make: whoever can fill the list can have it emptied.
+     *
+     * @param h the block's hash
+     *
+     * @return false if that was known already
+     */
+    bool remember_invalid_block(const crypto::hash& h);
+
     // ---- validator proof of stake ----
 
     // the time for the fork choice, in milliseconds
@@ -1522,7 +1534,8 @@ namespace cryptonote
     bool check_pos_block_maker(const block &bl, const crypto::hash &id, block_verification_context &bvc);
 
     // Puts down in bvc what it means for a block and its sender that a check of pos_chain ended like this. True if the block passed it.
-    bool judge_pos_block(pos_chain::block_result res, const block &bl, const crypto::hash &id, const std::string &err, block_verification_context &bvc);
+    // `is_signed`: the check came after the one of the signature, so the block is not made up.
+    bool judge_pos_block(pos_chain::block_result res, const block &bl, const crypto::hash &id, bool is_signed, const std::string &err, block_verification_context &bvc);
 
     /**
      * @brief how much a block on top of `parent` can weigh at most

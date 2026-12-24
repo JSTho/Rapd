@@ -294,6 +294,9 @@ namespace cryptonote
     /**
      * @brief check for presence of key images in the pool
      *
+     * As in have_tx_keyimg_as_spent, a transaction that came with a block and whose inputs did not
+     * hold does not count: a wallet would take its owner's output for spent.
+     *
      * @param key_images [in] vector of key images to check
      * @param spent [out] vector of bool to return
      * @param include_sensitive_data whether to count key images spent only by transactions that were not relayed
@@ -471,25 +474,31 @@ namespace cryptonote
     /**
      * @brief check if a transaction in the pool has a given spent key image
      *
+     * A transaction that came with a block and whose inputs did not hold does not count. Its
+     * signatures may be made up: then it has nothing to do with the owner of the output, and
+     * must not keep the owner's transaction out.
+     *
      * @param key_im the spent key image to look for
+     * @param id a transaction that does not count either: the one that it is asked for
      *
      * @return true if the spent key image is present, otherwise false
      */
-    bool have_tx_keyimg_as_spent(const crypto::key_image& key_im) const;
+    bool have_tx_keyimg_as_spent(const crypto::key_image& key_im, const crypto::hash &id) const;
 
     /**
      * @brief check if any spent key image in a transaction is in the pool
      *
      * Checks if any of the spent key images in a given transaction are present
-     * in any of the transactions in the transaction pool.
+     * in any of the other transactions in the transaction pool.
      *
      * @note see tx_pool::have_tx_keyimg_as_spent
      *
      * @param tx the transaction to check spent key images of
+     * @param id its hash
      *
      * @return true if any spent key images are present in the pool, otherwise false
      */
-    bool have_tx_keyimges_as_spent(const transaction& tx) const;
+    bool have_tx_keyimges_as_spent(const transaction_prefix& tx, const crypto::hash &id) const;
 
     /**
      * @brief forget a transaction's spent key images

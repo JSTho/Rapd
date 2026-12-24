@@ -85,6 +85,14 @@ namespace cryptonote
       // from v10, limit a tx to 50% of the minimum block weight
       return version >= HF_VERSION_PER_BYTE_FEE ? get_min_block_weight(version) / 2 - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE : get_min_block_weight(version) - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE;
     }
+
+    // Whether the key images of a transaction in the pool count as spent. Anybody can put the key image of
+    // somebody else's output into a transaction, and get it into the pool with a block: those of a
+    // transaction whose inputs have never held do not count.
+    bool can_spend(const txpool_tx_meta_t &meta)
+    {
+      return !meta.kept_by_block || meta.max_used_block_id != null_hash;
+    }
   }
   //---------------------------------------------------------------------------------
   tx_memory_pool::tx_memory_pool(Blockchain& bchs): m_blockchain(bchs), m_txpool_max_weight(DEFAULT_TXPOOL_MAX_WEIGHT), m_txpool_weight(0), m_cookie(0)
@@ -185,7 +193,7 @@ namespace cryptonote
     // TODO: Investigate why not?
     if(!kept_by_block)
     {
-      if(have_tx_keyimges_as_spent(tx))
+      if(have_tx_keyimges_as_spent(tx, id))
       {
         mark_double_spend(tx);
         LOG_PRINT_L1("Transaction with id= "<< id << " used already spent key images");
@@ -230,7 +238,7 @@ namespace cryptonote
         meta.last_relayed_time = time(NULL);
         meta.relayed = relayed;
         meta.do_not_relay = do_not_relay;
-        meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx);
+        meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx, id);
         meta.bf_padding = 0;
         memset(meta.padding, 0, sizeof(meta.padding));
         try
@@ -434,8 +442,10 @@ namespace cryptonote
     for(const auto& in: tx.vin)
     {
       CHECKED_GET_SPECIFIC_VARIANT(in, const txin_to_key, txin, false);
+      // (of those that spend the same output only one has come by itself)
+      const bool spent = !kept_by_block && have_tx_keyimg_as_spent(txin.k_image, id);
       std::unordered_set<crypto::hash>& kei_image_set = m_spent_key_images[txin.k_image];
-      CHECK_AND_ASSERT_MES(kept_by_block || kei_image_set.size() == 0, false, "internal error: kept_by_block=" << kept_by_block
+      CHECK_AND_ASSERT_MES(!spent, false, "internal error: kept_by_block=" << kept_by_block
                                           << ",  kei_image_set.size()=" << kei_image_set.size() << ENDL << "txin.k_image=" << txin.k_image << ENDL
                                           << "tx_id=" << id );
       auto ins_res = kei_image_set.insert(id);
@@ -1151,12 +1161,11 @@ namespace cryptonote
     for (const auto& image : key_images)
     {
       const auto found = m_spent_key_images.find(image);
-      bool is_spent = found != m_spent_key_images.end();
-      if (is_spent && !include_sensitive_data)
+      bool is_spent = false;
+      if (found != m_spent_key_images.end())
       {
         // as in get_transactions_and_spent_keys_info: without sensitive data, a key image
         // counts only if at least one relayed transaction spends it
-        is_spent = false;
         for (const crypto::hash& tx_id_hash : found->second)
         {
           try
@@ -1167,7 +1176,7 @@ namespace cryptonote
               MERROR("Failed to get tx meta from txpool");
               return false;
             }
-            if (meta.relayed)
+            if (can_spend(meta) && (include_sensitive_data || meta.relayed))
             {
               is_spent = true;
               break;
@@ -1223,23 +1232,33 @@ namespace cryptonote
     return m_blockchain.get_db().txpool_has_tx(id);
   }
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::have_tx_keyimges_as_spent(const transaction& tx) const
+  bool tx_memory_pool::have_tx_keyimges_as_spent(const transaction_prefix& tx, const crypto::hash &id) const
   {
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
     for(const auto& in: tx.vin)
     {
       CHECKED_GET_SPECIFIC_VARIANT(in, const txin_to_key, tokey_in, true);//should never fail
-      if(have_tx_keyimg_as_spent(tokey_in.k_image))
+      if(have_tx_keyimg_as_spent(tokey_in.k_image, id))
          return true;
     }
     return false;
   }
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::have_tx_keyimg_as_spent(const crypto::key_image& key_im) const
+  bool tx_memory_pool::have_tx_keyimg_as_spent(const crypto::key_image& key_im, const crypto::hash &id) const
   {
     CRITICAL_REGION_LOCAL(m_transactions_lock);
-    return m_spent_key_images.end() != m_spent_key_images.find(key_im);
+    CRITICAL_REGION_LOCAL1(m_blockchain);
+    const key_images_container::const_iterator found = m_spent_key_images.find(key_im);
+    if (found == m_spent_key_images.end())
+      return false;
+    for (const crypto::hash &txid: found->second)
+    {
+      txpool_tx_meta_t meta;
+      if (txid != id && (!m_blockchain.get_txpool_tx_meta(txid, meta) || can_spend(meta)))
+        return true;
+    }
+    return false;
   }
   //---------------------------------------------------------------------------------
   void tx_memory_pool::lock() const

@@ -386,7 +386,7 @@ namespace cryptonote
     {
       MINFO(context << " claims " << hshd.current_height << ", claimed " << context.m_remote_blockchain_height << " before");
       // (the validators' proof of stake: the fork choice can move a node to a branch with fewer blocks)
-      if (!m_core.pos_started())
+      if (!m_core.pos_may_have_started())
         hit_score(context, 1);
     }
     context.m_remote_blockchain_height = hshd.current_height;
@@ -861,7 +861,7 @@ namespace cryptonote
     // Under proof of stake a valid block is passed on even if it is not on the main chain, and it can
     // be gone when a peer asks for its transactions: of the blocks that one proposer signs for one
     // slot only a few are kept. So the peer has done nothing wrong if they cannot be found here.
-    const bool pos_started = m_core.pos_started();
+    const bool pos_started = m_core.pos_may_have_started();
 
     block b;
     if (!m_core.get_block_by_hash(arg.block_hash, b))
@@ -1151,7 +1151,7 @@ namespace cryptonote
 
     if(arg.blocks.empty())
     {
-      if (m_core.pos_started() && !arg.missed_ids.empty())
+      if (m_core.pos_may_have_started() && !arg.missed_ids.empty())
       {
         // The validators' proof of stake: between its list of blocks and this answer the peer's
         // fork choice has moved it to another branch, and a node only hands out the blocks of
@@ -1184,7 +1184,7 @@ namespace cryptonote
     {
       MINFO(context << " claims " << arg.current_blockchain_height << ", claimed " << context.m_remote_blockchain_height << " before");
       // (the validators' proof of stake: the fork choice can move a node to a branch with fewer blocks)
-      if (!m_core.pos_started())
+      if (!m_core.pos_may_have_started())
         hit_score(context, 1);
     }
     context.m_remote_blockchain_height = arg.current_blockchain_height;
@@ -2388,7 +2388,7 @@ skip:
           check_span_lock.unlock();
           MDEBUG(context << " nothing to get from this peer, and it is not ahead of us, all done");
           context.set_state_normal();
-          if (m_core.pos_started() ? no_peer_ahead() : m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
+          if (m_core.pos_may_have_started() ? no_peer_ahead() : m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
             on_connection_synchronized();
           return true;
         }
@@ -2501,7 +2501,7 @@ skip:
                            << "\r\non connection [" << epee::net_utils::print_connection_context_short(context)<< "]");
 
       context.set_state_normal();
-      if (m_core.pos_started())
+      if (m_core.pos_may_have_started())
       {
         // Everything that this peer has is here. Whether this node's chain is as high as the
         // highest that a peer named says nothing under the validators' proof of stake.
@@ -2701,7 +2701,7 @@ skip:
     {
       MINFO(context << " claims " << arg.total_height << ", claimed " << context.m_remote_blockchain_height << " before");
       // (the validators' proof of stake: the fork choice can move a node to a branch with fewer blocks)
-      if (!m_core.pos_started())
+      if (!m_core.pos_may_have_started())
         hit_score(context, 1);
     }
     context.m_remote_blockchain_height = arg.total_height;

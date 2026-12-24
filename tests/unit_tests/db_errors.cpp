@@ -87,6 +87,8 @@ namespace
       m_open = true;
     }
 
+    std::function<void()> at_each_call;     // by the thread that makes it, before it
+
     // From now on the calls are counted, beginning with 1 (a call that is repeated at once counts once). The one with this
     // number fails, or that one and another one soon after it, or that one and all after it.
     void fail(trouble kind, size_t number)
@@ -266,6 +268,8 @@ namespace
     }
     void call(const char *name) const
     {
+      if (at_each_call)
+        at_each_call();
       std::unique_lock<std::mutex> lock(m_mutex);
       const bool watched = m_watched == std::this_thread::get_id();
       if (watched)
@@ -347,6 +351,8 @@ namespace
     Blockchain &m_chain;
     failing_db *m_db;           // the chain owns it
     uint64_t m_height;          // of the chain that go_back() goes back to
+    bool m_pos_is_on = false;   // proof of stake has started, and none of the work takes the chain back to where it had not
+    std::atomic<size_t> m_did_not_know_that{0}; // so many times
     std::function<void()> m_blocks_are_added;   // give() calls this before it ends the batch
 
     explicit node_with_failing_db(const std::vector<std::pair<uint8_t, uint64_t>> &forks): m_forks(forks), m_core(&m_others_hear), m_chain(m_core.get_blockchain_storage()), m_db(nullptr), m_height(0) {}
@@ -502,6 +508,12 @@ namespace
       for (const trouble kind: {trouble::one_call, trouble::two_calls, trouble::all_from_then_on})
       {
         std::set<std::string> calls;
+        // Whether proof of stake has started may not be known after an error. But then the node knows that it may have
+        m_db->at_each_call = [this]() {
+          m_did_not_know_that += m_pos_is_on && !m_core.pos_started();
+          EXPECT_EQ(m_core.pos_may_have_started(), m_pos_is_on);
+        };
+        const epee::scope_guard no_more_looks([this]() { m_db->at_each_call = nullptr; });
         // (for the others, where what follows is mostly the same, some of the places are enough)
         for (size_t number = 1; ; number += kind == trouble::one_call ? 1 : 5)
         {
@@ -685,6 +697,7 @@ namespace
       ASSERT_TRUE(hear({m_votes[1]}));
       m_others.push_back(make_block(5, {}));
       go_back();
+      m_pos_is_on = true;
     }
 
     made make_old(uint64_t timestamp, const std::vector<transaction> &txs)
@@ -1412,6 +1425,7 @@ TEST_F(db_errors_pos, while_blocks_are_downloaded)
     EXPECT_TRUE(pool().empty());
     go_back();
   });
+  EXPECT_NE(m_did_not_know_that, 0u);
 }
 
 // A peer announces a block. When it does that again, the node has to take it

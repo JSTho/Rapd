@@ -293,6 +293,13 @@ namespace cryptonote
      bool pos_started() const { return m_blockchain_storage.pos_started(); }
 
      /**
+      * @copydoc Blockchain::pos_may_have_started
+      *
+      * @note see Blockchain::pos_may_have_started
+      */
+     bool pos_may_have_started() const { return m_blockchain_storage.pos_may_have_started(); }
+
+     /**
       * @brief whether a block of this height may be a proof of stake block although the start of
       * proof of stake is not on this node's chain yet
       *

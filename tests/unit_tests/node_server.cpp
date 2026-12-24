@@ -121,6 +121,7 @@ public:
   bool pad_transactions() { return false; }
   bool handle_incoming_pos_messages(const cryptonote::NOTIFY_POS_MESSAGES::request &arg, cryptonote::NOTIFY_POS_MESSAGES::request &relay) { return true; }
   bool pos_started() const { return false; }
+  bool pos_may_have_started() const { return false; }
   bool pos_may_be_ahead(uint64_t height) const { return false; }
   bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const { return false; }
   bool pos_top_is_recent() const { return false; }
@@ -1975,6 +1976,7 @@ namespace
       return false;
     }
     bool pos_started() const { return started && (!state_lost || forgets_late); }
+    bool pos_may_have_started() const { return started || state_lost; }
     crypto::hash get_pos_anchor_id() const { return anchor; }
   };
 
@@ -3328,6 +3330,175 @@ TEST(cryptonote_protocol_handler, no_block_is_judged_while_the_state_is_lost)
   EXPECT_EQ(core.looked_at, 2u);
   EXPECT_TRUE(p2p.dropped.empty());
   EXPECT_EQ(p2p.fail_score, 0u);
+}
+
+namespace
+{
+  // What a node knows about its chain, and whether it goes by the rules from before proof of stake then: the longest chain counts,
+  // and a peer keeps what it has once had. A node that has lost its state does not know which rules hold.
+  struct knows_of_its_chain
+  {
+    const char* what;
+    bool started, state_lost, forgets_late, old_rules;
+    void tell(surplus_blocks_test_core& core) const
+    {
+      core.started = started;
+      core.state_lost = state_lost;
+      core.forgets_late = forgets_late;
+    }
+  };
+  constexpr knows_of_its_chain all_it_can_know[] = {
+    {"proof of stake has not started", false, false, false, true},
+    {"proof of stake has started", true, false, false, false},
+    {"the state is lost", true, true, false, false},
+    {"the state has been lost just now", true, true, true, false},
+    {"the state is lost, and proof of stake had not started", false, true, false, false},
+  };
+}
+
+// Under proof of stake the chain of a peer can become shorter, and blocks can leave it. While a node does not know whether proof of
+// stake has started, because an error of its own has cost it the state of its chain's end, that is not held against a peer either.
+TEST(cryptonote_protocol_handler, a_peer_whose_chain_changes_does_no_wrong_while_the_state_is_lost)
+{
+  using state = cryptonote::cryptonote_connection_context::state;
+  crypto::hash known{}, other{}, ids[2];
+  known.data[0] = 1;
+  other.data[0] = 2;
+  std::vector<cryptonote::block_complete_entry> blocks(2);
+  blocks[0].block = make_test_block(8, known, 7, ids[0]);
+  blocks[1].block = make_test_block(9, ids[0], 8, ids[1]);
+  const block_with_transactions test;
+  for (const knows_of_its_chain& it_knows : all_it_can_know)
+    for (const bool has_the_blocks : {false, true})
+    {
+      SCOPED_TRACE(testing::Message() << it_knows.what << ", the peer still has the blocks: " << has_the_blocks);
+      surplus_blocks_test_core core;
+      surplus_blocks_test_p2p p2p;
+      surplus_blocks_test_handler handler{core, &p2p};
+      ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+      core.known = known;
+      core.remembers = true;
+      it_knows.tell(core);
+      cryptonote::cryptonote_connection_context peer;
+      set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+      p2p.connections = {&peer};
+      const auto it_costs = [&]() { return std::exchange(peer.m_score, 0) != 0; };
+
+      // it asks for the transactions of a block that is not here any more, or one of the transactions is not
+      crypto::hash side_block;
+      core.side_block = make_test_block(8, known, 6, side_block, test.hashes);
+      core.in_pool = {test.txs[0], test.txs[2]};
+      for (const crypto::hash& block : {other, side_block})
+      {
+        cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX::request request{};
+        request.block_hash = block;
+        request.current_blockchain_height = 9;
+        request.missing_tx_indices = {0, 1};
+        ASSERT_TRUE(send_to<cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX>(handler, peer, request));
+        EXPECT_TRUE(p2p.asked.empty());
+        EXPECT_EQ(p2p.dropped.size(), it_knows.old_rules ? 1u : 0u);
+        p2p.dropped.clear();
+      }
+      // the height that it names gets lower from message to message
+      peer.m_remote_blockchain_height = 13;
+      cryptonote::CORE_SYNC_DATA data{};
+      data.current_height = 12;
+      data.top_id = other;
+      ASSERT_TRUE(handler.process_payload_sync_data(data, peer, false));
+      EXPECT_EQ(it_costs(), it_knows.old_rules);
+      ASSERT_EQ(peer.m_state, state::state_synchronizing);
+      ASSERT_TRUE(handler.on_callback(peer));
+      ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+      EXPECT_FALSE(it_costs());
+      std::vector<crypto::hash> asked_for;
+      ASSERT_NO_FATAL_FAILURE(name_chain(handler, p2p, peer, {known, ids[0], ids[1]}, asked_for, 1));
+      EXPECT_EQ(asked_for, (std::vector<crypto::hash>{ids[0], ids[1]}));
+      EXPECT_EQ(it_costs(), it_knows.old_rules);
+      EXPECT_TRUE(p2p.dropped.empty());
+      if (has_the_blocks)
+      {
+        ASSERT_NO_FATAL_FAILURE(send_blocks(handler, peer, 10, blocks));
+        EXPECT_EQ(it_costs(), it_knows.old_rules);
+        EXPECT_TRUE(p2p.dropped.empty());
+      }
+      else
+      {
+        cryptonote::NOTIFY_RESPONSE_GET_OBJECTS::request none{};
+        none.missed_ids = asked_for;
+        none.current_blockchain_height = 11;
+        ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_GET_OBJECTS>(handler, peer, none));
+        // (the connection ends, for the blocks to be free for other peers)
+        EXPECT_EQ(p2p.dropped.size(), 1u);
+        EXPECT_FALSE(it_costs());
+      }
+      EXPECT_EQ(p2p.fail_score, has_the_blocks || !it_knows.old_rules ? 0u : 1u);
+    }
+}
+
+// And the height of its chain does not tell such a node that it is up to date: a peer can be ahead with fewer blocks.
+TEST(cryptonote_protocol_handler, a_node_that_has_lost_its_state_is_not_up_to_date_while_a_peer_is_ahead)
+{
+  using state = cryptonote::cryptonote_connection_context::state;
+  crypto::hash known{}, other{}, ids[2];
+  known.data[0] = 1;
+  other.data[0] = 2;
+  std::vector<cryptonote::block_complete_entry> blocks(2);
+  blocks[0].block = make_test_block(8, known, 7, ids[0]);
+  blocks[1].block = make_test_block(9, ids[0], 8, ids[1]);
+  for (const knows_of_its_chain& it_knows : all_it_can_know)
+    for (const bool blocks_are_here : {false, true})
+      for (const bool another_is_ahead : {false, true})
+      {
+        SCOPED_TRACE(testing::Message() << it_knows.what << ", the blocks are here: " << blocks_are_here << ", another peer is ahead: " << another_is_ahead);
+        surplus_blocks_test_core core;
+        surplus_blocks_test_p2p p2p;
+        surplus_blocks_test_handler handler{core, &p2p};
+        ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+        core.known = known;
+        core.remembers = true;
+        core.started = it_knows.started;
+        cryptonote::cryptonote_connection_context peer, another;
+        set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+        set_test_peer(another, 2, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
+        p2p.connections = {&peer, &another};
+        if (another_is_ahead)
+        {
+          another.m_state = state::state_synchronizing;
+          another.m_last_request_time = boost::posix_time::microsec_clock::universal_time();
+        }
+
+        // the blocks of this peer are the last ones that it has
+        cryptonote::CORE_SYNC_DATA data{};
+        data.current_height = 10;
+        data.top_id = other;
+        ASSERT_TRUE(handler.process_payload_sync_data(data, peer, false));
+        ASSERT_TRUE(handler.on_callback(peer));
+        cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request chain{};
+        ASSERT_NO_FATAL_FAILURE(answer_with_chain(p2p, {known, ids[0], ids[1]}, chain));
+        p2p.asked.clear();
+        if (blocks_are_here)
+        {
+          // another connection has brought them in the meantime
+          core.has = {ids[0], ids[1]};
+          core.at_height = {{8, ids[0]}, {9, ids[1]}};
+          it_knows.tell(core);
+        }
+        ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, peer, chain));
+        if (!blocks_are_here)
+        {
+          ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID});
+          // (the state is lost right after them)
+          core.each_time = [&]() { core.loses_state = it_knows.state_lost; core.forgets_late = it_knows.forgets_late; };
+          ASSERT_NO_FATAL_FAILURE(send_blocks(handler, peer, 10, blocks));
+          EXPECT_EQ(core.looked_at, 2u);
+        }
+        EXPECT_EQ(core.state_lost, it_knows.state_lost);
+        EXPECT_EQ(core.has.size(), 2u);
+        EXPECT_EQ(peer.m_state, state::state_normal);
+        EXPECT_EQ(core.synchronized, it_knows.old_rules || !another_is_ahead);
+        EXPECT_TRUE(p2p.dropped.empty());
+        EXPECT_EQ(p2p.fail_score, 0u);
+      }
 }
 
 // But the validator of a slot can sign any number of blocks, also for a slot before the final checkpoint. Each one costs the

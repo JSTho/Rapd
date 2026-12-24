@@ -829,6 +829,18 @@ namespace cryptonote
     bool pos_started() const { return m_pos_started; }
 
     /**
+     * @brief whether what a peer does has to be judged as on a chain on which proof of stake has started
+     *
+     * That is so as well while this node does not know it, see state_is_lost(): a peer that does
+     * nothing wrong must not suffer from an error of this node.
+     */
+    bool pos_may_have_started() const
+    {
+      // (the state can become known again between the first two looks)
+      return m_pos_started || (m_pos.enabled() && state_is_lost()) || m_pos_started;
+    }
+
+    /**
      * @brief whether a block of this height may be a proof of stake block although the start of
      * proof of stake is not on this chain yet
      *

@@ -129,6 +129,7 @@ public:
   bool pad_transactions() { return false; }
   bool handle_incoming_pos_messages(const cryptonote::NOTIFY_POS_MESSAGES::request &arg, cryptonote::NOTIFY_POS_MESSAGES::request &relay) { return true; }
   bool pos_started() const { return false; }
+  bool pos_may_have_started() const { return false; }
   bool pos_may_be_ahead(uint64_t height) const { return false; }
   bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const { return false; }
   bool pos_top_is_recent() const { return false; }

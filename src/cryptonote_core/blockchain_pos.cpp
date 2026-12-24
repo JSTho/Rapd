@@ -120,8 +120,10 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
     m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
     return height == no_height || m_hardfork->add_chain_fork(HF_VERSION_ETH_POS, height);
   };
-  forget();
+  // (this comes first and is taken back last, so that nobody sees that proof of stake has not started
+  // without seeing that the state is not known, see pos_may_have_started())
   m_pos_rebuild_needed = true;  // until it has worked: if it fails, it is tried again, see retry_reload()
+  forget();
   // (and a state that was worked out in part is none)
   const epee::scope_guard forget_after_failure([&]() { if (m_pos_rebuild_needed) forget(); });
   m_pos_pruned_checkpoint = pos::checkpoint();
@@ -214,8 +216,8 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   }
   if (!m_pos.started())
     set_fork_height(no_height);
-  m_pos_rebuild_needed = false;
   m_pos_started = m_pos.started();
+  m_pos_rebuild_needed = false;
   if (m_pos.started())
   {
     const pos::fork_choice *fc = m_pos.fork_choice();

@@ -74,6 +74,7 @@
 #define REQUEST_NEXT_SCHEDULED_SPAN_THRESHOLD (5 * 1000000) // microseconds
 #define IDLE_PEER_KICK_TIME (240 * 1000000) // microseconds
 #define NON_RESPONSIVE_PEER_KICK_TIME (20 * 1000000) // microseconds
+#define ADD_BLOCKS_RETRY_TIME (5 * 1000) // milliseconds; how long downloaded blocks that the database could not write wait at least
 #define PASSIVE_PEER_KICK_TIME (60 * 1000000) // microseconds
 #define DROP_PEERS_ON_SCORE -2
 
@@ -1415,6 +1416,28 @@ skip:
   {
     bool force_next_span = false;
 
+    // For a call that ends early, before this connection has asked its peer for anything. The bad
+    // blocks are often those of another peer, since the thread of the connection that delivered the
+    // next span adds all that wait behind it as well. This connection goes on with the download: in
+    // standby it gets a callback soon, and nothing else would wake it up. (If it is its own peer
+    // that was dropped, there is nothing to go on with.)
+    const auto leave = [&context](const boost::uuids::uuid &dropped)
+    {
+      if (context.m_state == cryptonote_connection_context::state_synchronizing && dropped != context.m_connection_id)
+        context.m_state = cryptonote_connection_context::state_standby;
+      return 1;
+    };
+    // The database could not write the blocks (a full disk, for example). They stay in the queue and
+    // are tried again, but not at once: every try costs as much as adding them.
+    const auto leave_after_failure = [this, &leave](uint64_t started)
+    {
+      const uint64_t now = epee::misc_utils::get_tick_count();
+      m_add_blocks_pause_end = now + std::max<uint64_t>(now - started, ADD_BLOCKS_RETRY_TIME);
+      return leave(boost::uuids::nil_uuid());
+    };
+    if (epee::misc_utils::get_tick_count() < m_add_blocks_pause_end)
+      return leave(boost::uuids::nil_uuid());
+
     {
       // We try to lock the sync lock. If we can, it means no other thread is
       // currently adding blocks, so we do that for as long as we can from the
@@ -1474,7 +1497,7 @@ skip:
             {
               MERROR(context << "Found incorrect height for " << new_block.prev_id << " provided by " << span_connection_id);
               drop_connection(span_connection_id);
-              return 1;
+              return leave(span_connection_id);
             }
 
             // it could be:
@@ -1500,6 +1523,7 @@ skip:
           }
 
           const boost::posix_time::ptime start = boost::posix_time::microsec_clock::universal_time();
+          const uint64_t started = epee::misc_utils::get_tick_count();
 
           m_core.prepare_handle_incoming_blocks(blocks);
 
@@ -1524,7 +1548,7 @@ skip:
               LOG_ERROR_CCONTEXT("Internal error: tvc.size() != block_entry.txs.size()");
               const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
               m_core.cleanup_handle_incoming_blocks();
-              return 1;
+              return leave_after_failure(started);
             }
             std::vector<blobdata>::const_iterator it = block_entry.txs.begin();
             for (size_t i = 0; i < tvc.size(); ++i, ++it)
@@ -1549,11 +1573,11 @@ skip:
                 if (!m_core.cleanup_handle_incoming_blocks())
                 {
                   LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
-                  return 1;
+                  return leave_after_failure(started);
                 }
                 // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
                 m_block_queue.remove_spans(span_connection_id, start_height);
-                return 1;
+                return leave(span_connection_id);
               }
             }
             TIME_MEASURE_FINISH(transactions_process_time);
@@ -1583,12 +1607,12 @@ skip:
               if (!m_core.cleanup_handle_incoming_blocks())
               {
                 LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
-                return 1;
+                return leave_after_failure(started);
               }
 
               // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
               m_block_queue.remove_spans(span_connection_id, start_height);
-              return 1;
+              return leave(span_connection_id);
             }
             if(bvc.m_marked_as_orphaned || bvc.m_pos_conflicts_with_final)
             {
@@ -1614,12 +1638,12 @@ skip:
               if (!m_core.cleanup_handle_incoming_blocks())
               {
                 LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
-                return 1;
+                return leave_after_failure(started);
               }
 
               // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
               m_block_queue.remove_spans(span_connection_id, start_height);
-              return 1;
+              return leave(span_connection_id);
             }
 
             TIME_MEASURE_FINISH(block_process_time);
@@ -1638,7 +1662,7 @@ skip:
           if (!m_core.cleanup_handle_incoming_blocks())
           {
             LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
-            return 1;
+            return leave_after_failure(started);
           }
 
           m_block_queue.remove_spans(span_connection_id, start_height);

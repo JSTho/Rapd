@@ -266,6 +266,9 @@ bool Blockchain::scan_outputkeys_for_indexes(size_t tx_version, const txin_to_ke
     }
   }
 
+  // Only an output that is not there speaks against the transaction. Any other error is one of this node: it goes
+  // to the caller as such. (As a false answer it would make a bad one of a valid transaction, and the node would
+  // refuse the block with it for good.)
   if (!found)
   {
     try
@@ -277,7 +280,7 @@ bool Blockchain::scan_outputkeys_for_indexes(size_t tx_version, const txin_to_ke
         return false;
       }
     }
-    catch (...)
+    catch (const OUTPUT_DNE&)
     {
       MERROR_VER("Output does not exist! amount = " << tx_in_to_key.amount);
       return false;
@@ -303,7 +306,7 @@ bool Blockchain::scan_outputkeys_for_indexes(size_t tx_version, const txin_to_ke
           return false;
         }
       }
-      catch (...)
+      catch (const OUTPUT_DNE&)
       {
         MERROR_VER("Output does not exist! amount = " << tx_in_to_key.amount);
         return false;
@@ -333,7 +336,7 @@ bool Blockchain::scan_outputkeys_for_indexes(size_t tx_version, const txin_to_ke
           return false;
         }
       }
-      catch (...)
+      catch (const OUTPUT_DNE&)
       {
         MERROR_VER("Output does not exist! amount = " << tx_in_to_key.amount << ", absolute_offset = " << i);
         return false;
@@ -820,6 +823,10 @@ block Blockchain::pop_block_from_blockchain(bool keep_txs)
       if (!r)
       {
         LOG_ERROR("Error returning transaction to tx_pool");
+        // If it is this node's database that has failed, the transaction would be lost: then the block has to stay. (Whoever
+        // has opened the batch gives it up.)
+        if (tvc.m_no_drop_offense)
+          throw DB_ERROR("a transaction of a popped block could not be returned to the transaction pool");
       }
     }
   }
@@ -1876,6 +1883,13 @@ bool Blockchain::handle_alternative_block(const block& b, const crypto::hash& id
     auto i_res = m_alternative_chains.insert(blocks_ext_by_hash::value_type(id, bei));
     CHECK_AND_ASSERT_MES(i_res.second, false, "insertion of new alternative block returned as it already exist");
     alt_chain.push_back(i_res.first);
+    // (An error of this node's own while it goes over to this chain ends in an exception. The block must not be known then:
+    // it has to be taken when it comes again.)
+    const int exceptions = std::uncaught_exceptions();
+    const epee::scope_guard forget_after_error([&]() {
+      if (std::uncaught_exceptions() > exceptions)
+        m_alternative_chains.erase(id);
+    });
 
     // FIXME: is it even possible for a checkpoint to show up not on the main chain?
     if(is_a_checkpoint)
@@ -1935,7 +1949,7 @@ bool Blockchain::get_blocks(uint64_t start_offset, size_t count, std::vector<std
   for(const auto& blk : blocks)
   {
     std::vector<crypto::hash> missed_ids;
-    get_transactions_blobs(blk.second.tx_hashes, txs, missed_ids);
+    CHECK_AND_ASSERT_MES(get_transactions_blobs(blk.second.tx_hashes, txs, missed_ids), false, "failed to read the transactions of a block in main blockchain");
     CHECK_AND_ASSERT_MES(!missed_ids.size(), false, "has missed transactions in own block in main blockchain");
   }
 
@@ -1977,7 +1991,9 @@ bool Blockchain::handle_get_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, NO
   const db_rtxn_guard rtxn_guard(*m_db);
   rsp.current_blockchain_height = get_current_blockchain_height();
   std::vector<std::pair<cryptonote::blobdata,block>> blocks;
-  get_blocks(arg.blocks, blocks, rsp.missed_ids);
+  // (A block that cannot be read now is not a missing one. The peer would hold it against this node that the
+  // answer lacks a block without naming it as missed.)
+  CHECK_AND_ASSERT_MES(get_blocks(arg.blocks, blocks, rsp.missed_ids), false, "Failed to read blocks for a peer");
 
   for (auto& bl: blocks)
   {
@@ -1988,7 +2004,7 @@ bool Blockchain::handle_get_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, NO
 
     // FIXME: s/rsp.missed_ids/missed_tx_id/ ?  Seems like rsp.missed_ids
     //        is for missed blocks, not missed transactions as well.
-    get_transactions_blobs(bl.second.tx_hashes, e.txs, missed_tx_ids);
+    CHECK_AND_ASSERT_MES(get_transactions_blobs(bl.second.tx_hashes, e.txs, missed_tx_ids), false, "Failed to read a block's transactions for a peer");
 
     if (missed_tx_ids.size() != 0)
     {
@@ -2187,16 +2203,10 @@ bool Blockchain::find_blockchain_supplement(const std::list<crypto::hash>& qbloc
   uint64_t split_height = 0;
   for(; bl_it != qblock_ids.end(); bl_it++)
   {
-    try
-    {
-      if (m_db->block_exists(*bl_it, &split_height))
-        break;
-    }
-    catch (const std::exception& e)
-    {
-      MWARNING("Non-critical error trying to find block by hash in BlockchainDB, hash: " << *bl_it);
-      return false;
-    }
+    // (An error of the database goes to the caller as such: nothing is wrong with the list then, and whoever
+    // has sent it must not be left waiting for an answer.)
+    if (m_db->block_exists(*bl_it, &split_height))
+      break;
   }
 
   // this should be impossible, as we checked that we share the genesis block,
@@ -3605,8 +3615,11 @@ void Blockchain::return_tx_to_pool(const block &bl, const std::vector<transactio
   // them once more, and to mark all of them as transactions that are there because of a block.)
   for (size_t i = 0; i < txs.size(); ++i)
   {
-    if (!m_tx_pool.put_back_tx(bl.tx_hashes[i], txs[i], metas[i]))
-      MERROR("Failed to return taken transaction with hash: " << bl.tx_hashes[i] << " to tx_pool");
+    if (m_tx_pool.put_back_tx(bl.tx_hashes[i], txs[i], metas[i]))
+      continue;
+    MERROR("Failed to return taken transaction with hash: " << bl.tx_hashes[i] << " to tx_pool");
+    // It would be lost. So the batch is given up, and it was never taken from the pool.
+    m_batch_success = false;
   }
 }
 //------------------------------------------------------------------
@@ -3839,6 +3852,15 @@ leave:
   std::vector<txpool_tx_meta_t> txs_meta;       // what the pool knew about them
   key_images_container keys;
 
+  // If the check of the block ends with an error of this node (its database cannot be read, for example), the
+  // transactions are put back into the pool as well: the block is not to blame, nor are they.
+  bool checked = false;
+  const int exceptions = std::uncaught_exceptions();
+  const epee::scope_guard return_txs_after_error([&]() {
+    if (!checked && std::uncaught_exceptions() > exceptions)
+      return_tx_to_pool(bl, txs, txs_meta);
+  });
+
   uint64_t fee_summary = 0;
   uint64_t t_checktx = 0;
   uint64_t t_exists = 0;
@@ -4026,6 +4048,7 @@ leave:
   if(precomputed)
     block_processing_time += m_fake_pow_calc_time;
 
+  checked = true;
   rtxn_guard.stop();
   TIME_MEASURE_START(addblock);
   uint64_t new_height = 0;

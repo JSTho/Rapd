@@ -586,7 +586,11 @@ namespace cryptonote
       }
       std::vector<transaction> txs;
       std::vector<crypto::hash> missed_txs;
-      m_core.get_transactions(blk.tx_hashes, txs, missed_txs);
+      if (!m_core.get_transactions(blk.tx_hashes, txs, missed_txs))
+      {
+        res.status = "Error retrieving the transactions of the block at height " + std::to_string(height);
+        return true;
+      }
       res.blocks.resize(res.blocks.size() + 1);
       res.blocks.back().block = block_to_blob(blk);
       for (auto& tx : txs)

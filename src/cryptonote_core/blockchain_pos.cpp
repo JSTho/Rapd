@@ -849,6 +849,10 @@ bool Blockchain::update_pos_head()
       catch (const std::exception &e)
       {
         MERROR("Proof of stake: exception while adding block " << *it << " to the chain: " << e.what());
+        // The block is written already, only what follows from it could not be worked out. It would be wrong to
+        // forget it now: the caller has the state worked out again from the database.
+        if (get_tail_id() == *it)
+          throw;
         m_pos_fail_reason = pos_fail_internal;
         r = false;
       }

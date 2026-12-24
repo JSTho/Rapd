@@ -1156,3 +1156,27 @@ TEST_F(payment_rings, with_outputs_of_a_block_that_is_not_final)
   EXPECT_TRUE(hear_of(tx).m_added_to_pool);
   EXPECT_EQ(m_db->ring_members(), before + RING_SIZE);
 }
+
+// The signatures of a transaction are for rings of one size, so this one holds nowhere. As a ring can name very many
+// outputs, a peer could keep a node busy with looking them up.
+TEST_F(payment_rings, of_different_sizes)
+{
+  transaction tx = m_payments[0];
+  // one more input, which changes nothing in the sum (they are in the order of their key images, the greatest first)
+  txin_to_key in = boost::get<txin_to_key>(tx.vin[0]);
+  const crypto::key_image first = in.k_image;
+  do
+  {
+    const keypair keys = keypair::generate(hw::get_device("default"));
+    crypto::generate_key_image(keys.pub, keys.sec, in.k_image);
+  } while (memcmp(&in.k_image, &first, sizeof(first)) >= 0);
+  in.key_offsets.assign(1000, 1);
+  tx.vin.push_back(in);
+  tx.rct_signatures.p.pseudoOuts.push_back(rct::identity());
+  tx.rct_signatures.p.MGs.push_back(tx.rct_signatures.p.MGs[0]);
+  tx.invalidate_hashes();
+
+  const size_t before = m_db->ring_members();
+  expect_refused(tx, true);
+  EXPECT_EQ(m_db->ring_members(), before);
+}

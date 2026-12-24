@@ -330,6 +330,8 @@ namespace
       return tvc;
     }
   };
+
+  struct tx_pool_v5: public tx_pool { tx_pool_v5(): tx_pool(5) {} };
 }
 
 typedef std::unordered_set<crypto::hash> ids;
@@ -705,6 +707,13 @@ TEST_F(tx_pool, a_payment_that_can_hold_elsewhere_is_no_offence)
   const tx_verification_context tvc = add(spoilt(make_signed_tx(height - 1)), true);
   EXPECT_TRUE(tvc.m_added_to_pool);
   EXPECT_FALSE(tvc.m_no_drop_offense);
+}
+
+// Each signature of a transaction of the old kind is for a ring of its own size. (Those of the new kind are all for rings of one size.)
+TEST_F(tx_pool_v5, old_transactions_can_have_rings_of_different_sizes)
+{
+  EXPECT_TRUE(add(make_signed_tx({1, 3}, OUTPUTS_HEIGHT, 0)).m_added_to_pool);
+  EXPECT_TRUE(add(make_signed_tx({4, 2, 1}, OUTPUTS_HEIGHT, 0)).m_added_to_pool);
 }
 
 // After a write that failed the pool reads itself again. If that fails as well, it does not know what its transactions

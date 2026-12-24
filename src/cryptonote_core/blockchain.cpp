@@ -2918,7 +2918,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
   if (hf_version >= 2)
   {
     size_t n_unmixable = 0, n_mixable = 0;
-    size_t mixin = std::numeric_limits<size_t>::max();
+    size_t mixin = std::numeric_limits<size_t>::max(), max_mixin = 0;
     const size_t min_mixin = hf_version >= HF_VERSION_MIN_MIXIN_20 ? 20 : 1;
     for (const auto& txin : tx.vin)
     {
@@ -2945,6 +2945,8 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
         }
         if (in_to_key.key_offsets.size() - 1 < mixin)
           mixin = in_to_key.key_offsets.size() - 1;
+        if (in_to_key.key_offsets.size() - 1 > max_mixin)
+          max_mixin = in_to_key.key_offsets.size() - 1;
       }
     }
 
@@ -2969,6 +2971,15 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
         tvc.m_low_mixin = true;
         return false;
       }
+    }
+
+    // All signatures of a ringct transaction are for rings of the first one's size, so one with rings of different
+    // sizes never holds. It is refused before its outputs are looked up: such a ring can name more than 100,000.
+    if (tx.version >= 2 && max_mixin != mixin)
+    {
+      MERROR_VER("Tx " << get_transaction_hash(tx) << " has rings of different sizes (" << (mixin + 1) << " to " << (max_mixin + 1) << ")");
+      tvc.m_low_mixin = true;
+      return false;
     }
 
     // min/max tx version based on HF, and we accept v1 txes if having a non mixable

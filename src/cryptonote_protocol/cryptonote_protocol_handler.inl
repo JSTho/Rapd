@@ -1036,7 +1036,8 @@ namespace cryptonote
       m_core.handle_incoming_tx(arg.txs[i], tvc, false, true, false);
       if(tvc.m_verifivation_failed && tvc.m_no_drop_offense)
       {
-        // a peer that still relays a tx this node timed out is not misbehaving
+        // a peer that still relays a tx this node timed out is not misbehaving, nor is one whose
+        // chain ends with a block that this node does not have, for a tx that uses its outputs
         continue;
       }
       if(tvc.m_verifivation_failed)

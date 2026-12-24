@@ -123,7 +123,8 @@ validator is active, the node proposes the blocks of its slots and votes once pe
 - What a node cannot take only as it sees the chain at that moment is held against nobody: a
   block whose parent it does not have, one whose slot has not started by its own clock, one that
   the validator of its slot has signed but that does not build on the final checkpoint, a vote
-  for a block that it has not got yet, a request to leave that is not due.
+  for a block that it has not got yet, a request to leave that is not due, a payment that uses
+  outputs of a block that it has not got yet or that is not final.
 - A vote that comes before its block waits for the block. Its signature is checked at once, with
   the keys that the validators have at the final checkpoint: only a validator can make a vote
   wait, and of each one a single vote waits for each epoch. It is counted and passed on when the

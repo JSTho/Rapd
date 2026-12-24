@@ -572,6 +572,18 @@ namespace cryptonote
     bool check_tx_inputs(transaction& tx, uint64_t& pmax_used_block_height, crypto::hash& max_used_block_id, tx_verification_context &tvc, bool kept_by_block = false);
 
     /**
+     * @brief whether a transaction whose inputs do not hold on this node's chain can hold on the chain of another honest node
+     *
+     * The last blocks of the other chain can be different ones, or there are more of them. And an output can be in a
+     * ring as soon as the block after its own (CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE).
+     *
+     * @param tx the transaction
+     *
+     * @return true if a ring has an output of one of the last blocks, or one that this node does not have (yet), or one that is locked for a few more blocks
+     */
+    bool may_hold_elsewhere(const transaction_prefix &tx) const;
+
+    /**
      * @brief get fee quantization mask
      *
      * The dynamic fee may be quantized, to mask out the last decimal places

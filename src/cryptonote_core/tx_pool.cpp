@@ -237,6 +237,10 @@ namespace cryptonote
     try
     {
       ch_inp_res = check_tx_inputs([&tx]()->cryptonote::transaction&{ return tx; }, id, max_used_block_height, max_used_block_id, tvc, kept_by_block);
+      // The node that has passed it on can be a block ahead of this one, or have another one on top of its chain. A payment
+      // that uses the newest outputs comes to other nodes before that block does, and each peer would lose its connection.
+      if (!ch_inp_res && !kept_by_block && !tvc.m_low_mixin)
+        tvc.m_no_drop_offense = m_blockchain.may_hold_elsewhere(tx);
     }
     catch (const DB_EXCEPTION &e)
     {

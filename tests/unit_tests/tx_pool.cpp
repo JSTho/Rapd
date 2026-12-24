@@ -60,14 +60,15 @@ namespace
   public:
     struct entry { txpool_tx_meta_t meta; blobdata blob; };
     std::vector<crypto::hash> chain;
-    std::vector<crypto::public_key> outputs;    // all of them came with the block at OUTPUTS_HEIGHT
+    std::vector<output_data_t> outputs;
     mutable size_t outputs_read = 0;            // how often somebody asked for some of them
     std::chrono::milliseconds reading_takes{0}; // that
     std::unordered_map<crypto::hash, entry> pool;
     std::unordered_set<crypto::key_image> spent;
     bool chain_can_be_read = true, pool_can_be_read = true;
+    const uint8_t version;                      // of the rules, for all blocks but the first one
 
-    pool_db()
+    explicit pool_db(uint8_t version): version(version)
     {
       m_open = true;
       for (uint64_t h = 0; h < CHAIN_HEIGHT; ++h)
@@ -86,6 +87,12 @@ namespace
       return false;
     }
     virtual crypto::hash top_block_hash() const override { return chain.back(); }
+    virtual block get_top_block() const override
+    {
+      block b;
+      b.major_version = version;
+      return b;
+    }
     virtual crypto::hash get_block_hash_from_height(const uint64_t &height) const override
     {
       if (height >= chain.size())
@@ -105,7 +112,7 @@ namespace
       found.clear();
       for (const uint64_t offset: offsets)
         if (offset < outputs.size())
-          found.push_back(output_data_t{outputs[offset], 0, OUTPUTS_HEIGHT, rct::identity()});
+          found.push_back(outputs[offset]);
     }
 
     virtual void add_txpool_tx(const crypto::hash &txid, const blobdata_ref &blob, const txpool_tx_meta_t &meta) override
@@ -150,11 +157,12 @@ namespace
     }
   };
 
-  struct test_options_v1
+  // the chain has this version of the rules
+  struct test_options_for
   {
-    const std::pair<uint8_t, uint64_t> hard_forks[2];
+    const std::pair<uint8_t, uint64_t> hard_forks[3];
     const cryptonote::test_options test_options = {hard_forks};
-    test_options_v1(): hard_forks{std::make_pair((uint8_t)1, (uint64_t)0), std::make_pair((uint8_t)0, (uint64_t)0)} {}
+    explicit test_options_for(uint8_t version): hard_forks{{(uint8_t)1, (uint64_t)0}, {version > 1 ? version : (uint8_t)0, (uint64_t)1}, {(uint8_t)0, (uint64_t)0}} {}
   };
 
   crypto::key_image image(uint64_t n)
@@ -168,16 +176,18 @@ namespace
   class tx_pool: public ::testing::Test
   {
   protected:
-    test_options_v1 m_options;
+    const uint8_t m_version;
+    test_options_for m_options;
     BlockchainAndPool m_node;
     pool_db *m_db;                  // the chain owns it
     uint64_t m_made;
 
-    tx_pool(): m_db(new pool_db()), m_made(0) {}
+    explicit tx_pool(uint8_t version = 1): m_version(version), m_options(version), m_db(new pool_db(version)), m_made(0) {}
 
     virtual void SetUp() override
     {
       ASSERT_TRUE(m_node.blockchain.init(m_db, FAKECHAIN, true, &m_options.test_options, 0, NULL));
+      ASSERT_EQ(m_node.blockchain.get_current_hard_fork_version(), m_version);
       ASSERT_TRUE(m_node.tx_pool.init());
     }
 
@@ -197,25 +207,44 @@ namespace
       return tx;
     }
 
-    // one that is signed as it has to be, for a new output of the chain
-    transaction make_signed_tx()
+    // one that is signed as it has to be, with rings of these sizes, for new outputs of the chain. They came with the block of this height
+    transaction make_signed_tx(const std::vector<size_t> &rings, uint64_t height, uint64_t unlock_time)
     {
-      crypto::public_key pub;
-      crypto::secret_key sec;
-      crypto::generate_keys(pub, sec);
+      const size_t first = m_db->outputs.size();
+      std::vector<crypto::secret_key> secs;       // each ring's last output is the one that is spent
       transaction tx;
       tx.version = 1;
-      txin_to_key in;
-      in.amount = HIGH_FEE;
-      in.key_offsets.assign(1, m_db->outputs.size());
-      crypto::generate_key_image(pub, sec, in.k_image);
-      tx.vin.push_back(in);
-      tx.signatures.assign(1, std::vector<crypto::signature>(1));
-      const crypto::public_key *const ring[] = {&pub};
-      crypto::generate_ring_signature(get_transaction_prefix_hash(tx), in.k_image, ring, 1, sec, 0, tx.signatures[0].data());
-      m_db->outputs.push_back(pub);
+      for (const size_t size: rings)
+      {
+        txin_to_key in;
+        in.amount = HIGH_FEE;
+        in.key_offsets.assign(size, 1);
+        in.key_offsets[0] = m_db->outputs.size();
+        for (size_t i = 0; i < size; ++i)
+        {
+          crypto::public_key pub;
+          crypto::secret_key sec;
+          crypto::generate_keys(pub, sec);
+          m_db->outputs.push_back(output_data_t{pub, unlock_time, height, rct::identity()});
+          if (i + 1 < size)
+            continue;
+          crypto::generate_key_image(pub, sec, in.k_image);
+          secs.push_back(sec);
+        }
+        tx.vin.push_back(in);
+        tx.signatures.push_back(std::vector<crypto::signature>(size));
+      }
+      const output_data_t *output = &m_db->outputs[first];
+      for (size_t n = 0; n < rings.size(); ++n)
+      {
+        std::vector<const crypto::public_key*> ring;
+        while (ring.size() < rings[n])
+          ring.push_back(&(output++)->pubkey);
+        crypto::generate_ring_signature(get_transaction_prefix_hash(tx), boost::get<txin_to_key>(tx.vin[n]).k_image, ring.data(), ring.size(), secs[n], ring.size() - 1, tx.signatures[n].data());
+      }
       return tx;
     }
+    transaction make_signed_tx(uint64_t height = OUTPUTS_HEIGHT, uint64_t unlock_time = 0) { return make_signed_tx({1}, height, unlock_time); }
 
     // puts one into the database as if it had been in the pool for an hour. `checked`: the height of the newest block
     // that it refers to, as found when its inputs held. (Without it they did not.)
@@ -377,7 +406,7 @@ TEST_F(tx_pool, what_did_not_hold_when_it_came_is_looked_at_again)
 {
   const crypto::hash good = put(make_signed_tx(), true, NULL), other = put(make_signed_tx(), true, NULL);
   const crypto::hash later = put(make_signed_tx(), true, NULL), bad = made_up(1);
-  const crypto::public_key output = m_db->outputs.back();
+  const output_data_t output = m_db->outputs.back();
   m_db->outputs.pop_back();
   // (this one was not good enough for the last block that was made)
   m_db->pool.at(other).meta.last_failed_height = CHAIN_HEIGHT - 1;
@@ -452,7 +481,7 @@ TEST_F(tx_pool, everyone_gets_a_second_look_in_the_end)
     {
       transaction t;
       ASSERT_TRUE(parse_and_validate_tx_from_blob(tx.second.blob, t));
-      m_db->outputs[boost::get<txin_to_key>(t.vin[0]).key_offsets[0]] = crypto::public_key{};
+      m_db->outputs[boost::get<txin_to_key>(t.vin[0]).key_offsets[0]].pubkey = crypto::public_key{};
     }
   restart();
   m_db->reading_takes = std::chrono::milliseconds(60);
@@ -567,7 +596,6 @@ TEST_F(tx_pool, a_made_up_transaction_keeps_nobody_out)
   tx_verification_context tvc = add(make_tx(1));
   EXPECT_FALSE(tvc.m_double_spend);
   EXPECT_TRUE(tvc.m_invalid_input);
-  EXPECT_FALSE(tvc.m_no_drop_offense);
   for (uint64_t spends: {2, 3})
   {
     tvc = add(make_tx(spends));
@@ -620,6 +648,63 @@ TEST_F(tx_pool, nobody_is_blamed_when_the_database_cannot_be_read)
   EXPECT_TRUE(add(second, true).m_added_to_pool);
   EXPECT_EQ(m_db->pool.size(), 2);
   EXPECT_TRUE(m_db->pool.at(get_transaction_hash(second)).meta.double_spend_seen);
+}
+
+// The chain of the peer that passes a payment on can end with other blocks than this node's, or have some more. In Rapd a
+// ring can have outputs of the newest block, so the payment does not hold here for a while. The peer must not be dropped
+// for that: a node that lacks the newest block would lose every peer that has it.
+TEST_F(tx_pool, a_payment_that_can_hold_elsewhere_is_no_offence)
+{
+  const auto is_offence = [this](const transaction &tx) {
+    const size_t before = m_db->pool.size();
+    const tx_verification_context tvc = add(tx);
+    EXPECT_TRUE(tvc.m_verifivation_failed);
+    EXPECT_TRUE(tvc.m_invalid_input);
+    EXPECT_EQ(m_db->pool.size(), before);
+    return !tvc.m_no_drop_offense;
+  };
+  const auto spoilt = [](transaction tx) {
+    tx.signatures[0][0] = crypto::signature{};
+    tx.invalidate_hashes();
+    return tx;
+  };
+
+  // The block with its output is still on the way. (The second time the pool remembers that it does not hold.)
+  const transaction early = make_signed_tx();
+  const output_data_t output = m_db->outputs.back();
+  m_db->outputs.pop_back();
+  EXPECT_FALSE(is_offence(early));
+  EXPECT_FALSE(is_offence(early));
+  m_db->outputs.push_back(output);
+  new_block();
+  EXPECT_TRUE(add(early).m_added_to_pool);
+
+  // each of the last ten blocks can be another one elsewhere, and then its outputs are others
+  const uint64_t height = m_db->chain.size(), old = 5;
+  EXPECT_FALSE(is_offence(spoilt(make_signed_tx(height - 1))));
+  EXPECT_FALSE(is_offence(spoilt(make_signed_tx(height - 10))));
+  EXPECT_TRUE(is_offence(spoilt(make_signed_tx(height - 11))));
+  EXPECT_TRUE(is_offence(spoilt(make_signed_tx(old))));
+
+  // an output that is locked here is free where the chain has some more blocks
+  EXPECT_TRUE(add(make_signed_tx(old, height)).m_added_to_pool);
+  EXPECT_FALSE(is_offence(make_signed_tx(old, height + 1)));
+  EXPECT_FALSE(is_offence(make_signed_tx(old, height + 10)));
+  EXPECT_TRUE(is_offence(make_signed_tx(old, height + 11)));
+  const uint64_t now = time(NULL);
+  EXPECT_FALSE(is_offence(make_signed_tx(old, now + 600)));
+  EXPECT_TRUE(is_offence(make_signed_tx(old, now + 3600)));
+
+  // one such input is enough
+  transaction two = spoilt(make_signed_tx(old));
+  two.vin.push_back(make_signed_tx(height - 1).vin[0]);
+  two.signatures.push_back(two.signatures[0]);
+  EXPECT_FALSE(is_offence(two));
+
+  // with a block it is taken all the same, and nobody is asked about offences
+  const tx_verification_context tvc = add(spoilt(make_signed_tx(height - 1)), true);
+  EXPECT_TRUE(tvc.m_added_to_pool);
+  EXPECT_FALSE(tvc.m_no_drop_offense);
 }
 
 // After a write that failed the pool reads itself again. If that fails as well, it does not know what its transactions
@@ -720,7 +805,7 @@ TEST_F(tx_pool, an_error_while_a_block_is_judged_says_nothing_about_it)
   pos::config config = pos::test_config();
   config.deposit_start_height = 2 * CHAIN_HEIGHT;
   ASSERT_TRUE(chain.set_pos_config(config));
-  pool_db *db = new pool_db();    // (the chain owns it)
+  pool_db *db = new pool_db(m_version);    // (the chain owns it)
   ASSERT_TRUE(chain.init(db, FAKECHAIN, true, &m_options.test_options, 0, NULL));
   block bad{};
   bad.major_version = 1;

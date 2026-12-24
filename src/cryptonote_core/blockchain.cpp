@@ -92,6 +92,9 @@ DISABLE_VS_WARNINGS(4267)
 // used to overestimate the block reward when estimating a per kB to use
 #define BLOCK_REWARD_OVERESTIMATE (10 * 1000000000000)
 
+// so many blocks at the end of the chain can be others on the chain of another honest node (with proof of stake: all that are not final)
+static const uint64_t UNSETTLED_BLOCKS = 10;
+
 static const struct {
   uint8_t version;
   uint64_t height;
@@ -2690,6 +2693,40 @@ bool Blockchain::check_tx_inputs(transaction& tx, uint64_t& max_used_block_heigh
   CHECK_AND_ASSERT_MES(max_used_block_height < m_db->height(), false,  "internal error: max used block index=" << max_used_block_height << " is not less then blockchain size = " << m_db->height());
   max_used_block_id = m_db->get_block_hash_from_height(max_used_block_height);
   return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::may_hold_elsewhere(const transaction_prefix &tx) const
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+
+  // the first block that can be another one elsewhere
+  const uint64_t height = m_db->height();
+  uint64_t unsettled = height - std::min(height, UNSETTLED_BLOCKS), final_height = 0;
+  const pos::fork_choice *fc = m_pos.fork_choice();
+  if (fc && m_db->block_exists(fc->finalized_checkpoint().root, &final_height))
+    unsettled = std::min(unsettled, final_height + 1);
+
+  for (const txin_v &in: tx.vin)
+  {
+    if (in.type() != typeid(txin_to_key))
+      return false;
+    const txin_to_key &key = boost::get<txin_to_key>(in);
+    const std::vector<uint64_t> offsets = relative_output_offsets_to_absolute(key.key_offsets);
+    std::vector<output_data_t> outputs;
+    m_db->get_output_key(epee::span<const uint64_t>(&key.amount, 1), offsets, outputs, true);
+    if (outputs.size() != offsets.size())
+      return true;
+    for (const output_data_t &output: outputs)
+    {
+      if (output.height >= unsettled)
+        return true;
+      const uint64_t soon = UNSETTLED_BLOCKS * (output.unlock_time < CRYPTONOTE_MAX_BLOCK_NUMBER ? 1 : DIFFICULTY_TARGET_V13);
+      if (!is_tx_spendtime_unlocked(output.unlock_time) && is_tx_spendtime_unlocked(output.unlock_time - std::min(output.unlock_time, soon)))
+        return true;
+    }
+  }
+  return false;
 }
 //------------------------------------------------------------------
 bool Blockchain::check_tx_outputs(const transaction& tx, tx_verification_context &tvc)

@@ -96,6 +96,12 @@ namespace
       const std::lock_guard<std::mutex> lock(m_mutex);
       return m_failed;
     }
+    // so many outputs were looked up for rings
+    size_t ring_members() const
+    {
+      const std::lock_guard<std::mutex> lock(m_mutex);
+      return m_ring_members;
+    }
 
     virtual void close() override { m_db.close(); m_open = false; }
     virtual void sync() override { m_db.sync(); }     // (it has a thread of its own, and a node ends if this fails)
@@ -179,7 +185,15 @@ namespace
 
     virtual uint64_t get_num_outputs(const uint64_t &amount) const override { call("get_num_outputs"); return m_db.get_num_outputs(amount); }
     virtual output_data_t get_output_key(const uint64_t &amount, const uint64_t &index, bool include_commitment) const override { call("get_output_key"); return m_db.get_output_key(amount, index, include_commitment); }
-    virtual void get_output_key(const epee::span<const uint64_t> &amounts, const std::vector<uint64_t> &offsets, std::vector<output_data_t> &outputs, bool allow_partial = false) const override { call("get_output_key"); m_db.get_output_key(amounts, offsets, outputs, allow_partial); }
+    virtual void get_output_key(const epee::span<const uint64_t> &amounts, const std::vector<uint64_t> &offsets, std::vector<output_data_t> &outputs, bool allow_partial = false) const override
+    {
+      call("get_output_key");
+      {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_ring_members += offsets.size();
+      }
+      m_db.get_output_key(amounts, offsets, outputs, allow_partial);
+    }
     virtual bool can_thread_bulk_indices() const override { return m_db.can_thread_bulk_indices(); }
     virtual bool has_key_image(const crypto::key_image &image) const override { call("has_key_image"); return m_db.has_key_image(image); }
     virtual std::vector<bool> has_key_images(const epee::span<const crypto::key_image> images) const override { call("has_key_images"); return m_db.has_key_images(images); }
@@ -203,6 +217,7 @@ namespace
     size_t m_number = 0, m_second = 0;
     mutable size_t m_count = 0;
     mutable const char *m_last = "", *m_failed = "";
+    mutable size_t m_ring_members = 0;
     std::thread::id m_writer;       // the thread that has opened a batch
     bool m_broken = false;          // the batch takes nothing more, and does not even answer
 
@@ -575,6 +590,7 @@ namespace
 
     pos::config m_config;
     std::vector<std::pair<pos::bls_public_key, pos::bls_secret_key>> m_keys;
+    const uint64_t m_slot;                    // the one that it is now
     uint64_t m_spent;                         // so many of the miner transactions
     std::vector<made> m_ours, m_others;       // two blocks (slots 1 and 2), and three (slots 3 to 5) for which more validators vote
     std::vector<blobdata> m_votes;            // two, for the first one of the others
@@ -582,7 +598,7 @@ namespace
     std::string m_err;
 
     // (the proof of work of version 5 takes less time than that of the later ones, and it has miner transactions of the new kind)
-    db_errors_pos(): node_with_failing_db({{1, 0}, {5, 1}, {13, +DEPOSITS_HEIGHT}}), m_spent(0) {}
+    explicit db_errors_pos(uint64_t slot = 6): node_with_failing_db({{1, 0}, {5, 1}, {13, +DEPOSITS_HEIGHT}}), m_slot(slot), m_spent(0) {}
 
     virtual void SetUp() override
     {
@@ -597,7 +613,7 @@ namespace
       ASSERT_TRUE(m_chain.set_pos_config(m_config));
       ASSERT_NO_FATAL_FAILURE(start());
 
-      const uint64_t first_block = time(NULL) - 13 * m_config.seconds_per_slot / 2;
+      const uint64_t first_block = time(NULL) - (2 * m_slot + 1) * m_config.seconds_per_slot / 2;
       while (m_chain.get_current_blockchain_height() < DEPOSITS_HEIGHT)
         ASSERT_EQ(give({entry(make_old(first_block, {}))}), "");
       std::vector<transaction> deposits;
@@ -633,18 +649,27 @@ namespace
       return m;
     }
 
-    // The miner pays this much out of a miner transaction that was not spent yet. The ring is made of the oldest ones.
-    transaction pay(uint64_t amount, const account_public_address &to, const std::vector<uint8_t> &extra)
+    // The miner pays this much out of a miner transaction that was not spent yet. The ring is made of the oldest ones, or
+    // of that one and the newest outputs that can be used.
+    transaction pay(uint64_t amount, const account_public_address &to, const std::vector<uint8_t> &extra, bool newest = false)
     {
       const uint64_t fee = 10 * COIN;
       const transaction from = m_db->get_block_from_height(++m_spent).miner_tx;
       const account_keys &keys = m_miner.get_keys();
       tx_source_entry source{};
-      for (uint64_t i = 0; i < RING_SIZE; ++i)
+      std::list<uint64_t> ring;
+      for (uint64_t i = m_db->get_num_outputs(0); newest && ring.size() < RING_SIZE - 1;)
+        if (m_db->get_output_key(0, --i, false).unlock_time <= m_chain.get_current_blockchain_height())
+          ring.push_front(i);
+      if (newest)
+        ring.push_front(m_spent - 1);         // (the first blocks have one such output each, but for the very first one)
+      for (uint64_t i = 0; ring.size() < RING_SIZE; ++i)
+        ring.push_back(i);
+      for (const uint64_t i: ring)
       {
         const output_data_t output = m_db->get_output_key(0, i, true);
         if (output.pubkey == boost::get<txout_to_key>(from.vout[0].target).key)
-          source.real_output = i;
+          source.real_output = source.outputs.size();
         source.outputs.push_back({i, rct::ctkey{rct::pk2rct(output.pubkey), output.commitment}});
       }
       source.real_out_tx_key = get_tx_pub_key_from_extra(from);
@@ -748,6 +773,37 @@ namespace
     {
       for (const crypto::hash &id: txs)
         EXPECT_TRUE(m_core.pool_has_tx(id) || m_chain.have_tx(id)) << id;
+    }
+  };
+
+  // The same chain some hours later, and payments with rings that this node cannot use, or that nobody can.
+  class payment_rings: public db_errors_pos
+  {
+  protected:
+    payment_rings(): db_errors_pos(18) {}
+
+    transaction pay_with_newest_ring() { return pay(COIN, m_miner.get_keys().m_account_address, {}, true); }
+    static transaction spoilt(transaction tx)
+    {
+      tx.rct_signatures.p.MGs[0].cc = rct::zero();
+      tx.invalidate_hashes();
+      return tx;
+    }
+    // a peer passes it on
+    tx_verification_context hear_of(const transaction &tx)
+    {
+      tx_verification_context tvc{};
+      m_core.handle_incoming_tx(tx_to_blob(tx), tvc, false, true, false);
+      EXPECT_NE(tvc.m_verifivation_failed, tvc.m_added_to_pool);
+      return tvc;
+    }
+    void expect_refused(const transaction &tx, bool is_offence)
+    {
+      const tx_verification_context tvc = hear_of(tx);
+      EXPECT_TRUE(tvc.m_verifivation_failed);
+      EXPECT_TRUE(tvc.m_invalid_input);
+      EXPECT_EQ(tvc.m_no_drop_offense, !is_offence);
+      EXPECT_FALSE(m_core.pool_has_tx(get_transaction_hash(tx)));
     }
   };
 }
@@ -1062,4 +1118,41 @@ TEST_F(db_errors_pos, while_the_node_adds_a_block_of_its_own)
     go_back();
     take(txs);
   });
+}
+
+// Not an error of the database, but as little one of the peer: a payment uses outputs of the newest block, and this node
+// does not have that block yet, or has others in its place.
+TEST_F(payment_rings, with_outputs_of_a_block_that_the_node_does_not_have)
+{
+  const entries ours = all_of(m_ours), others = all_of(m_others);
+  ASSERT_EQ(give({ours[0]}), "");
+  const transaction tx = pay_with_newest_ring();
+  go_back();
+  expect_refused(tx, false);
+  ASSERT_EQ(give(others), "");
+  expect_refused(tx, false);
+  // it holds as soon as the block is there
+  go_back();
+  ASSERT_EQ(give({ours[0]}), "");
+  EXPECT_TRUE(hear_of(tx).m_added_to_pool);
+  // and one that holds nowhere is an offence
+  expect_refused(spoilt(m_payments[2]), true);
+}
+
+// As long as a block is not final it can be another one elsewhere, also when there are many more on top of it.
+TEST_F(payment_rings, with_outputs_of_a_block_that_is_not_final)
+{
+  // (the block that proof of stake starts from is final)
+  const transaction of_final_blocks = pay_with_newest_ring();
+  ASSERT_EQ(give({entry(m_ours[0])}), "");
+  const transaction tx = pay_with_newest_ring();
+  for (uint64_t slot = 6; slot < m_slot; ++slot)
+    ASSERT_EQ(give({entry(make_block(slot, {}))}), "");
+  ASSERT_EQ(m_chain.get_current_blockchain_height(), m_height + 1 + m_slot - 6);
+  expect_refused(spoilt(tx), false);
+  expect_refused(spoilt(of_final_blocks), true);
+  // of one that holds they are looked up once
+  const size_t before = m_db->ring_members();
+  EXPECT_TRUE(hear_of(tx).m_added_to_pool);
+  EXPECT_EQ(m_db->ring_members(), before + RING_SIZE);
 }

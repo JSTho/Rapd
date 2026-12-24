@@ -502,8 +502,6 @@ namespace cryptonote
     // its slot. This node's clock is moved there later, once it is certain that the validator
     // drawn for the slot made the block: nobody else gets to end a slot early here.
     early = slot_start_ms > m_fc->time_ms();
-    if (!m_fc->check_block(b.prev_id, slot, err, early))
-      return block_result::invalid;
 
     // Who made the block comes before everything of it that costs work. The block id does not
     // cover the signature, so a block with a wrong signature may be a changed copy of a good
@@ -545,9 +543,14 @@ namespace cryptonote
       m_signed_block_signature = b.pos_signature;
     }
     // Two blocks of one proposer for one slot are an offence, whatever else is wrong with them. (If it
-    // is not certain yet whose turn the slot is, prepare_block() finds that out and puts the block down.)
+    // is not certain yet whose turn the slot is, prepare_block() finds that out, puts the block down
+    // and looks at the final checkpoint.)
     if (drawn)
+    {
       note_proposal(slot, b.pos_proposer_index, id, b.pos_signature);
+      if (!m_fc->check_block(b.prev_id, slot, err, early))
+        return block_result::before_final;
+    }
     return block_result::ok;
   }
   //------------------------------------------------------------------
@@ -577,15 +580,13 @@ namespace cryptonote
       return block_result::invalid;
     }
     if (early)
-    {
       on_tick(slot_start_ms);
-      // (the start of an epoch can bring a newer final checkpoint)
-      if (!m_fc->check_block(b.prev_id, slot, err))
-        return block_result::invalid;
-    }
     // only now: what is recorded is what the slot's own validator signed
     if (!drawn)
       note_proposal(slot, b.pos_proposer_index, id, b.pos_signature);
+    // (the start of an epoch can bring a newer final checkpoint)
+    if (!m_fc->check_block(b.prev_id, slot, err))
+      return block_result::before_final;
 
     prepared_block p;
     p.meta.slot = slot;

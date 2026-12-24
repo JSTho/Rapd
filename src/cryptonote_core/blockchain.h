@@ -798,12 +798,16 @@ namespace cryptonote
     bool pos_may_be_ahead(uint64_t height) const { return m_pos.enabled() && !m_pos_started && height > m_pos.config().deposit_start_height; }
 
     /**
-     * @brief whether no new block can build on the given block of the main chain any more
+     * @brief whether a block that this node does not have can never be taken, because it does not
+     * build on the final checkpoint
      *
-     * True once proof of stake has started and the fork choice has left the block behind: it is
-     * before the final checkpoint.
+     * True once proof of stake has started if the fork choice has left the block's parent behind,
+     * or if the block was refused for that reason since the checkpoint has become final.
+     *
+     * @param id the block
+     * @param prev_id its parent, a block of the main chain
      */
-    bool pos_cannot_build_on(const crypto::hash &id) const;
+    bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const;
 
     /**
      * @brief checks what a new block has to pass before anything is done with its transactions
@@ -1188,6 +1192,7 @@ namespace cryptonote
     std::unordered_map<crypto::hash, pos_fail> m_pos_dropped;   // the blocks that the last update_pos_head() could not add to the main chain, and why
     uint64_t m_pos_block_time;              // the timestamp of the proof of stake block that is being checked, or 0
     pos::checkpoint m_pos_pruned_checkpoint; // the final checkpoint that the fork choice was last pruned for
+    std::unordered_set<crypto::hash> m_pos_before_final; // blocks that were refused since then because they do not build on that checkpoint
     uint64_t m_sync_counter;
     uint64_t m_bytes_to_sync;
     std::vector<uint64_t> m_timestamps;

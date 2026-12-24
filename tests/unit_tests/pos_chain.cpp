@@ -757,6 +757,102 @@ TEST(pos_chain, who_made_a_block_can_be_checked_before_anything_else_of_it)
   ASSERT_EQ(not_started.check_proposer(good, good_id, early_ms, sim.err), block_result::error);
 }
 
+// An honest node can be cut off with a block that the others never saw, and still have it as its top
+// when they have made a later checkpoint final. The block is told from one that is wrong by itself.
+TEST(pos_chain, a_block_that_does_not_build_on_the_final_checkpoint_is_no_offence)
+{
+  chain_sim sim(16);
+  const pos::config &c = sim.c;
+  const pos::fork_choice *fc = sim.chain.fork_choice();
+  // The first slot of epoch 3 stays without a block: the epoch starts from the one before. In epoch 4
+  // comes a block that leaves the chain two blocks before that one.
+  const uint64_t empty_slot = c.start_slot_at_epoch(3), side_slot = c.start_slot_at_epoch(4) + 2, next_slot = c.start_slot_at_epoch(5);
+  crypto::hash side_id;
+  for (uint64_t slot = 1; slot < next_slot; ++slot)
+  {
+    ASSERT_TRUE(sim.step(slot, slot != empty_slot)) << slot << ": " << sim.err;
+    if (slot == side_slot)
+    {
+      cryptonote::block side;
+      ASSERT_TRUE(sim.make_block(sim.blocks[empty_slot - 4].second, slot, side, side_id)) << sim.err;
+      ASSERT_EQ(sim.add_block(side, side_id, sim.ms(slot, 2000)), block_result::ok) << sim.err;
+    }
+  }
+  const crypto::hash base = sim.blocks[empty_slot - 2].second, head = sim.chain.get_head();
+  ASSERT_EQ(fc->get_node(base)->slot, empty_slot - 1);
+  ASSERT_EQ(fc->finalized_checkpoint().epoch, 2u);
+  // for as long as the checkpoint is not final, the block of the empty slot is as good as others
+  cryptonote::block late;
+  crypto::hash late_id;
+  ASSERT_TRUE(sim.make_block(base, empty_slot, late, late_id)) << sim.err;
+  const uint64_t early_ms = sim.ms(next_slot) - c.maximum_clock_disparity_ms / 2;
+  ASSERT_EQ(sim.chain.check_proposer(late, late_id, early_ms, sim.err), block_result::ok) << sim.err;
+
+  // The checkpoint of epoch 3 becomes final when epoch 5 starts, and a block that is a little early
+  // starts it. If it is one on the other branch, it cannot be taken any more for that reason.
+  cryptonote::block first;
+  crypto::hash first_id;
+  ASSERT_TRUE(sim.make_block(side_id, next_slot, first, first_id)) << sim.err;
+  ASSERT_EQ(sim.chain.check_proposer(first, first_id, early_ms, sim.err), block_result::ok) << sim.err;
+  ASSERT_EQ(fc->finalized_checkpoint().epoch, 2u);
+  ASSERT_EQ(sim.chain.prepare_block(first, first_id, early_ms, sim.err), block_result::before_final);
+  EXPECT_EQ(sim.err, "the block does not descend from the final checkpoint");
+  ASSERT_EQ(fc->current_slot(), next_slot);
+  ASSERT_EQ(fc->finalized_checkpoint().epoch, 3u);
+  ASSERT_EQ(fc->finalized_checkpoint().root, base);
+
+  // From now on that is said of it, and of the block of the empty slot, at once, and it costs no state.
+  const uint64_t made = sim.chain.block_states_made(), now_ms = sim.ms(next_slot, 50);
+  const auto check = [&](const cryptonote::block &b, const crypto::hash &id, block_result expected, const char *why) {
+    std::string of_maker, of_block;
+    EXPECT_EQ(sim.chain.check_proposer(b, id, now_ms, of_maker), expected);
+    EXPECT_EQ(of_maker, why);
+    EXPECT_EQ(sim.chain.prepare_block(b, id, now_ms, of_block), expected) << why;
+    EXPECT_EQ(of_block, why);
+    EXPECT_EQ(sim.chain.block_states_made(), made) << why;
+    EXPECT_FALSE(sim.chain.has_block(id)) << why;
+  };
+  check(first, first_id, block_result::before_final, "the block does not descend from the final checkpoint");
+  check(late, late_id, block_result::before_final, "the block is not after the final checkpoint");
+  // Only of blocks that the validators of their slots have made, though:
+  const uint64_t proposer = late.pos_proposer_index, other = (proposer + 1) % 16;
+  cryptonote::block b = late;
+  ASSERT_TRUE(sim.chain.sign_block(b, late_id, sim.sks[other], b.pos_signature));
+  check(b, late_id, block_result::bad_signature, "the block is not signed by the proposer that it names");
+  crypto::hash id;
+  b = late;
+  b.pos_proposer_index = other;
+  ASSERT_TRUE(sim.sign_block(b, other, id));
+  check(b, id, block_result::invalid, "the block's proposer is not the validator drawn for its slot");
+
+  // Where only the state at the block's slot names that validator, the whole check says it.
+  cryptonote::block far_late;
+  ASSERT_TRUE(sim.make_block(sim.blocks[4].second, empty_slot, far_late, id)) << sim.err;
+  ASSERT_EQ(sim.chain.check_proposer(far_late, id, now_ms, sim.err), block_result::ok) << sim.err;
+  ASSERT_EQ(sim.chain.prepare_block(far_late, id, now_ms, sim.err), block_result::before_final);
+  EXPECT_EQ(sim.err, "the block is not after the final checkpoint");
+  far_late.pos_proposer_index = (far_late.pos_proposer_index + 1) % 16;
+  ASSERT_TRUE(sim.sign_block(far_late, far_late.pos_proposer_index, id));
+  ASSERT_EQ(sim.chain.prepare_block(far_late, id, now_ms, sim.err), block_result::invalid);
+  EXPECT_EQ(sim.err, "the block's proposer is not the validator drawn for its slot");
+
+  // Two of them that one validator signed for one slot still prove an offence.
+  std::vector<pos::proposer_slashing> proposer_slashings;
+  std::vector<pos::attester_slashing> attester_slashings;
+  sim.chain.take_new_proofs(proposer_slashings, attester_slashings);
+  ASSERT_TRUE(proposer_slashings.empty());
+  ASSERT_TRUE(sim.make_block(base, empty_slot, b, id, 1)) << sim.err;
+  ASSERT_EQ(sim.chain.check_proposer(b, id, now_ms, sim.err), block_result::before_final);
+  sim.chain.take_new_proofs(proposer_slashings, attester_slashings);
+  ASSERT_EQ(proposer_slashings.size(), 1u);
+  EXPECT_EQ(proposer_slashings[0].signed_header_1.message.block_root, late_id);
+  EXPECT_EQ(proposer_slashings[0].signed_header_2.message.block_root, id);
+
+  // and the chain goes on
+  ASSERT_EQ(sim.chain.get_head(), head);
+  ASSERT_TRUE(sim.step(next_slot)) << sim.err;
+}
+
 TEST(pos_chain, of_many_blocks_of_one_proposer_for_one_slot_only_a_few_are_kept)
 {
   chain_sim sim(16);

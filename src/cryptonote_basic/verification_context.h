@@ -60,7 +60,7 @@ namespace cryptonote
     bool m_partial_block_reward;
     bool m_missing_txs;         // set together with m_verifivation_failed: a transaction of the block is not in the pool. Says nothing about the block
     bool m_pos_side_block;      // a valid proof of stake block that is not on the main chain (now): to be passed on like one that is
-    bool m_pos_conflicts_with_final; // a proof of stake block that builds on a block before this node's final checkpoint: never taken, and no offence of its sender
+    bool m_pos_conflicts_with_final; // a proof of stake block that does not build on this node's final checkpoint: never taken, and no offence of its sender
     bool m_pos_bad_txs;         // set together with m_verifivation_failed: a proof of stake block that was dropped when it should join the main chain, because of what its transactions (or those of a block below it) or its miner transaction do. An honest node may have passed it on: they are not looked at while it is beside the main chain
     bool m_pos_surplus;         // a proof of stake block that was taken, but for which another block of its proposer for its slot had to go: the node keeps only a few of them
   };

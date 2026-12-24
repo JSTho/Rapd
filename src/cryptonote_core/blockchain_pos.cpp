@@ -60,6 +60,8 @@ namespace
   // Every transaction in a block spends something: it has a key image, an output key and a
   // signature, 128 bytes together. So none weighs less than this.
   const uint64_t MIN_TX_WEIGHT = 100;
+  // how many ids of refused blocks are kept in memory
+  const size_t MAX_REFUSED_BLOCKS = 100000;
 }
 
 //------------------------------------------------------------------
@@ -77,10 +79,10 @@ bool Blockchain::set_pos_config(const pos::config &c)
   return true;
 }
 //------------------------------------------------------------------
-bool Blockchain::pos_cannot_build_on(const crypto::hash &id) const
+bool Blockchain::pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const
 {
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
-  return m_pos.started() && !m_pos.has_block(id);
+  return m_pos.started() && (!m_pos.has_block(prev_id) || m_pos_before_final.count(id));
 }
 //------------------------------------------------------------------
 uint64_t Blockchain::pos_now_ms() const
@@ -110,6 +112,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   m_pos.reset();
   m_pos_started = false;
   m_pos_pruned_checkpoint = pos::checkpoint();
+  m_pos_before_final.clear();
   // the fork choice starts again from the main chain alone
   drop_pos_side_blocks();
   if (!m_pos.enabled())
@@ -387,6 +390,15 @@ bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, c
       MERROR_VER("Block with id: " << id << " is refused: " << err);
       bvc.m_verifivation_failed = true;
       return false;
+    case pos_chain::block_result::before_final:
+      // The sender may be an honest node that was cut off with this block as its top, and missed that
+      // the others went on without it. The block is remembered: it is not asked for again when such a
+      // node comes back, and its signature is not checked again for everybody who sends it.
+      MERROR_VER("Block with id: " << id << " is not taken: " << err);
+      if (m_pos_before_final.size() < MAX_REFUSED_BLOCKS)
+        m_pos_before_final.insert(id);
+      bvc.m_pos_conflicts_with_final = true;
+      return false;
     case pos_chain::block_result::invalid:
       MERROR_VER("Block with id: " << id << " is invalid: " << err);
       m_invalid_blocks.insert(id);
@@ -414,6 +426,13 @@ bool Blockchain::check_pos_block_maker(const block &bl, const crypto::hash &id, 
     // transaction is given up when it ends, and the proof of stake state is worked out again
     // from the database then. Nothing is held against the block or its sender.
     MERROR_VER("Block with id: " << id << " is not taken now: the database transaction that it arrives in has failed");
+    return false;
+  }
+
+  if (m_pos_before_final.count(id))
+  {
+    MERROR_VER("Block with id: " << id << " is not taken: it does not build on the final checkpoint");
+    bvc.m_pos_conflicts_with_final = true;
     return false;
   }
 
@@ -799,6 +818,8 @@ bool Blockchain::update_pos_head()
         drop_alternative_block(h, txs_gone);
       const size_t dropped = before - m_alternative_chains.size();
       m_pos_pruned_checkpoint = final_checkpoint;
+      // (what builds on the blocks before the new one is known by its parent now, see pos_cannot_take())
+      m_pos_before_final.clear();
       MGINFO("Proof of stake: epoch " << final_checkpoint.epoch << " is final. Its first block is at height " << final_height << " <" << final_checkpoint.root << ">"
           << (dropped ? ", " + std::to_string(dropped) + " block(s) beside the final chain are dropped" : std::string()));
     }

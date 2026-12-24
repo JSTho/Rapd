@@ -72,6 +72,9 @@ namespace cryptonote
       future,           // the block's slot has not started: not looked at, and held against nobody
       bad_signature,    // not signed by the proposer that it names. The block id does not cover
                         // the signature, so this says nothing about the block with this id
+      before_final,     // signed by the validator of its slot, but it does not build on the final
+                        // checkpoint: it can never be taken here. An honest node can still have it,
+                        // one that was cut off with it: held against nobody
       invalid,          // the block with this id can never be taken
       error
     };
@@ -152,6 +155,7 @@ namespace cryptonote
     // validator drawn for its slot (if the state of its parent knows that already), and that
     // proposer's signature. That costs little. If all of it is right, the block is remembered as one
     // that the validator has signed: with another one for the same slot it proves an offence.
+    // Whether it builds on the final checkpoint is looked at last, see block_result::before_final.
     // (prepare_block() does the same first; it does not check a signature again that has just been
     // checked here.)
     block_result check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err);

@@ -1585,20 +1585,30 @@ skip:
               }
               return leave(span_connection_id);
             }
-            if(bvc.m_marked_as_orphaned || bvc.m_pos_conflicts_with_final)
+            if(bvc.m_pos_conflicts_with_final)
             {
-              // A block that builds on a block before this node's final checkpoint can come from an
-              // honest node that stood on the losing side of a split. Nothing of its chain can be
-              // taken, so the download from it ends, but nothing is held against it.
-              const bool before_final = bvc.m_pos_conflicts_with_final;
+              // A block that does not build on this node's final checkpoint can come from an honest
+              // node that stood on the losing side of a split. Nothing more of its chain can be taken,
+              // so the download from it ends. But nothing is held against it, and it stays connected:
+              // it can fetch this node's chain.
+              LOG_PRINT_CCONTEXT_L1("Block received at sync phase does not build on the final checkpoint, the download from its sender ends");
+              if (!end_of_bad_span())
+                return leave_after_failure(started);
+              m_block_queue.flush_spans(span_connection_id, true);
+              if (span_connection_id != context.m_connection_id)
+                return leave(boost::uuids::nil_uuid()); // (the other connection finds that out when it goes on)
+              // as if all that the peer has were here
+              context.m_needed_objects.clear();
+              context.m_last_response_height = context.m_remote_blockchain_height - 1;
+              goto skip;
+            }
+            if(bvc.m_marked_as_orphaned)
+            {
               if (!end_of_bad_span())
                 return leave_after_failure(started);
               if (!m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
-                if (before_final)
-                  LOG_PRINT_CCONTEXT_L1("Block received at sync phase builds on a block before the final checkpoint, dropping connection");
-                else
-                  LOG_PRINT_CCONTEXT_L1("Block received at sync phase was marked as orphaned, dropping connection");
-                drop_connection(context, !before_final, true);
+                LOG_PRINT_CCONTEXT_L1("Block received at sync phase was marked as orphaned, dropping connection");
+                drop_connection(context, true, true);
                 return 1;
               }))
               {
@@ -2504,7 +2514,7 @@ skip:
       }
       int where;
       const bool have_block = m_core.have_block(arg.m_block_ids[i], &where);
-      if (i > 0 && !have_block && previous_on_main_chain && m_core.pos_cannot_build_on(arg.m_block_ids[i - 1]))
+      if (i > 0 && !have_block && previous_on_main_chain && m_core.pos_cannot_take(arg.m_block_ids[i], arg.m_block_ids[i - 1]))
       {
         // The validators' proof of stake: the peer's chain leaves this node's chain at a block
         // before the final checkpoint, so none of its blocks can ever be taken here. The peer can

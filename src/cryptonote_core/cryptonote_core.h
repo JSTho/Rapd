@@ -302,12 +302,11 @@ namespace cryptonote
      bool pos_may_be_ahead(uint64_t height) const { return m_blockchain_storage.pos_may_be_ahead(height); }
 
      /**
-      * @brief whether no new block can build on the given block of the main chain any more: under
-      * the validators' proof of stake, a block before the final checkpoint
+      * @copydoc Blockchain::pos_cannot_take
       *
-      * A peer whose chain leaves this node's chain at such a block has nothing that can be taken here.
+      * A peer whose chain leaves this node's chain with such a block has nothing that can be taken here.
       */
-     bool pos_cannot_build_on(const crypto::hash &id) const { return m_blockchain_storage.pos_cannot_build_on(id); }
+     bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const { return m_blockchain_storage.pos_cannot_take(id, prev_id); }
 
      /**
       * @brief the block that the validators' proof of stake started with (the null hash if it has not started)

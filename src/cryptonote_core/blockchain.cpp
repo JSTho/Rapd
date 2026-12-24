@@ -844,6 +844,7 @@ bool Blockchain::reset_and_set_genesis_block(const block& b)
   m_pos.reset();
   m_pos_started = false;
   m_pos_rebuild_needed = false;
+  m_pos_before_final.clear();
   m_hardfork->init();
 
   block_verification_context bvc = {};

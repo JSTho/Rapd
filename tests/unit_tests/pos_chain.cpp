@@ -1034,24 +1034,22 @@ TEST(pos_chain, votes_that_wait_are_bounded)
   ASSERT_EQ(sim.chain.pending_vote_bytes(), 0u);
   const crypto::hash head = sim.chain.get_head();
 
-  // A vote for a block that is not known: it may be on its way, so the vote waits, whoever it
-  // says it is from. All such votes take the same room.
+  // A vote for a block that is not known: it may be on its way, so the vote waits. All such votes
+  // take the same room.
   pos::attestation_data data;
   ASSERT_TRUE(sim.vote_data(head, 4, data)) << sim.err;
   data.beacon_block_root = tag_hash("a block that never comes");
   pos::single_attestation vote;
-  vote.attester_index = 0;
-  vote.data = data;
-  memset(vote.signature.data, 0, sizeof(vote.signature.data));
+  ASSERT_TRUE(sim.sign_vote_of(0, data, vote));
   ASSERT_EQ(sim.chain.add_attestation(vote, sim.vote_ms(4), sim.err), message_result::later);
   ASSERT_EQ(sim.chain.pending_vote_count(), 1u);
   const size_t one = sim.chain.pending_vote_bytes();
   ASSERT_GT(one, 0u);
   ASSERT_LT(one, 1024u);
-  vote.attester_index = std::numeric_limits<uint64_t>::max();
+  ASSERT_TRUE(sim.sign_vote_of(1, data, vote));
   ASSERT_EQ(sim.chain.add_attestation(vote, sim.vote_ms(4), sim.err), message_result::later);
   ASSERT_EQ(sim.chain.pending_vote_count(), 2u);
-  ASSERT_EQ(sim.chain.unchecked_vote_count(), 2u);
+  ASSERT_EQ(sim.chain.early_vote_count(), 2u);
   ASSERT_EQ(sim.chain.pending_vote_bytes(), 2 * one);
 
   // A vote for a slot that has not started is nothing to keep. But clocks differ by up to half a
@@ -1078,7 +1076,7 @@ TEST(pos_chain, votes_that_wait_are_bounded)
   ASSERT_EQ(sim.chain.add_attestation(early, sim.ms(5) - 300, sim.err), message_result::accepted) << sim.err;
   ASSERT_EQ(sim.pooled_votes(), pooled + 1);
   ASSERT_EQ(sim.chain.pending_vote_count(), 3u);
-  ASSERT_EQ(sim.chain.unchecked_vote_count(), 2u);
+  ASSERT_EQ(sim.chain.early_vote_count(), 2u);
   // a copy of it is no news
   ASSERT_EQ(sim.chain.add_attestation(early, sim.ms(5) - 290, sim.err), message_result::known);
   sim.chain.on_tick(sim.ms(5, 10));
@@ -1136,9 +1134,9 @@ TEST(pos_chain, votes_in_a_block_wait_for_the_block_that_they_name)
   second.chain.on_tick(second.ms(slot + 1, 100));
   ASSERT_EQ(second.chain.pending_vote_count(), 0u);
   ASSERT_EQ(second.add_block(b, id, second.ms(slot + 1, 100)), block_result::ok) << second.err;
-  // the votes in it for a block that is not there wait, with those that are known to be signed
+  // the votes in it for a block that is not there wait, with those that passed every check
   ASSERT_EQ(second.chain.pending_vote_count(), 1u);
-  ASSERT_EQ(second.chain.unchecked_vote_count(), 0u);
+  ASSERT_EQ(second.chain.early_vote_count(), 0u);
   const size_t one = second.chain.pending_vote_bytes();
   ASSERT_GT(one, 0u);
   ASSERT_LT(one, 1024u);
@@ -1185,44 +1183,100 @@ TEST(pos_chain, votes_in_a_block_wait_for_the_block_that_they_name)
   ASSERT_EQ(fc->get_weight(voted_id), 2 * second.c.min_activation_balance);
 }
 
-TEST(pos_chain, votes_that_anybody_can_make_up_take_no_room_from_checked_votes)
+// Anybody can make up a vote for a block that nobody has. Nothing can be said about the block, but the
+// validator that the vote names has not signed it.
+TEST(pos_chain, only_votes_that_their_validators_signed_wait_for_their_block)
 {
   chain_sim sim(16);
   for (uint64_t slot = 1; slot <= 4; ++slot)
     ASSERT_TRUE(sim.step(slot)) << sim.err;
   const pos::fork_choice *fc = sim.chain.fork_choice();
-  const uint64_t slot = 4;
+  const uint64_t slot = 4, now_ms = sim.vote_ms(slot) + 10;
   const crypto::hash head = sim.chain.get_head();
   // the votes of the slot's committee are checked and wait for the slot to end
   const size_t waiting = sim.chain.pending_vote_count();
   ASSERT_EQ(waiting, 2u);
-  ASSERT_EQ(sim.chain.unchecked_vote_count(), 0u);
+  ASSERT_EQ(sim.chain.early_vote_count(), 0u);
   pos::attestation_data data;
   ASSERT_TRUE(sim.vote_data(head, slot, data)) << sim.err;
   pos::single_attestation vote;
-  ASSERT_TRUE(sim.sign_vote(data, 0, vote)) << sim.err;
+  // the vote of a validator for a block that nobody has
+  const auto unknown = [&](uint64_t validator, uint64_t block, pos::single_attestation &v) -> bool {
+    pos::attestation_data d = data;
+    d.beacon_block_root = tag_hash("no such block", block);
+    return sim.sign_vote_of(validator, d, v);
+  };
 
-  // More votes for blocks that nobody has than a node keeps. Such a vote cannot be checked: it
-  // waits for its block, and the oldest of them make room for the newest.
-  const size_t most = 16384, flood = most + 500;
-  for (size_t i = 0; i < flood; ++i)
+  // Votes with a signature from somewhere else, or in the name of another validator: their sender
+  // pays for them, and none of them waits.
+  ASSERT_TRUE(sim.sign_vote(data, 0, vote)) << sim.err;
+  uint64_t checked = sim.chain.vote_signature_checks();
+  for (uint64_t i = 0; i < 3; ++i)
   {
-    pos::single_attestation unknown = vote;
-    unknown.data.beacon_block_root = tag_hash("no such block", i);
-    ASSERT_EQ(sim.chain.add_attestation(unknown, sim.vote_ms(slot) + 10, sim.err), message_result::later) << i;
+    vote.data.beacon_block_root = tag_hash("no such block", i);
+    ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::invalid) << i;
+    ASSERT_EQ(sim.err, "the vote's signature is not valid");
   }
-  ASSERT_EQ(sim.chain.unchecked_vote_count(), most);
-  // the checked votes are still there,
-  ASSERT_EQ(sim.chain.pending_vote_count(), most + waiting);
-  // (they do not count yet: what the head weighs is the boost of a block that came in time)
+  ASSERT_TRUE(unknown(3, 0, vote));
+  vote.attester_index = 4;
+  ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::invalid);
+  ASSERT_EQ(sim.chain.vote_signature_checks(), checked + 4);
+  // What names a validator that the final checkpoint does not know cannot be checked. It does not wait either.
+  for (const uint64_t nobody: {(uint64_t)16, std::numeric_limits<uint64_t>::max()})
+  {
+    vote.attester_index = nobody;
+    ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::refused);
+  }
+  ASSERT_EQ(sim.chain.vote_signature_checks(), checked + 4);
+  ASSERT_EQ(sim.chain.pending_vote_count(), waiting);
+
+  // The signed ones wait: one of each validator for an epoch, whatever block it names. A second one costs nothing.
+  checked = sim.chain.vote_signature_checks();
+  ASSERT_TRUE(unknown(4, 0, vote));
+  ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::later);
+  ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::known);
+  ASSERT_TRUE(unknown(4, 1, vote));
+  ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::known);
+  ASSERT_EQ(sim.chain.vote_signature_checks(), checked + 1);
+  ASSERT_TRUE(unknown(5, 1, vote));
+  ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::later);
+  ASSERT_EQ(sim.chain.early_vote_count(), 2u);
+  ASSERT_EQ(sim.chain.pending_vote_count(), 2 + waiting);
+  // there is a limit to their number as well, and the oldest make room for the newest
+  sim.chain.set_max_early_votes(3);
+  for (uint64_t validator = 6; validator < 9; ++validator)
+  {
+    ASSERT_TRUE(unknown(validator, 2, vote));
+    ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::later);
+  }
+  ASSERT_EQ(sim.chain.early_vote_count(), 3u);
+  ASSERT_TRUE(unknown(8, 2, vote));
+  ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::known);
+  ASSERT_TRUE(unknown(4, 0, vote));     // (this one had to go, and can come again)
+  ASSERT_EQ(sim.chain.add_attestation(vote, now_ms, sim.err), message_result::later);
+  ASSERT_EQ(sim.chain.early_vote_count(), 3u);
+
+  // The votes that passed every check are still there. They do not count yet: what the head weighs is
+  // the boost of a block that came in time.
+  ASSERT_EQ(sim.chain.pending_vote_count(), 3 + waiting);
   ASSERT_LT(fc->get_weight(head), sim.c.min_activation_balance);
   // and they count when their slot is over
   sim.chain.on_tick(sim.ms(slot + 1));
   ASSERT_EQ(fc->get_weight(head), 2 * sim.c.min_activation_balance);
-  ASSERT_EQ(sim.chain.pending_vote_count(), most);
-  ASSERT_EQ(sim.chain.unchecked_vote_count(), most);
+  ASSERT_EQ(sim.chain.pending_vote_count(), 3u);
+  ASSERT_EQ(sim.chain.early_vote_count(), 3u);
 
-  // what nobody ever sends a block for goes when its epoch is too old to count
+  // In the next epoch a validator votes again, and what nobody ever sends a block for goes when its
+  // epoch is too old to count.
+  const uint64_t next_slot = slot + sim.c.slots_per_epoch;
+  sim.chain.set_max_early_votes(10);
+  data.slot = next_slot;
+  data.target.epoch = 1;
+  ASSERT_TRUE(unknown(4, 0, vote));
+  ASSERT_EQ(sim.chain.add_attestation(vote, sim.vote_ms(next_slot), sim.err), message_result::later);
+  ASSERT_EQ(sim.chain.early_vote_count(), 4u);
+  sim.chain.on_tick(sim.ms(slot + 2 * sim.c.slots_per_epoch));
+  ASSERT_EQ(sim.chain.early_vote_count(), 1u);
   sim.chain.on_tick(sim.ms(slot + 3 * sim.c.slots_per_epoch));
   ASSERT_EQ(sim.chain.pending_vote_count(), 0u);
   ASSERT_EQ(sim.chain.pending_vote_bytes(), 0u);
@@ -1321,7 +1375,7 @@ TEST(pos_chain, votes_that_name_old_blocks_are_checked_when_they_come)
   ASSERT_EQ(fc->old_committees_kept(), 2u);
   // The three signed votes count when their slot is over. (Every validator's newest vote was
   // for a block above blocks[5]; two now vote for the block below it.)
-  ASSERT_EQ(sim.chain.unchecked_vote_count(), 0u);
+  ASSERT_EQ(sim.chain.early_vote_count(), 0u);
   ASSERT_EQ(sim.chain.pending_vote_count(), 3u);
   ASSERT_EQ(fc->get_weight(blocks[5]), 16 * c.min_activation_balance);
   sim.chain.on_tick(sim.ms(slot + 1));
@@ -1351,7 +1405,7 @@ TEST(pos_chain, votes_that_name_old_blocks_are_checked_when_they_come)
   ASSERT_EQ(sim.chain.add_attestation(third, early_ms, sim.err), message_result::accepted) << sim.err;
   sim.chain.on_tick(sim.ms(next_slot, 1000));
   ASSERT_EQ(fc->old_committees_made(), 2 + blocks.size());
-  ASSERT_EQ(sim.chain.unchecked_vote_count(), 0u);
+  ASSERT_EQ(sim.chain.early_vote_count(), 0u);
   ASSERT_EQ(sim.chain.pending_vote_count(), 1u);
   ASSERT_EQ(fc->old_committees_kept(), 2 + blocks.size());
 
@@ -1369,12 +1423,12 @@ TEST(pos_chain, votes_that_name_old_blocks_are_checked_when_they_come)
 TEST(pos_chain, committees_that_are_worked_out_count_in_a_go_over_the_votes_that_waited)
 {
   // Both nodes have the same chain, but the second one does not get the last block.
-  chain_sim first(16), second(16);
+  chain_sim first(160), second(160);
   const pos::config &c = first.c;
   for (uint64_t slot = 1; slot <= 4; ++slot)
   {
-    ASSERT_TRUE(first.step(slot)) << first.err;
-    ASSERT_TRUE(second.step(slot)) << second.err;
+    ASSERT_TRUE(first.step(slot, true, false)) << first.err;
+    ASSERT_TRUE(second.step(slot, true, false)) << second.err;
   }
   cryptonote::block b;
   crypto::hash id;
@@ -1382,32 +1436,33 @@ TEST(pos_chain, committees_that_are_worked_out_count_in_a_go_over_the_votes_that
   ASSERT_EQ(first.add_block(b, id, first.ms(5, 100)), block_result::ok) << first.err;
 
   // No more blocks for more than two epochs. Then the second node gets votes for the block that
-  // it does not have: the one of a validator, and 200 that nobody signed.
+  // it does not have.
   const uint64_t slot = 3 * c.slots_per_epoch;
   pos::attestation_data data;
   first.chain.on_tick(first.ms(slot));
   second.chain.on_tick(second.ms(slot));
   ASSERT_TRUE(first.vote_data(id, slot, data)) << first.err;
   ASSERT_EQ(data.target, pos::checkpoint(3, id));
-  pos::single_attestation vote;
-  ASSERT_TRUE(first.sign_vote(data, 0, vote)) << first.err;
-  ASSERT_EQ(second.chain.add_attestation(vote, second.ms(slot, 100), second.err), message_result::later);
-  pos::single_attestation forged = vote;
-  forged.attester_index = (vote.attester_index + 1) % 16;
-  for (int i = 0; i < 200; ++i)
-    ASSERT_EQ(second.chain.add_attestation(forged, second.ms(slot, 100), second.err), message_result::later);
+  ASSERT_EQ(first.committee(id, slot).size(), 20u);
+  for (size_t position = 0; position < 20; ++position)
+  {
+    pos::single_attestation vote;
+    ASSERT_TRUE(first.sign_vote(data, position, vote)) << first.err;
+    ASSERT_EQ(second.chain.add_attestation(vote, second.ms(slot, 100), second.err), message_result::later);
+  }
 
   // The block comes late. It is an old one by now, so the first vote for it takes working out the
   // committees of the epoch. In the go over the votes that waited, which checks 128 signatures,
-  // that counts for 16.
+  // that counts for 160.
   ASSERT_EQ(second.add_block(b, id, second.ms(slot, 200)), block_result::ok) << second.err;
   const pos::fork_choice *fc = second.chain.fork_choice();
   ASSERT_EQ(fc->old_committees_made(), 1u);
-  ASSERT_EQ(fc->old_committees_work(), 16u);
-  ASSERT_EQ(second.chain.pending_vote_count() - second.chain.unchecked_vote_count(), 1u);
-  ASSERT_EQ(second.chain.unchecked_vote_count(), 200u - (128u - 16u - 1u));
+  ASSERT_EQ(fc->old_committees_work(), 160u);
+  ASSERT_EQ(second.chain.early_vote_count(), 19u);
+  ASSERT_EQ(second.chain.pending_vote_count(), 20u);
   second.chain.on_tick(second.ms(slot, 1200));
-  ASSERT_EQ(second.chain.unchecked_vote_count(), 0u);
+  ASSERT_EQ(second.chain.early_vote_count(), 0u);
+  ASSERT_EQ(second.chain.pending_vote_count(), 20u);
   ASSERT_EQ(fc->old_committees_made(), 1u);
 }
 
@@ -1488,20 +1543,26 @@ TEST(pos_chain, votes_that_come_before_their_block)
   ASSERT_EQ(first.add_block(b, id, first.ms(slot, 100)), block_result::ok) << first.err;
   pos::attestation_data data;
   ASSERT_TRUE(first.vote_data(id, slot, data)) << first.err;
-  pos::single_attestation vote, other_vote, forged;
+  pos::single_attestation vote, other_vote, forged, out_of_turn;
   ASSERT_TRUE(first.sign_vote(data, 0, vote)) << first.err;
   ASSERT_TRUE(first.sign_vote(data, 1, other_vote)) << first.err;
-  // (a vote in the second member's place that the second member did not sign)
+  // (a vote in the second member's place that the second member did not sign, and one of a
+  // validator that is not in the slot's committee)
   forged = other_vote;
   forged.signature = vote.signature;
+  uint64_t outsider = 0;
+  while (outsider == vote.attester_index || outsider == other_vote.attester_index)
+    ++outsider;
+  ASSERT_TRUE(first.sign_vote_of(outsider, data, out_of_turn));
 
   const pos::fork_choice *fc = second.chain.fork_choice();
   second.chain.on_tick(second.ms(slot, 100));
   const size_t pooled = second.pooled_votes();    // (the votes of the slots before)
   ASSERT_EQ(second.chain.pending_vote_count(), 0u);
-  // the block is not there: the votes cannot be checked yet. They wait.
+  // The block is not there: of the votes only the signatures can be checked. They wait.
   ASSERT_EQ(second.chain.add_attestation(vote, second.ms(slot, 1300), second.err), message_result::later);
-  ASSERT_EQ(second.chain.add_attestation(forged, second.ms(slot, 1310), second.err), message_result::later);
+  ASSERT_EQ(second.chain.add_attestation(forged, second.ms(slot, 1310), second.err), message_result::invalid);
+  ASSERT_EQ(second.chain.add_attestation(out_of_turn, second.ms(slot, 1320), second.err), message_result::later);
   ASSERT_EQ(second.chain.pending_vote_count(), 2u);
   ASSERT_EQ(second.pooled_votes(), pooled);
   std::vector<pos::single_attestation> late_votes;
@@ -1510,7 +1571,7 @@ TEST(pos_chain, votes_that_come_before_their_block)
 
   // The block comes. The votes get the check that they would have got had they come after it:
   // the good one is recorded, waits to be put into a block and is handed out to be passed on to
-  // other nodes; the forged one is dropped.
+  // other nodes; the one that is out of turn is dropped.
   ASSERT_EQ(second.add_block(b, id, second.ms(slot, 1400)), block_result::ok) << second.err;
   ASSERT_EQ(second.pooled_votes(), pooled + 1);
   second.chain.take_late_votes(late_votes);
@@ -1553,53 +1614,59 @@ TEST(pos_chain, votes_that_come_before_their_block)
 
 TEST(pos_chain, many_votes_that_waited_are_checked_a_part_at_a_time)
 {
-  chain_sim first(16), second(16);
+  chain_sim first(160), second(160);
   for (uint64_t slot = 1; slot <= 3; ++slot)
   {
-    ASSERT_TRUE(first.step(slot)) << first.err;
-    ASSERT_TRUE(second.step(slot)) << second.err;
+    ASSERT_TRUE(first.step(slot, true, false)) << first.err;
+    ASSERT_TRUE(second.step(slot, true, false)) << second.err;
   }
-  const uint64_t slot = 4;
+  const uint64_t slot = 4, last_slot = 2 * first.c.slots_per_epoch - 1;
   cryptonote::block b;
   crypto::hash id;
   ASSERT_TRUE(first.make_block(first.chain.get_head(), slot, b, id)) << first.err;
   ASSERT_EQ(first.add_block(b, id, first.ms(slot, 100)), block_result::ok) << first.err;
-  pos::attestation_data data;
-  ASSERT_TRUE(first.vote_data(id, slot, data)) << first.err;
-  pos::single_attestation vote;
-  ASSERT_TRUE(first.sign_vote(data, 0, vote)) << first.err;
 
-  // 300 votes for the block with signatures that are not the member's, and the member's own
-  // vote behind them
-  second.chain.on_tick(second.ms(slot, 100));
-  const size_t pooled = second.pooled_votes();    // (the votes of the slots before)
-  for (uint64_t i = 0; i < 300; ++i)
+  // The second node does not get the block. No other one comes, and the committees of the slots up
+  // to the end of the next epoch vote for it: 80 votes in the first epoch, 160 in the second.
+  size_t votes = 0;
+  for (uint64_t s = slot; s <= last_slot; ++s)
   {
-    pos::single_attestation forged = vote;
-    ASSERT_TRUE(pos::bls::sign(second.sks[0], tag_hash("not a vote", i), forged.signature));
-    ASSERT_EQ(second.chain.add_attestation(forged, second.ms(slot, 200), second.err), message_result::later);
+    pos::attestation_data data;
+    ASSERT_TRUE(first.vote_data(id, s, data)) << first.err;
+    const size_t members = first.committee(id, s).size();
+    for (size_t position = 0; position < members; ++position, ++votes)
+    {
+      pos::single_attestation vote;
+      ASSERT_TRUE(first.sign_vote(data, position, vote)) << first.err;
+      ASSERT_EQ(second.chain.add_attestation(vote, second.ms(s, 1500), second.err), message_result::later);
+    }
   }
-  ASSERT_EQ(second.chain.add_attestation(vote, second.ms(slot, 200), second.err), message_result::later);
-  ASSERT_EQ(second.chain.pending_vote_count(), 301u);
+  ASSERT_EQ(votes, 240u);
+  ASSERT_EQ(second.chain.early_vote_count(), votes);
+  ASSERT_EQ(second.chain.pending_vote_count(), votes);
+  ASSERT_EQ(second.pooled_votes(), 0u);
 
-  // the block comes: 128 signatures are checked at once, the rest in the seconds after it
-  ASSERT_EQ(second.add_block(b, id, second.ms(slot, 300)), block_result::ok) << second.err;
-  ASSERT_EQ(second.chain.pending_vote_count(), 301u - 128u);
-  second.chain.on_tick(second.ms(slot, 800));
-  ASSERT_EQ(second.chain.pending_vote_count(), 301u - 128u);
-  second.chain.on_tick(second.ms(slot, 1300));
-  ASSERT_EQ(second.chain.pending_vote_count(), 301u - 256u);
-  ASSERT_EQ(second.pooled_votes(), pooled);
-  second.chain.on_tick(second.ms(slot, 2300));
-  // the forged ones are gone; the real one is in the pool and waits for the end of its slot
-  ASSERT_EQ(second.chain.pending_vote_count(), 1u);
-  ASSERT_EQ(second.pooled_votes(), pooled + 1);
+  // The block comes: 128 signatures are checked at once, the rest in the seconds after it. The oldest
+  // votes are the first ones, and those whose slot is over count already.
+  const pos::fork_choice *fc = second.chain.fork_choice();
+  ASSERT_EQ(second.add_block(b, id, second.ms(last_slot, 1600)), block_result::ok) << second.err;
+  ASSERT_EQ(second.chain.early_vote_count(), votes - 128);
+  ASSERT_EQ(second.chain.pending_vote_count(), votes - 128);
+  ASSERT_GE(fc->get_weight(id), 80 * second.c.min_activation_balance);
+  second.chain.on_tick(second.ms(last_slot, 2500));
+  ASSERT_EQ(second.chain.early_vote_count(), votes - 128);
+  second.chain.on_tick(second.ms(last_slot, 2600));
+  ASSERT_EQ(second.chain.early_vote_count(), 0u);
+  ASSERT_EQ(fc->old_committees_made(), 0u);
+  // the ones of the last slot wait for its end
+  ASSERT_EQ(second.chain.pending_vote_count(), 20u);
   std::vector<pos::single_attestation> late_votes;
   second.chain.take_late_votes(late_votes);
-  ASSERT_EQ(late_votes.size(), 1u);
-  second.chain.on_tick(second.ms(slot + 1, 10));
+  ASSERT_EQ(late_votes.size(), votes);
+  second.chain.on_tick(second.ms(last_slot + 1, 10));
   ASSERT_EQ(second.chain.pending_vote_count(), 0u);
-  ASSERT_EQ(second.chain.fork_choice()->get_weight(id), second.c.min_activation_balance);
+  ASSERT_EQ(second.chain.pending_vote_bytes(), 0u);
+  ASSERT_EQ(fc->get_weight(id), 160 * second.c.min_activation_balance);
 }
 
 TEST(pos_chain, what_no_node_can_take_is_told_from_what_this_node_cannot_take)

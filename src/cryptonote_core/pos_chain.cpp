@@ -44,7 +44,7 @@ namespace cryptonote
   namespace
   {
     // limits on what is kept in memory for the network's sake; none of them is a rule of the chain
-    // (the votes that wait: for the checked and for the unchecked ones each)
+    // (the votes that wait: for those that came before their block and for the others each)
     const size_t MAX_PENDING_VOTES = 16384;
     const size_t MAX_PENDING_VOTE_BYTES = 16 * 1024 * 1024;
     // How many of the waiting votes get their whole check, a signature each, in one go. The
@@ -93,6 +93,7 @@ namespace cryptonote
     m_last_clean_epoch(0),
     m_block_counter(0),
     m_pending_bytes(0),
+    m_max_early_votes(MAX_PENDING_VOTES),
     m_pending_ready(false),
     m_pending_retry_ms(0),
     m_vote_signature_checks(0),
@@ -133,7 +134,8 @@ namespace cryptonote
     m_block_counter = 0;
     m_pending_votes.clear();
     m_pending_bytes = 0;
-    m_unchecked_votes.clear();
+    m_early_votes.clear();
+    m_early_voters.clear();
     m_pending_ready = false;
     m_pending_retry_ms = 0;
     m_late_votes.clear();
@@ -763,6 +765,12 @@ namespace cryptonote
     {
       return sizeof(pos::attestation) + 2 * sizeof(crypto::hash) + a.aggregation_bits.bytes.size();
     }
+
+    // an honest validator votes once in an epoch
+    std::pair<uint64_t, uint64_t> whose_vote(const pos::single_attestation &vote)
+    {
+      return std::make_pair(vote.data.target.epoch, vote.attester_index);
+    }
   }
   //------------------------------------------------------------------
   void pos_chain::queue_vote(const pos::attestation &a, const crypto::hash *including_block)
@@ -806,7 +814,7 @@ namespace cryptonote
     // first in the next one.
     const auto checks = [this]() { return m_vote_signature_checks + m_fc->old_committees_work(); };
     const uint64_t checks_before = checks();
-    count = m_unchecked_votes.size();
+    count = m_early_votes.size();
     for (size_t i = 0; i < count; ++i)
     {
       if (checks() - checks_before >= PENDING_VOTE_CHECKS_PER_PASS)
@@ -814,15 +822,19 @@ namespace cryptonote
         m_pending_ready = true;
         break;
       }
-      const pos::single_attestation vote = m_unchecked_votes.front();
-      m_unchecked_votes.pop_front();
+      const pos::single_attestation vote = m_early_votes.front();
+      m_early_votes.pop_front();
       std::string e;
       pos::attestation a;
       bool counted = false;
       const message_result r = take_vote(vote, a, counted, e);
       if (r == message_result::later)
-        m_unchecked_votes.push_back(vote);
-      else if (r == message_result::accepted)
+      {
+        m_early_votes.push_back(vote);
+        continue;
+      }
+      m_early_voters.erase(whose_vote(vote));
+      if (r == message_result::accepted)
       {
         if (m_late_votes.size() < MAX_PENDING_VOTES)
           m_late_votes.push_back(vote);
@@ -1016,14 +1028,8 @@ namespace cryptonote
     bool counted = false;
     const message_result r = take_vote(vote, a, counted, err);
     if (r == message_result::later)
-    {
-      // Anybody can make up a vote that cannot be checked yet. These wait apart from the votes
-      // that are known to be signed: no number of them takes the room of those. The oldest make room.
-      m_unchecked_votes.push_back(vote);
-      if (m_unchecked_votes.size() > MAX_PENDING_VOTES)
-        m_unchecked_votes.pop_front();
-    }
-    else if (r == message_result::accepted && !counted)
+      return keep_early_vote(vote, err);
+    if (r == message_result::accepted && !counted)
       queue_vote(a, NULL);
     return r;
   }
@@ -1039,6 +1045,43 @@ namespace cryptonote
         return epoch >= c.activation_exit_epoch(s.current_epoch(c));
       return v.is_active(epoch);
     }
+  }
+  //------------------------------------------------------------------
+  pos_chain::message_result pos_chain::keep_early_vote(const pos::single_attestation &vote, std::string &err)
+  {
+    if (m_early_voters.count(whose_vote(vote)))
+      return message_result::known;
+    // Nothing can be said of the vote while the block that it names is not here, but for whether its
+    // validator has signed it. The state of the final checkpoint has the key: a validator joins a
+    // chain only some epochs after it got its number there and that has become final, and its number
+    // and its key are the same on every chain that descends from the checkpoint. So whoever sends a
+    // vote that was made up is found out at once, and it takes nobody's place.
+    const std::shared_ptr<const pos::state> s = m_fc->get_state(m_fc->finalized_checkpoint().root);
+    if (!s || vote.attester_index >= s->validators().size() || !may_vote(*s, s->validators()[vote.attester_index], vote.data.target.epoch, m_config))
+    {
+      // (it may have joined on a chain that this node knows nothing of)
+      err = "the vote names a block that is not known, and its validator is not known here";
+      return message_result::refused;
+    }
+    pos::indexed_attestation indexed;
+    indexed.attesting_indices.push_back(vote.attester_index);
+    indexed.data = vote.data;
+    indexed.signature = vote.signature;
+    ++m_vote_signature_checks;
+    if (!pos::is_valid_indexed_attestation(*s, indexed, m_config, true))
+    {
+      err = "the vote's signature is not valid";
+      return message_result::invalid;
+    }
+    m_early_votes.push_back(vote);
+    m_early_voters.insert(whose_vote(vote));
+    // the oldest make room
+    while (m_early_votes.size() > m_max_early_votes)
+    {
+      m_early_voters.erase(whose_vote(m_early_votes.front()));
+      m_early_votes.pop_front();
+    }
+    return message_result::later;
   }
   //------------------------------------------------------------------
   pos_chain::message_result pos_chain::take_vote(const pos::single_attestation &vote, pos::attestation &a, bool &counted, std::string &err)
@@ -1067,7 +1110,7 @@ namespace cryptonote
     const pos::fork_choice::node *voted = m_fc->get_node(vote.data.beacon_block_root);
     if (!voted || !m_fc->has_block(target.root))
     {
-      // it may be for a block that is still on its way: it waits, unchecked, until the block is there
+      // it may be for a block that is still on its way: it waits for that, see keep_early_vote()
       err = "the vote names a block that is not known";
       return target.epoch < m_fc->finalized_checkpoint().epoch ? message_result::stale : message_result::later;
     }

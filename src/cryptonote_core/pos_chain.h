@@ -35,9 +35,11 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "cryptonote_basic/cryptonote_basic.h"
@@ -83,8 +85,8 @@ namespace cryptonote
     {
       accepted,         // new and valid: kept, and to be passed on to other nodes
       known,            // nothing new in it
-      later,            // cannot be checked yet (it names a block that is not known here), or
-                        // there is no room for it now
+      later,            // a vote that names a block that is not known here: its validator has
+                        // signed it, and it waits for the block. Or there is no room for it now
       stale,            // too old to matter, or nothing that this node can use
       refused,          // not valid as the chain looks from here (a validator that is not known
                         // here, an exit that is not due). Another node may see it differently,
@@ -219,11 +221,15 @@ namespace cryptonote
       exits = m_exit_pool.size();
       proofs = m_proposer_slashing_pool.size() + m_attester_slashing_pool.size();
     }
-    // the votes that wait for their block or for their slot (how many of them are not checked
-    // yet), and the memory they take
-    size_t pending_vote_count() const { return m_pending_votes.size() + m_unchecked_votes.size(); }
-    size_t unchecked_vote_count() const { return m_unchecked_votes.size(); }
-    size_t pending_vote_bytes() const { return m_pending_bytes + m_unchecked_votes.size() * sizeof(pos::single_attestation); }
+    // the votes that wait for their block or for their slot (how many of them came from the
+    // network and name a block that is not known), and the memory they take
+    size_t pending_vote_count() const { return m_pending_votes.size() + m_early_votes.size(); }
+    size_t early_vote_count() const { return m_early_votes.size(); }
+    size_t pending_vote_bytes() const { return m_pending_bytes + m_early_votes.size() * sizeof(pos::single_attestation) + m_early_voters.size() * sizeof(std::pair<uint64_t, uint64_t>); }
+    // how many of the latter are kept (for tests: it takes thousands of validators to come to the usual number)
+    void set_max_early_votes(size_t n) { m_max_early_votes = n; }
+    // how many signatures of votes were checked
+    uint64_t vote_signature_checks() const { return m_vote_signature_checks; }
     // how often prepare_block() made a copy of the validators' state
     uint64_t block_states_made() const { return m_block_states_made; }
     // how often the head of the chain was looked for to judge exits and proofs
@@ -317,6 +323,8 @@ namespace cryptonote
     // in which blocks carry votes, and `counted` says whether the fork choice counts it already
     // (it takes a vote when the vote's slot is over).
     message_result take_vote(const pos::single_attestation &vote, pos::attestation &a, bool &counted, std::string &err);
+    // Has a vote wait for the block that it names, if its validator has signed it.
+    message_result keep_early_vote(const pos::single_attestation &vote, std::string &err);
     message_result take_proposer_slashing(const pos::proposer_slashing &ps, bool is_new_proof, std::string &err);
     message_result take_attester_slashing(const pos::attester_slashing &as, bool is_new_proof, std::string &err);
     void note_votes(const pos::attestation_data &data, const std::vector<uint64_t> &indices, const pos::bls_signature &signature);
@@ -353,15 +361,17 @@ namespace cryptonote
     uint64_t m_last_tick_slot;
     uint64_t m_last_clean_epoch;
     uint64_t m_block_counter;                   // for block_meta::arrival
-    // The votes that wait. The ones that are known to be signed (checked here, or carried by a
-    // block) wait for their slot to end or for their block; the ones from the network that could
-    // not be checked yet, which anybody can make up, wait apart from them.
+    // The votes that wait. The ones that passed every check (here, or as a part of a block) wait
+    // for their slot to end or for their block. The ones that came from the network before their
+    // block wait for that, and for the checks that need it: one vote of a validator for an epoch.
     std::deque<pending_vote> m_pending_votes;
     size_t m_pending_bytes;
-    std::deque<pos::single_attestation> m_unchecked_votes;
+    std::deque<pos::single_attestation> m_early_votes;
+    std::set<std::pair<uint64_t, uint64_t>> m_early_voters;   // the target epochs and the validators of those
+    size_t m_max_early_votes;
     bool m_pending_ready;                       // the last pass over the waiting votes stopped at its limit
     uint64_t m_pending_retry_ms;                // when the last pass was
-    uint64_t m_vote_signature_checks;           // counts the signatures that take_vote() checked
+    uint64_t m_vote_signature_checks;           // counts the signatures of votes that were checked
     uint64_t m_block_states_made;               // counts the states that prepare_block() copied
     std::vector<pos::single_attestation> m_late_votes;
     std::map<uint64_t, epoch_votes> m_votes;                                  // by target epoch

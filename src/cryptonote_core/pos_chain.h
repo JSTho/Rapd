@@ -222,6 +222,8 @@ namespace cryptonote
     size_t pending_vote_bytes() const { return m_pending_bytes + m_unchecked_votes.size() * sizeof(pos::single_attestation); }
     // how often prepare_block() made a copy of the validators' state
     uint64_t block_states_made() const { return m_block_states_made; }
+    // how often the head of the chain was looked for to judge exits and proofs
+    uint64_t head_states_made() const { return m_head_states_made; }
 
     // ---- for validators and for questions about the chain ----
     const pos::fork_choice *fork_choice() const { return m_fc.get(); }
@@ -317,6 +319,10 @@ namespace cryptonote
     void note_proposal(uint64_t slot, uint64_t proposer_index, const crypto::hash &id, const pos::bls_signature &signature);
     void pool_vote(const pos::attestation &a);
     void clean_pools();
+    // The state after the head of the chain, moved on to the current slot, by which exits and
+    // proofs are judged. To find the head is work for all validators' votes, while anybody can
+    // send any number of exits and proofs that this state does not allow, and is not blamed for
+    // most of them. So the head is looked for once in a slot, and once more after each block.
     std::shared_ptr<const pos::state> head_state() const;
 
     pos::config m_config;
@@ -367,5 +373,8 @@ namespace cryptonote
     mutable crypto::hash m_slot_state_block;
     mutable uint64_t m_slot_state_slot;
     mutable std::shared_ptr<const pos::state> m_slot_state;
+    mutable uint64_t m_head_state_slot;                                      // for head_state()
+    mutable std::shared_ptr<const pos::state> m_head_state;
+    mutable uint64_t m_head_states_made;
   };
 }

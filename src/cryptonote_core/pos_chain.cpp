@@ -98,7 +98,9 @@ namespace cryptonote
     m_vote_signature_checks(0),
     m_block_states_made(0),
     m_slot_state_block(crypto::null_hash),
-    m_slot_state_slot(0)
+    m_slot_state_slot(0),
+    m_head_state_slot(0),
+    m_head_states_made(0)
   {
   }
   //------------------------------------------------------------------
@@ -147,6 +149,8 @@ namespace cryptonote
     m_slot_state.reset();
     m_slot_state_block = crypto::null_hash;
     m_slot_state_slot = 0;
+    m_head_state.reset();
+    m_head_state_slot = 0;
   }
   //------------------------------------------------------------------
   bool pos_chain::on_old_block_added(uint64_t height, const crypto::hash &id, uint64_t timestamp, uint64_t supply, const std::vector<pos::deposit> &deposits, uint64_t now_ms)
@@ -385,6 +389,7 @@ namespace cryptonote
         m_fc->on_attester_slashing(as, false, e);
       }
     }
+    m_head_state.reset();
     m_last_tick_slot = m_fc->current_slot();
     m_last_clean_epoch = m_fc->current_epoch();
     return true;
@@ -617,6 +622,7 @@ namespace cryptonote
     m_prepared.erase(it);
     if (!m_fc->on_block(id, p.meta.parent, p.meta.slot, p.state, err))
       return false;
+    m_head_state.reset();
     block_meta &meta = m_meta[id];
     meta = p.meta;
     meta.arrival = ++m_block_counter;
@@ -668,6 +674,7 @@ namespace cryptonote
     for (const crypto::hash &h: removed)
       m_meta.erase(h);
     m_slot_state.reset();
+    m_head_state.reset();
     return removed;
   }
   //------------------------------------------------------------------
@@ -982,12 +989,18 @@ namespace cryptonote
   {
     if (!m_started)
       return NULL;
+    const uint64_t slot = m_fc->current_slot();
+    if (m_head_state && m_head_state_slot == slot)
+      return m_head_state;
+    ++m_head_states_made;
     const crypto::hash head = m_fc->get_head();
     const pos::fork_choice::node *n = m_fc->get_node(head);
     if (!n)
       return NULL;
     std::string err;
-    return get_state_at_slot(head, std::max(n->slot, m_fc->current_slot()), err);
+    m_head_state = get_state_at_slot(head, std::max(n->slot, slot), err);
+    m_head_state_slot = slot;
+    return m_head_state;
   }
   //------------------------------------------------------------------
   pos_chain::message_result pos_chain::add_attestation(const pos::single_attestation &vote, uint64_t now_ms, std::string &err)

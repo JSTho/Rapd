@@ -1739,6 +1739,86 @@ TEST(pos_chain, what_no_node_can_take_is_told_from_what_this_node_cannot_take)
   ASSERT_EQ(sim.pooled_proofs(), 0u);
 }
 
+// Anybody can send any number of exits and proofs that a node cannot take as it sees the chain, and nobody
+// is blamed for them. To look for the head of the chain is work for all validators' votes. So that is not
+// done for each of them, but when there is something new.
+TEST(pos_chain, exits_and_proofs_that_are_refused_cost_little)
+{
+  // one node makes the blocks, another one is given them
+  chain_sim sim(16), other(16);
+  const pos::config &c = sim.c;
+  const auto exit_of = [&](uint64_t validator, uint64_t from_epoch) {
+    pos::signed_voluntary_exit e;
+    e.message.epoch = from_epoch;
+    e.message.validator_index = validator;
+    if (!pos::bls::sign(sim.sks[validator % 16], pos::voluntary_exit_signing_root(e.message, c, sim.anchor), e.signature))
+      throw std::runtime_error("signing failed");
+    return e;
+  };
+  // (validators may leave after shard_committee_period epochs)
+  const uint64_t epoch = c.shard_committee_period, slot = c.start_slot_at_epoch(epoch) + 2;
+  ASSERT_TRUE(sim.step(1)) << sim.err;
+  ASSERT_TRUE(sim.step(slot - 1)) << sim.err;
+  for (const auto &b: sim.blocks)
+    ASSERT_EQ(other.add_block(b.first, b.second, other.ms(b.first.pos_slot, 100)), block_result::ok) << other.err;
+  // a block with the exit of a validator that the other node has not heard of
+  std::string err;
+  ASSERT_EQ(sim.chain.add_voluntary_exit(exit_of(3, epoch), sim.vote_ms(slot - 1), err), message_result::accepted) << err;
+  ASSERT_TRUE(sim.step(slot, true, false)) << sim.err;
+  const cryptonote::block &b = sim.blocks.back().first;
+  const crypto::hash id = sim.blocks.back().second;
+  ASSERT_EQ(b.pos_body.voluntary_exits.size(), 1u);
+
+  const uint64_t now = other.ms(slot, 10);
+  other.chain.on_tick(now);
+  pos::proposer_slashing ps;
+  ps.signed_header_1.message.slot = ps.signed_header_2.message.slot = 7;
+  ps.signed_header_1.message.proposer_index = ps.signed_header_2.message.proposer_index = 1000;
+  ps.signed_header_1.message.block_root = tag_hash("proposal", 1);
+  ps.signed_header_2.message.block_root = tag_hash("proposal", 2);
+  pos::attester_slashing as;
+  as.attestation_1.attesting_indices = as.attestation_2.attesting_indices = {1000};
+  as.attestation_1.data.target = as.attestation_2.data.target = pos::checkpoint(1, tag_hash("target"));
+  as.attestation_1.data.beacon_block_root = tag_hash("voted block", 1);
+  as.attestation_2.data.beacon_block_root = tag_hash("voted block", 2);
+  const uint64_t made = other.chain.head_states_made();
+  for (size_t i = 0; i < 20; ++i)
+  {
+    ASSERT_EQ(other.chain.add_voluntary_exit(exit_of(1000, epoch), now + i, err), message_result::refused);
+    ASSERT_EQ(other.chain.add_proposer_slashing(ps, now + i, err), message_result::refused);
+    ASSERT_EQ(other.chain.add_attester_slashing(as, now + i, err), message_result::refused);
+  }
+  ASSERT_EQ(other.chain.add_voluntary_exit(exit_of(4, epoch), now + 20, err), message_result::accepted) << err;
+  ASSERT_EQ(other.chain.add_voluntary_exit(exit_of(5, epoch + 1), now + 20, err), message_result::refused);
+  ASSERT_EQ(other.chain.head_states_made(), made + 1);
+
+  // a block is something new, and so is that it is taken back
+  ASSERT_EQ(other.add_block(b, id, other.ms(slot, 100)), block_result::ok) << other.err;
+  ASSERT_EQ(other.chain.add_voluntary_exit(exit_of(3, epoch), now + 100, err), message_result::refused);
+  ASSERT_EQ(other.chain.forget_block(id).size(), 1u);
+  ASSERT_EQ(other.chain.add_voluntary_exit(exit_of(3, epoch), now + 110, err), message_result::accepted) << err;
+  // and the next slot, which can be the first one of an epoch
+  const uint64_t next = other.ms(c.start_slot_at_epoch(epoch + 1), 10);
+  ASSERT_EQ(other.chain.add_voluntary_exit(exit_of(5, epoch + 1), next, err), message_result::accepted) << err;
+
+  // a node that starts again reads the blocks of its chain, in the middle of a slot
+  chain_sim again(16);
+  ASSERT_EQ(again.chain.add_voluntary_exit(exit_of(1000, epoch), now, err), message_result::refused);
+  for (const auto &r: sim.blocks)
+    ASSERT_TRUE(again.chain.replay_block(r.first, r.second, err)) << err;
+  ASSERT_TRUE(again.chain.replay_done(now, err)) << err;
+  ASSERT_EQ(again.chain.get_head(), id);
+  ASSERT_EQ(again.chain.add_voluntary_exit(exit_of(3, epoch), now, err), message_result::refused);
+  ASSERT_EQ(again.chain.add_voluntary_exit(exit_of(4, epoch), now, err), message_result::accepted) << err;
+  // so does one whose chain loses the block that proof of stake started from, and gets one again
+  std::vector<pos::deposit> deposits;
+  for (const auto &d: again.chain.old_deposits())
+    deposits.push_back(d.second);
+  ASSERT_TRUE(again.chain.on_block_removed(1));
+  ASSERT_TRUE(again.chain.on_old_block_added(1, sim.anchor, START_TIME, START_SUPPLY, deposits, now));
+  ASSERT_EQ(again.chain.add_voluntary_exit(exit_of(3, epoch), now, err), message_result::accepted) << err;
+}
+
 TEST(pos_chain, a_second_vote_that_says_something_else_is_news_once)
 {
   chain_sim sim(16);

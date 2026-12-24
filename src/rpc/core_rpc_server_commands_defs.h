@@ -2348,7 +2348,9 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       uint64_t active_validators;
       uint64_t total_active_balance;
       uint64_t pending_deposits;
-      uint64_t supply;                  // coins in existence: those at the start and the rewards paid since
+      uint64_t supply;                  // the count of coins issued that the reward limit is measured against: the chain's
+                                        // own count at the start of proof of stake (it stops at MONEY_SUPPLY) and every
+                                        // reward credited since. Not the exact number of coins in existence.
       uint64_t rewards_paid;
       uint64_t fork_choice_blocks;      // blocks that are not final yet
       uint64_t pooled_votes;

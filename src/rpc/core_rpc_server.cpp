@@ -2441,89 +2441,59 @@ namespace cryptonote
     res.total = 0;
     res.current_epoch = 0;
     res.started = false;
-    m_core.get_blockchain_storage().with_pos([&](const pos_chain &p) {
-      const pos::config &c = p.config();
-      const auto address_of = [&](const pos::withdrawal_address &w) {
-        account_public_address a;
-        a.m_spend_public_key = w.spend;
-        a.m_view_public_key = w.view;
-        return get_account_address_as_str(nettype, false, a);
-      };
+    const auto address_of = [nettype](const pos::withdrawal_address &w) {
+      account_public_address a;
+      a.m_spend_public_key = w.spend;
+      a.m_view_public_key = w.view;
+      return get_account_address_as_str(nettype, false, a);
+    };
+    const std::set<pos::bls_public_key> asked(pubkeys.begin(), pubkeys.end());
+
+    // Under the chain's lock: the validators that are listed, and the deposits of the keys that
+    // are no validators yet, in the order in which they count. Which of these deposits hold is
+    // seen from their signatures, and checking one takes longer than reading thousands of
+    // entries. There are as many as somebody has paid for, so that comes afterwards, without
+    // the lock.
+    pos::config c;
+    std::map<pos::bls_public_key, entry> asked_validators;
+    std::vector<pos::deposit> deposits;
+    const bool state_known = m_core.get_blockchain_storage().with_pos([&](const pos_chain &p) {
+      c = p.config();
       if (!p.started())
       {
-        // Before the start there are only deposits. They count as they will at the start: the
-        // first deposit of a key whose signature holds makes the validator and names its address
-        // for good, one before it is lost, and the ones after it add to the stake.
-        const std::set<pos::bls_public_key> asked(pubkeys.begin(), pubkeys.end());
-        std::vector<entry> entries;
-        std::vector<pos::withdrawal_address> addresses;
-        std::map<pos::bls_public_key, size_t> index;
+        // before the start there are only deposits
+        std::set<pos::bls_public_key> named;      // keys of which a deposit names the address asked for
+        if (by_address)
+          for (const auto &d: p.old_deposits())
+            if (d.second.withdrawal == address)
+              named.insert(d.second.pubkey);
         for (const auto &d: p.old_deposits())
-        {
-          const pos::deposit &dep = d.second;
-          if (!asked.empty() && !asked.count(dep.pubkey))
-            continue;
-          auto it = index.find(dep.pubkey);
-          if (it == index.end())
-          {
-            if (!pos::is_valid_deposit_signature(dep, c))
-              continue;
-            it = index.insert(std::make_pair(dep.pubkey, entries.size())).first;
-            entries.push_back(entry());
-            entries.back().pubkey = epee::string_tools::pod_to_hex(dep.pubkey);
-            entries.back().state = "deposited";
-            entries.back().withdrawal_address = address_of(dep.withdrawal);
-            addresses.push_back(dep.withdrawal);
-          }
-          entries[it->second].pending_deposits += dep.amount;
-        }
-        if (!pubkeys.empty())
-        {
-          for (const pos::bls_public_key &pk: pubkeys)
-          {
-            const auto it = index.find(pk);
-            if (it != index.end())
-            {
-              res.validators.push_back(entries[it->second]);
-              continue;
-            }
-            res.validators.push_back(entry());
-            res.validators.back().pubkey = epee::string_tools::pod_to_hex(pk);
-            res.validators.back().state = "unknown";
-          }
-        }
-        else if (by_address)
-        {
-          for (size_t i = 0; i < entries.size() && res.validators.size() < max_count; ++i)
-            if (addresses[i] == address)
-              res.validators.push_back(entries[i]);
-        }
-        else
-        {
-          const size_t first = std::min<uint64_t>(req.start_index, entries.size());
-          const size_t last = std::min<uint64_t>(entries.size(), first + std::min<uint64_t>(req.count, max_count));
-          res.validators.assign(entries.begin() + first, entries.begin() + last);
-        }
+          if (by_address ? named.count(d.second.pubkey) != 0 : asked.empty() || asked.count(d.second.pubkey))
+            deposits.push_back(d.second);
         return true;
       }
 
       res.started = true;
-      const auto pending_deposit_holds = [&c](const pos::pending_deposit &pd) {
-        pos::deposit d;
-        d.pubkey = pd.pubkey;
-        d.withdrawal = pd.withdrawal;
-        d.amount = pd.amount;
-        d.signature = pd.signature;
-        return pos::is_valid_deposit_signature(d, c);
-      };
-      const pos::fork_choice *fc = p.fork_choice();
-      const std::shared_ptr<const pos::state> sp = fc->get_state(p.get_head());
+      const std::shared_ptr<const pos::state> sp = p.fork_choice()->get_state(p.get_head());
       if (!sp)
         return false;
       const pos::state &s = *sp;
       const uint64_t epoch = s.current_epoch(c);
       res.current_epoch = epoch;
       res.total = s.validators().size();
+      // the deposits that wait, added up for each key: one pass over them, however many validators are listed
+      std::map<pos::bls_public_key, uint64_t> pending_amounts;
+      bool pending_added_up = false;
+      const auto pending_of = [&](const pos::bls_public_key &pk) -> uint64_t {
+        if (!pending_added_up)
+        {
+          for (const auto &pd: s.pending_deposits)
+            pending_amounts[pd.pubkey] += pd.amount;
+          pending_added_up = true;
+        }
+        const auto it = pending_amounts.find(pk);
+        return it == pending_amounts.end() ? 0 : it->second;
+      };
       const auto fill = [&](uint64_t index) {
         const pos::validator &v = s.validators()[index];
         entry e = AUTO_VAL_INIT(e);
@@ -2549,89 +2519,32 @@ namespace cryptonote
           e.state = "withdrawn";
         if (v.slashed)
           e.state += " slashed";
-        for (const auto &pd: s.pending_deposits)
-          if (pd.pubkey == v.pubkey)
-            e.pending_deposits += pd.amount;
+        e.pending_deposits = pending_of(v.pubkey);
         return e;
       };
+      std::set<pos::bls_public_key> wanted;       // keys that are no validators and whose deposits are looked at
       if (!pubkeys.empty())
       {
-        for (const pos::bls_public_key &pk: pubkeys)
-        {
-          bool found = false;
-          for (uint64_t i = 0; i < s.validators().size() && !found; ++i)
-          {
-            if (s.validators()[i].pubkey == pk)
-            {
-              res.validators.push_back(fill(i));
-              found = true;
-            }
-          }
-          if (!found)
-          {
-            entry e = AUTO_VAL_INIT(e);
-            e.pubkey = epee::string_tools::pod_to_hex(pk);
-            for (const auto &pd: s.pending_deposits)
-            {
-              if (!(pd.pubkey == pk))
-                continue;
-              // The first deposit with a valid signature makes the validator and names its
-              // address for good. One before it is lost; the ones after it add to the stake.
-              if (e.withdrawal_address.empty())
-              {
-                if (!pending_deposit_holds(pd))
-                  continue;
-                e.withdrawal_address = address_of(pd.withdrawal);
-              }
-              e.pending_deposits += pd.amount;
-            }
-            e.state = e.pending_deposits ? "deposited" : "unknown";
-            res.validators.push_back(e);
-          }
-        }
+        // one pass over the validators and one over the deposits that wait, however many keys are asked for
+        for (uint64_t i = 0; i < s.validators().size(); ++i)
+          if (asked.count(s.validators()[i].pubkey))
+            asked_validators.insert(std::make_pair(s.validators()[i].pubkey, fill(i)));
+        for (const pos::bls_public_key &pk: asked)
+          if (!asked_validators.count(pk))
+            wanted.insert(pk);
       }
       else if (by_address)
       {
         for (uint64_t i = 0; i < s.validators().size() && res.validators.size() < max_count; ++i)
           if (s.validators()[i].withdrawal == address)
             res.validators.push_back(fill(i));
-        // Validators to be: keys that are no validators yet and whose first deposit that holds
-        // names the address. (That deposit makes the validator; later ones add to its stake.)
-        bool any = false;
+        // Validators to be: keys that are no validators yet and of which a deposit names the address.
         for (const auto &pd: s.pending_deposits)
-          any = any || pd.withdrawal == address;
-        if (any)
-        {
-          std::set<pos::bls_public_key> others;   // validators, and keys whose first deposit that holds names another address
+          if (pd.withdrawal == address)
+            wanted.insert(pd.pubkey);
+        if (!wanted.empty())
           for (const pos::validator &v: s.validators())
-            others.insert(v.pubkey);
-          std::map<pos::bls_public_key, entry> waiting;
-          for (const auto &pd: s.pending_deposits)
-          {
-            if (others.count(pd.pubkey))
-              continue;
-            auto w = waiting.find(pd.pubkey);
-            if (w == waiting.end())
-            {
-              if (!pending_deposit_holds(pd))
-                continue;
-              if (!(pd.withdrawal == address))
-              {
-                others.insert(pd.pubkey);
-                continue;
-              }
-              entry e = AUTO_VAL_INIT(e);
-              e.pubkey = epee::string_tools::pod_to_hex(pd.pubkey);
-              e.state = "deposited";
-              e.withdrawal_address = address_of(pd.withdrawal);
-              w = waiting.insert(std::make_pair(pd.pubkey, e)).first;
-            }
-            w->second.pending_deposits += pd.amount;
-          }
-          for (const auto &w: waiting)
-            if (res.validators.size() < max_count)
-              res.validators.push_back(w.second);
-        }
+            wanted.erase(v.pubkey);
       }
       else
       {
@@ -2639,8 +2552,88 @@ namespace cryptonote
         for (uint64_t i = req.start_index; i < last; ++i)
           res.validators.push_back(fill(i));
       }
+      if (!wanted.empty())
+      {
+        for (const auto &pd: s.pending_deposits)
+        {
+          if (!wanted.count(pd.pubkey))
+            continue;
+          pos::deposit d;
+          d.pubkey = pd.pubkey;
+          d.withdrawal = pd.withdrawal;
+          d.amount = pd.amount;
+          d.signature = pd.signature;
+          deposits.push_back(d);
+        }
+      }
       return true;
     });
+    if (!state_known)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_INTERNAL_ERROR;
+      error_resp.message = "The validators' state is not known";
+      return false;
+    }
+
+    // The first deposit of a key whose signature holds makes the validator and names its address
+    // for good. One before it is lost, and the ones after it add to the stake.
+    std::vector<entry> waiting;
+    std::vector<pos::withdrawal_address> addresses;
+    std::map<pos::bls_public_key, size_t> waiting_index;
+    for (const pos::deposit &d: deposits)
+    {
+      auto it = waiting_index.find(d.pubkey);
+      if (it == waiting_index.end())
+      {
+        if (!pos::is_valid_deposit_signature(d, c))
+          continue;
+        it = waiting_index.insert(std::make_pair(d.pubkey, waiting.size())).first;
+        entry e = AUTO_VAL_INIT(e);
+        e.pubkey = epee::string_tools::pod_to_hex(d.pubkey);
+        e.state = "deposited";
+        e.withdrawal_address = address_of(d.withdrawal);
+        waiting.push_back(e);
+        addresses.push_back(d.withdrawal);
+      }
+      waiting[it->second].pending_deposits += d.amount;
+    }
+
+    if (!pubkeys.empty())
+    {
+      // one entry for each key, in the order of the question
+      for (const pos::bls_public_key &pk: pubkeys)
+      {
+        const auto v = asked_validators.find(pk);
+        const auto w = waiting_index.find(pk);
+        if (v != asked_validators.end())
+        {
+          res.validators.push_back(v->second);
+        }
+        else if (w != waiting_index.end())
+        {
+          res.validators.push_back(waiting[w->second]);
+        }
+        else
+        {
+          entry e = AUTO_VAL_INIT(e);
+          e.pubkey = epee::string_tools::pod_to_hex(pk);
+          e.state = "unknown";
+          res.validators.push_back(e);
+        }
+      }
+    }
+    else if (by_address)
+    {
+      for (size_t i = 0; i < waiting.size() && res.validators.size() < max_count; ++i)
+        if (addresses[i] == address)
+          res.validators.push_back(waiting[i]);
+    }
+    else if (!res.started)
+    {
+      const size_t first = std::min<uint64_t>(req.start_index, waiting.size());
+      const size_t last = std::min<uint64_t>(waiting.size(), first + std::min<uint64_t>(req.count, max_count));
+      res.validators.assign(waiting.begin() + first, waiting.begin() + last);
+    }
     res.status = CORE_RPC_STATUS_OK;
     return true;
   }

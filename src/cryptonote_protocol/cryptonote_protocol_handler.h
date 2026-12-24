@@ -188,7 +188,7 @@ namespace cryptonote
     boost::mutex m_sync_lock;
     block_queue m_block_queue;
     boost::mutex m_check_span_queue_mutex;
-    std::atomic<uint64_t> m_add_blocks_pause_end{0};  // no downloaded blocks are added before this moment (misc_utils::get_tick_count())
+    std::atomic<uint64_t> m_add_blocks_pause_end{0};  // set while blocks wait that the database could not write: they are not tried again before this moment (misc_utils::get_tick_count())
     epee::math_helper::once_a_time_seconds<8> m_idle_peer_kicker;
     epee::math_helper::once_a_time_milliseconds<100> m_standby_checker;
     epee::math_helper::once_a_time_seconds<101> m_sync_search_checker;

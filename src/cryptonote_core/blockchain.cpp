@@ -4362,13 +4362,27 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
     {
       m_db->batch_stop();
       lasting = true;
+      success = true;
     }
     else
+    {
+      // The batch is given up because of a bad block, or because a write failed. After the latter
+      // the database does not answer in this transaction any more, not even a question.
+      try
+      {
+        m_db->height();
+        success = true;
+      }
+      catch (const std::exception&)
+      {
+        MERROR("The database could not take the blocks");
+      }
       m_db->batch_abort();
-    success = true;
+    }
   }
   catch (const std::exception &e)
   {
+    success = false;
     MERROR("Exception in cleanup_handle_incoming_blocks: " << e.what());
   }
   // (without blocks no batch was opened)

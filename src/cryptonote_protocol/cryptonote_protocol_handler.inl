@@ -1527,6 +1527,30 @@ skip:
 
           m_core.prepare_handle_incoming_blocks(blocks);
 
+          // false if the database could not take the span's blocks
+          const auto end_of_span = [&]()
+          {
+            if (!m_core.cleanup_handle_incoming_blocks())
+            {
+              LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
+              return false;
+            }
+            m_add_blocks_pause_end = 0;
+            return true;
+          };
+          // Ends the work on a span in which something bad was found, before anybody is blamed for
+          // it. If the database could not take the span's blocks, nothing that was found says
+          // anything about the peer, and the span stays in the queue for another try.
+          const auto end_of_bad_span = [&]()
+          {
+            const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
+            if (!end_of_span())
+              return false;
+            // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
+            m_block_queue.remove_spans(span_connection_id, start_height);
+            return true;
+          };
+
           uint64_t block_process_time_full = 0, transactions_process_time_full = 0;
           size_t num_txs = 0;
           for(const block_complete_entry& block_entry: blocks)
@@ -1555,6 +1579,8 @@ skip:
             {
               if(tvc[i].m_verifivation_failed)
               {
+                if (!end_of_bad_span())
+                  return leave_after_failure(started);
                 if (!m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
                   cryptonote::transaction tx;
                   parse_and_validate_tx_from_blob(*it, tx); // must succeed if we got here
@@ -1568,15 +1594,6 @@ skip:
                   // the peer is gone: flush its other spans too, so they are not tried again
                   m_block_queue.flush_spans(span_connection_id, true);
                 }
-
-                const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
-                if (!m_core.cleanup_handle_incoming_blocks())
-                {
-                  LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
-                  return leave_after_failure(started);
-                }
-                // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
-                m_block_queue.remove_spans(span_connection_id, start_height);
                 return leave(span_connection_id);
               }
             }
@@ -1592,6 +1609,8 @@ skip:
 
             if(bvc.m_verifivation_failed)
             {
+              if (!end_of_bad_span())
+                return leave_after_failure(started);
               if (!m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
                 LOG_PRINT_CCONTEXT_L1("Block verification failed, dropping connection");
                 drop_connection(context, true, true);
@@ -1602,16 +1621,6 @@ skip:
                 // the peer is gone: flush its other spans too, so they are not tried again
                 m_block_queue.flush_spans(span_connection_id, true);
               }
-
-              const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
-              if (!m_core.cleanup_handle_incoming_blocks())
-              {
-                LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
-                return leave_after_failure(started);
-              }
-
-              // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
-              m_block_queue.remove_spans(span_connection_id, start_height);
               return leave(span_connection_id);
             }
             if(bvc.m_marked_as_orphaned || bvc.m_pos_conflicts_with_final)
@@ -1620,6 +1629,8 @@ skip:
               // honest node that stood on the losing side of a split. Nothing of its chain can be
               // taken, so the download from it ends, but nothing is held against it.
               const bool before_final = bvc.m_pos_conflicts_with_final;
+              if (!end_of_bad_span())
+                return leave_after_failure(started);
               if (!m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
                 if (before_final)
                   LOG_PRINT_CCONTEXT_L1("Block received at sync phase builds on a block before the final checkpoint, dropping connection");
@@ -1633,16 +1644,6 @@ skip:
                 // the peer is gone: flush its other spans too, so they are not tried again
                 m_block_queue.flush_spans(span_connection_id, true);
               }
-
-              const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
-              if (!m_core.cleanup_handle_incoming_blocks())
-              {
-                LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
-                return leave_after_failure(started);
-              }
-
-              // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
-              m_block_queue.remove_spans(span_connection_id, start_height);
               return leave(span_connection_id);
             }
 
@@ -1659,11 +1660,8 @@ skip:
           // the span queue in thread1 and incorrectly think the span starting at block n is missing.
           // TODO: a better sync protocol.
           boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
-          if (!m_core.cleanup_handle_incoming_blocks())
-          {
-            LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
+          if (!end_of_span())
             return leave_after_failure(started);
-          }
 
           m_block_queue.remove_spans(span_connection_id, start_height);
           check_span_lock.unlock();
@@ -2065,6 +2063,19 @@ skip:
         && !holds_span();
     };
 
+    // There is nothing more to ask this peer for. That is the end of the download on this
+    // connection, unless blocks wait in the queue that the database could not write: then it goes
+    // to standby, from where it is called again to add them. Nobody else might.
+    const auto end_download = [this, &context]() {
+      if (m_add_blocks_pause_end != 0 && m_block_queue.get_num_filled_spans() > 0)
+      {
+        context.m_state = cryptonote_connection_context::state_standby;
+        return false;
+      }
+      context.set_state_normal();
+      return true;
+    };
+
     // if we don't need to get next span, and the block queue is full enough, wait a bit
     bool start_from_current_chain = false;
     if (!force_next_span)
@@ -2225,7 +2236,8 @@ skip:
           }
           check_span_lock.unlock();
           MDEBUG(context << " nothing to get from this peer, and it is not ahead of us, all done");
-          context.set_state_normal();
+          if (!end_download())
+            return true;
           if (m_core.pos_started() ? no_peer_ahead() : m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
             on_connection_synchronized();
           return true;
@@ -2323,7 +2335,8 @@ skip:
                            << "\r\nm_requested_objects.size()=" << context.m_requested_objects.size()
                            << "\r\non connection [" << epee::net_utils::print_connection_context_short(context)<< "]");
 
-      context.set_state_normal();
+      if (!end_download())
+        return true;
       if (m_core.pos_started())
       {
         // Everything that this peer has is here. Whether this node's chain is as high as the

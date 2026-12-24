@@ -240,7 +240,8 @@ namespace cryptonote
      *
      * @param force_sync if true, and Blockchain is handling syncing to disk, always sync
      *
-     * @return true
+     * @return false if the database could not take the blocks: none of them was added, whatever was
+     *         said of each before, and nothing that was found in them counts against their sender
      */
     bool cleanup_handle_incoming_blocks(bool force_sync = false);
 

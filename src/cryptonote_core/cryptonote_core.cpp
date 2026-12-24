@@ -1533,12 +1533,23 @@ namespace cryptonote
     }
     prepare_handle_incoming_blocks(blocks);
     std::vector<crypto::hash> txs_brought;
-    if (pos_txs)
+    // Once a write has failed the database answers nothing any more in its transaction. The locks that
+    // are held by now have to be given back all the same: without them the whole node stands still.
+    bool handled = false;
+    try
     {
-      std::vector<tx_verification_context> tvc;
-      handle_block_txs(b, *pos_txs, tvc, txs_brought);
+      if (pos_txs)
+      {
+        std::vector<tx_verification_context> tvc;
+        handle_block_txs(b, *pos_txs, tvc, txs_brought);
+      }
+      m_blockchain_storage.add_new_block(b, bvc);
+      handled = true;
     }
-    m_blockchain_storage.add_new_block(b, bvc);
+    catch (const std::exception &e)
+    {
+      MERROR("Exception while a block of this node was added: " << e.what());
+    }
     const bool force_sync = m_nettype != FAKECHAIN;
     const bool written = cleanup_handle_incoming_blocks(force_sync);
     settle_block_txs(get_block_hash(b), txs_brought);
@@ -1546,6 +1557,8 @@ namespace cryptonote
     update_miner_block_template();
     m_miner.resume();
 
+    if (!handled)
+      return false;
 
     CHECK_AND_ASSERT_MES(!bvc.m_verifivation_failed, false, "mined block failed verification");
     CHECK_AND_ASSERT_MES(written, false, "the database could not take the mined block");

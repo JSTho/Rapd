@@ -32,6 +32,7 @@
 #include <vector>
 #include <algorithm>
 #include <cstdio>
+#include <exception>
 #include <boost/asio/dispatch.hpp>
 #include <cmath>
 #include <stdlib.h>
@@ -4150,16 +4151,23 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
   m_db->block_txn_start(true);
   // If anything below throws, release the read txn (otherwise it stays open in this thread and
   // pins an old DB snapshot) and drop the block template tx check cache, as the error returns
-  // below do. The exception itself still reaches the caller unchanged.
+  // below do. What was written until then is a part of a block at most: the batch is given up.
+  // The exception itself still reaches the caller unchanged.
   struct add_new_block_rtxn_guard
   {
     BlockchainDB *db;
     std::vector<crypto::hash> &txs_check;
+    bool &batch_success;
+    const int exceptions;
     bool active;
-    add_new_block_rtxn_guard(BlockchainDB *d, std::vector<crypto::hash> &c): db(d), txs_check(c), active(true) {}
-    ~add_new_block_rtxn_guard() { if (active) { try { db->block_txn_stop(); } catch (...) {} txs_check.clear(); } }
+    add_new_block_rtxn_guard(BlockchainDB *d, std::vector<crypto::hash> &c, bool &s): db(d), txs_check(c), batch_success(s), exceptions(std::uncaught_exceptions()), active(true) {}
+    ~add_new_block_rtxn_guard()
+    {
+      if (active) { try { db->block_txn_stop(); } catch (...) {} txs_check.clear(); }
+      if (std::uncaught_exceptions() > exceptions) { txs_check.clear(); batch_success = false; }
+    }
     void stop() { active = false; db->block_txn_stop(); }
-  } rtxn_guard(m_db, m_blocks_txs_check);
+  } rtxn_guard(m_db, m_blocks_txs_check, m_batch_success);
   if(have_block(id))
   {
     LOG_PRINT_L3("block with id = " << id << " already exists");

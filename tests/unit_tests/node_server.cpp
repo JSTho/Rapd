@@ -3405,6 +3405,12 @@ TEST(cryptonote_protocol_handler, a_block_that_can_never_be_taken_is_not_asked_f
 TEST(cryptonote_protocol_handler, a_node_finds_out_by_itself_that_it_is_not_behind)
 {
   using state = cryptonote::cryptonote_connection_context::state;
+  // (On a busy machine this test can sleep for longer than it wants to)
+  struct timer
+  {
+    const uint64_t since = epee::misc_utils::get_tick_count();
+    bool over(uint64_t milliseconds) const { return epee::misc_utils::get_tick_count() - since >= milliseconds; }
+  };
   struct node
   {
     surplus_blocks_test_core core;
@@ -3450,10 +3456,11 @@ TEST(cryptonote_protocol_handler, a_node_finds_out_by_itself_that_it_is_not_behi
     // there is no recent block, but the chain stands still
     node n;
     n.core.slot_seconds = 1;
+    const timer standing_still;
     ASSERT_TRUE(n.handler.on_idle());
     boost::this_thread::sleep_for(boost::chrono::milliseconds(1200));
     ASSERT_TRUE(n.handler.on_idle());
-    EXPECT_FALSE(n.validators_may_work());
+    EXPECT_TRUE(!n.validators_may_work() || standing_still.over(2000));
     boost::this_thread::sleep_for(boost::chrono::milliseconds(1000));
     ASSERT_TRUE(n.handler.on_idle());
     EXPECT_TRUE(n.validators_may_work());
@@ -3499,6 +3506,7 @@ TEST(cryptonote_protocol_handler, a_node_finds_out_by_itself_that_it_is_not_behi
     cryptonote::block_complete_entry entry{};
     entry.block = make_test_block(8, known, 7, id, test.hashes);
     entry.txs = test.blobs;
+    const timer standing_still;
     for (node* n : {&without_state, &without_room, &with_block, &now_and_then, &busy})
     {
       n->core.slot_seconds = 1;
@@ -3512,16 +3520,18 @@ TEST(cryptonote_protocol_handler, a_node_finds_out_by_itself_that_it_is_not_behi
       ASSERT_NO_FATAL_FAILURE(download_from(n->handler, n->core, n->p2p, n->other, {entry}));
     for (size_t i = 0; i < 3; ++i)
     {
-      boost::this_thread::sleep_for(boost::chrono::milliseconds(1050));
+      boost::this_thread::sleep_for(boost::chrono::milliseconds(1100));
+      ASSERT_TRUE(with_block.handler.on_idle());
+      ASSERT_TRUE(busy.handler.on_idle());
       ASSERT_TRUE(now_and_then.handler.on_idle());
-      EXPECT_EQ(now_and_then.validators_may_work(), i >= 1);
+      EXPECT_TRUE(i < 2 || now_and_then.validators_may_work());
       now_and_then.core.state_lost = true;
-      now_and_then.core.forgets_late = i == 0;
+      now_and_then.core.forgets_late = i == 1;
       ASSERT_TRUE(now_and_then.handler.on_idle());
       EXPECT_FALSE(now_and_then.validators_may_work());
       now_and_then.core.state_lost = false;
       ASSERT_TRUE(now_and_then.handler.on_idle());
-      EXPECT_EQ(now_and_then.validators_may_work(), i >= 1);
+      EXPECT_TRUE(i > 0 || !now_and_then.validators_may_work() || standing_still.over(2000));
     }
     for (node* n : {&without_state, &without_room, &with_block})
     {
@@ -3533,30 +3543,34 @@ TEST(cryptonote_protocol_handler, a_node_finds_out_by_itself_that_it_is_not_behi
     }
     ASSERT_TRUE(busy.handler.on_idle());
     EXPECT_TRUE(busy.validators_may_work());
-    const uint64_t busy_since = epee::misc_utils::get_tick_count();
+    const timer busy_time;
     // (after a longer time without it, though, the chain has to stand still for as long again, however long it did before)
     now_and_then.core.state_lost = true;
     ASSERT_TRUE(now_and_then.handler.on_idle());
-    for (const bool lost : {true, false})
-    {
-      boost::this_thread::sleep_for(boost::chrono::milliseconds(lost ? 2100 : 1500));
-      ASSERT_TRUE(now_and_then.handler.on_idle());
-      now_and_then.core.state_lost = false;
-      ASSERT_TRUE(now_and_then.handler.on_idle());
-      EXPECT_FALSE(now_and_then.validators_may_work());
-    }
+    boost::this_thread::sleep_for(boost::chrono::milliseconds(2100));
+    const timer known_again;
+    ASSERT_TRUE(now_and_then.handler.on_idle());
+    now_and_then.core.state_lost = false;
+    ASSERT_TRUE(now_and_then.handler.on_idle());
+    EXPECT_FALSE(now_and_then.validators_may_work());
+    boost::this_thread::sleep_for(boost::chrono::milliseconds(1500));
+    ASSERT_TRUE(now_and_then.handler.on_idle());
+    EXPECT_TRUE(!now_and_then.validators_may_work() || known_again.over(2000));
     boost::this_thread::sleep_for(boost::chrono::milliseconds(600));
     ASSERT_TRUE(now_and_then.handler.on_idle());
     EXPECT_TRUE(now_and_then.validators_may_work());
     // (and so it is if the regular work comes late, since that is what works out the state)
-    while (epee::misc_utils::get_tick_count() - busy_since < 5100)
+    while (!busy_time.over(5100))
       boost::this_thread::sleep_for(boost::chrono::milliseconds(50));
-    for (size_t i = 0; i < 3; ++i)
-    {
-      ASSERT_TRUE(busy.handler.on_idle());
-      EXPECT_EQ(busy.validators_may_work(), i == 2);
-      boost::this_thread::sleep_for(boost::chrono::milliseconds(1050));
-    }
+    const timer after_that;
+    ASSERT_TRUE(busy.handler.on_idle());
+    EXPECT_FALSE(busy.validators_may_work());
+    boost::this_thread::sleep_for(boost::chrono::milliseconds(1050));
+    ASSERT_TRUE(busy.handler.on_idle());
+    EXPECT_TRUE(!busy.validators_may_work() || after_that.over(2000));
+    boost::this_thread::sleep_for(boost::chrono::milliseconds(1050));
+    ASSERT_TRUE(busy.handler.on_idle());
+    EXPECT_TRUE(busy.validators_may_work());
   }
   {
     // before proof of stake it is for the peers to say

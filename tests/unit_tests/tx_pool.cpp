@@ -717,12 +717,19 @@ TEST_F(tx_pool, an_error_while_a_block_is_judged_says_nothing_about_it)
 {
   core node(nullptr);
   Blockchain &chain = node.get_blockchain_storage();
+  pos::config config = pos::test_config();
+  config.deposit_start_height = 2 * CHAIN_HEIGHT;
+  ASSERT_TRUE(chain.set_pos_config(config));
   pool_db *db = new pool_db();    // (the chain owns it)
   ASSERT_TRUE(chain.init(db, FAKECHAIN, true, &m_options.test_options, 0, NULL));
   block bad{};
   bad.major_version = 1;
   bad.prev_id = db->chain.back();
   bad.timestamp = uint64_t(1) << 40;    // (it is from the far future)
+  // who made a proof of stake block is looked at before its transactions. (This one belongs further on)
+  block later{};
+  later.major_version = HF_VERSION_ETH_POS;
+  later.prev_id = db->chain.back();
   const auto look = [&](bool node_failed, bool state_lost)
   {
     SCOPED_TRACE(testing::Message() << "node failed: " << node_failed << ", state lost: " << state_lost);
@@ -731,6 +738,14 @@ TEST_F(tx_pool, an_error_while_a_block_is_judged_says_nothing_about_it)
     EXPECT_EQ(bvc.m_verifivation_failed, !node_failed);
     EXPECT_EQ(bvc.m_node_failed, node_failed);
     EXPECT_EQ(bvc.m_state_lost, state_lost);
+    // (this look would work out the state again, in vain, and then nothing else could do so for some seconds)
+    if (state_lost)
+      return;
+    bvc = {};
+    EXPECT_FALSE(node.check_block_maker(later, get_block_hash(later), {}, bvc));
+    EXPECT_FALSE(bvc.m_verifivation_failed || bvc.m_state_lost);
+    EXPECT_EQ(bvc.m_marked_as_orphaned, !node_failed);
+    EXPECT_EQ(bvc.m_node_failed, node_failed);
   };
   look(false, false);
   db->chain_can_be_read = false;

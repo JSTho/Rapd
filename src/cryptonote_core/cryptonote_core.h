@@ -244,6 +244,20 @@ namespace cryptonote
      virtual bool handle_block_found( block& b);
 
      /**
+      * @brief stores and relays a block that a validator of this node has made
+      *
+      * As handle_block_found(). But the block comes with its transactions, like one of another node:
+      * they were in the pool when the block was made, and since then another block can have taken
+      * them out of it, or they have left it together with a block that had brought them.
+      *
+      * @param b the block, signed
+      * @param txs its transactions, in the block's order
+      *
+      * @return true if the block was added to the main chain, otherwise false
+      */
+     bool handle_pos_block_made(block& b, const std::vector<blobdata>& txs);
+
+     /**
       * @brief takes in votes, exits and proofs of offences of the validator proof of stake
       *
       * Stops at the first message that no node can take: one that cannot be read, that
@@ -954,6 +968,13 @@ namespace cryptonote
       * to the transaction pool
       */
      bool add_new_tx(transaction& tx, tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay);
+
+     /**
+      * @copydoc handle_block_found(block&)
+      *
+      * @param pos_txs NULL, or the block's transactions: see handle_pos_block_made()
+      */
+     bool handle_block_found(block& b, const std::vector<blobdata>* pos_txs);
 
      /**
       * @copydoc Blockchain::add_new_block

@@ -1027,7 +1027,7 @@ void Blockchain::take_late_pos_votes(std::vector<pos::single_attestation> &votes
   m_pos.take_late_votes(votes);
 }
 //------------------------------------------------------------------
-bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot, bool with_transactions, block &b, std::string &err)
+bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot, bool with_transactions, block &b, std::vector<blobdata> &txs, std::string &err)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   m_tx_pool.lock();
@@ -1081,6 +1081,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
     uint64_t fee;
     bool has_deposit;
     pos::deposit deposit;
+    cryptonote::blobdata blob;
   };
   std::vector<chosen_tx> chosen;
   if (with_transactions)
@@ -1099,10 +1100,9 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
     for (const crypto::hash &tx_id: b.tx_hashes)
     {
       chosen_tx c = AUTO_VAL_INIT(c);
-      cryptonote::blobdata bd;
       transaction tx;
       txpool_tx_meta_t meta;
-      if (!m_tx_pool.get_transaction(tx_id, bd) || !parse_and_validate_tx_from_blob(bd, tx) || !m_db->get_txpool_tx_meta(tx_id, meta))
+      if (!m_tx_pool.get_transaction(tx_id, c.blob) || !parse_and_validate_tx_from_blob(c.blob, tx) || !m_db->get_txpool_tx_meta(tx_id, meta))
       {
         // leave it and everything after it out
         break;
@@ -1118,7 +1118,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
       if (c.has_deposit && ++n_deposits > pos::MAX_DEPOSITS_PER_BLOCK)
         break;
       kept.push_back(tx_id);
-      chosen.push_back(c);
+      chosen.push_back(std::move(c));
     }
     b.tx_hashes.swap(kept);
   }
@@ -1174,5 +1174,9 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
     b.tx_hashes.pop_back();
   }
   b.invalidate_hashes();
+  txs.clear();
+  txs.reserve(chosen.size());
+  for (chosen_tx &c: chosen)
+    txs.push_back(std::move(c.blob));
   return true;
 }

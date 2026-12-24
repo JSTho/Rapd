@@ -724,8 +724,9 @@ namespace cryptonote
     }
 
     block b;
+    std::vector<blobdata> txs;
     std::string err;
-    if (!bc.create_pos_block(key->secret, slot, true, b, err))
+    if (!bc.create_pos_block(key->secret, slot, true, b, txs, err))
     {
       MERROR("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << ": failed to make the block of slot " << slot << ": " << err);
       return;
@@ -759,7 +760,7 @@ namespace cryptonote
       MERROR("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << ": failed to sign the block of slot " << slot);
       return;
     }
-    if (m_core.handle_block_found(b))
+    if (m_core.handle_pos_block_made(b, txs))
       MGINFO_GREEN("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << " proposed block " << id << " at height " << get_block_height(b) << " for slot " << slot << ", " << b.tx_hashes.size() << " transaction(s)");
     else
       MWARNING("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << ": the block of slot " << slot << " did not become the chain's top block");

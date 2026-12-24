@@ -1504,12 +1504,27 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
   bool core::handle_block_found(block& b)
   {
+    return handle_block_found(b, NULL);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::handle_pos_block_made(block& b, const std::vector<blobdata>& txs)
+  {
+    return handle_block_found(b, &txs);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::handle_block_found(block& b, const std::vector<blobdata>* pos_txs)
+  {
     block_verification_context bvc = {};
     m_miner.pause();
-    std::vector<block_complete_entry> blocks;
-    try
+    std::vector<block_complete_entry> blocks(1);
+    if (pos_txs)
     {
-      blocks.push_back(get_block_complete_entry(b, m_mempool));
+      blocks[0].block = block_to_blob(b);
+      blocks[0].txs = *pos_txs;
+    }
+    else try
+    {
+      blocks[0] = get_block_complete_entry(b, m_mempool);
     }
     catch (const std::exception &e)
     {
@@ -1517,9 +1532,16 @@ namespace cryptonote
       return false;
     }
     prepare_handle_incoming_blocks(blocks);
+    std::vector<crypto::hash> txs_brought;
+    if (pos_txs)
+    {
+      std::vector<tx_verification_context> tvc;
+      handle_block_txs(b, *pos_txs, tvc, txs_brought);
+    }
     m_blockchain_storage.add_new_block(b, bvc);
     const bool force_sync = m_nettype != FAKECHAIN;
     const bool written = cleanup_handle_incoming_blocks(force_sync);
+    settle_block_txs(get_block_hash(b), txs_brought);
     //anyway - update miner template
     update_miner_block_template();
     m_miner.resume();
@@ -1535,7 +1557,10 @@ namespace cryptonote
       arg.current_blockchain_height = m_blockchain_storage.get_current_blockchain_height();
       std::vector<crypto::hash> missed_txs;
       std::vector<cryptonote::blobdata> txs;
-      m_blockchain_storage.get_transactions_blobs(b.tx_hashes, txs, missed_txs);
+      if (pos_txs)
+        txs = *pos_txs;
+      else
+        m_blockchain_storage.get_transactions_blobs(b.tx_hashes, txs, missed_txs);
       if (bvc.m_pos_side_block)
       {
         // the transactions of a block beside the main chain are in the pool, if they are not on the main chain as well

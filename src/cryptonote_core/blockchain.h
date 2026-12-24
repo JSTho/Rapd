@@ -881,10 +881,11 @@ namespace cryptonote
      * caller adds once it has made sure that it signs no second block for the slot.
      *
      * @param with_transactions false for a block without transactions from the pool
+     * @param txs returns the block's transactions: the pool may not have all of them any more when the block is added
      *
      * @return false if the validator is not the proposer of the slot or the block cannot be made
      */
-    bool create_pos_block(const pos::bls_secret_key &key, uint64_t slot, bool with_transactions, block &b, std::string &err);
+    bool create_pos_block(const pos::bls_secret_key &key, uint64_t slot, bool with_transactions, block &b, std::vector<blobdata> &txs, std::string &err);
 
     /**
      * @brief gets the hardfork voting state object

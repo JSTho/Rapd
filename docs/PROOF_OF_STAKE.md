@@ -137,6 +137,13 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   also counted together. When that is too much, the blocks that they announce are passed over,
   but no address of the network is blamed for what another one has sent, and the node still
   takes the chain from them.
+- The transactions of a block get into the transaction pool past most of its checks and past its
+  limit, because the block needs them there. So the node looks first at who has made the block
+  and at how heavy it is, and it refuses transactions that the block does not name. If the block
+  is not taken, or is let go of later, the transactions that it brought leave the pool again.
+  Only those stay that the pool would take without a block. While a transaction that does not
+  hold is in the pool, it is not handed to other nodes, and it does not keep the owner of the
+  output that it claims to spend from spending it.
 
 ## Rewards and payouts
 

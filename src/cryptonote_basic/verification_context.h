@@ -48,6 +48,7 @@ namespace cryptonote
     bool m_overspend;
     bool m_fee_too_low;
     bool m_no_drop_offense; // the tx is refused, but relaying it is not an offense by the peer
+    bool m_not_in_block;    // it came with a block that does not name it
   };
 
   struct block_verification_context
@@ -57,6 +58,7 @@ namespace cryptonote
     bool m_marked_as_orphaned;
     bool m_already_exists;
     bool m_partial_block_reward;
+    bool m_missing_txs;         // set together with m_verifivation_failed: a transaction of the block is not in the pool. Says nothing about the block
     bool m_pos_side_block;      // a valid proof of stake block that is not on the main chain (now): to be passed on like one that is
     bool m_pos_conflicts_with_final; // a proof of stake block that builds on a block before this node's final checkpoint: never taken, and no offence of its sender
     bool m_pos_surplus;         // a proof of stake block that was taken, but for which another block of its proposer for its slot had to go: the node keeps only a few of them

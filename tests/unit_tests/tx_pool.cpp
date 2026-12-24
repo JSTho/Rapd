@@ -348,6 +348,14 @@ TEST_F(tx_pool, what_holds_on_the_new_chain_as_well_is_still_handed_out)
   EXPECT_EQ(complement(), (ids{by_itself, of_block}));
   EXPECT_EQ(m_db->outputs_read, 3);
   EXPECT_EQ(m_db->pool.at(of_block).meta.max_used_block_id, m_db->chain[30]);
+
+  // once more, while no block needs them any longer
+  m_db->chain[30] = m_db->chain[31] = crypto::cn_fast_hash("third", 5);
+  m_db->pool.at(of_old_chain).meta.kept_by_block = true;
+  m_node.tx_pool.release_block_txs({of_block, of_old_chain});
+  ASSERT_TRUE(in_pool(of_block));
+  EXPECT_FALSE(m_db->pool.at(of_block).meta.kept_by_block);
+  EXPECT_FALSE(in_pool(of_old_chain));
 }
 
 // A transaction that did not hold when a block beside the chain brought it may do so later: when the
@@ -375,6 +383,16 @@ TEST_F(tx_pool, what_did_not_hold_when_it_came_is_looked_at_again)
   EXPECT_EQ(complement(), (ids{good, other, later}));
   // that it did not hold before was not put down
   EXPECT_EQ(m_db->pool.at(later).meta.last_failed_id, crypto::null_hash);
+
+  // the same when no block needs it any more
+  const crypto::hash last = put(make_signed_tx(), true, NULL);
+  restart();
+  m_node.tx_pool.release_block_txs({later, last, bad});
+  ASSERT_TRUE(in_pool(later));
+  EXPECT_FALSE(m_db->pool.at(later).meta.kept_by_block);
+  ASSERT_TRUE(in_pool(last));
+  EXPECT_FALSE(m_db->pool.at(last).meta.kept_by_block);
+  EXPECT_FALSE(in_pool(bad));
 }
 
 // To check the signatures is most of the work, and there can be very many made-up transactions, all of
@@ -397,6 +415,15 @@ TEST_F(tx_pool, second_looks_do_not_take_long)
     good = relayed();
     ASSERT_GT(good.size(), before);
   }
+
+  txs.clear();
+  for (size_t i = 0; i < 8; ++i)
+    txs.push_back(put(make_signed_tx(), true, NULL));
+  restart();
+  m_node.tx_pool.release_block_txs(txs);
+  const size_t left = std::count_if(txs.begin(), txs.end(), [this](const crypto::hash &id) { return in_pool(id); });
+  EXPECT_GE(left, 1);
+  EXPECT_LE(left, 3);
 }
 
 // Nor can made-up ones keep the good one from its turn.
@@ -424,6 +451,92 @@ TEST_F(tx_pool, everyone_gets_a_second_look_in_the_end)
     res = relayed();
   }
   EXPECT_EQ(res, (ids{good}));
+}
+
+// what becomes of the transactions of a block that is not there any more
+TEST_F(tx_pool, transactions_that_no_block_needs_any_more)
+{
+  const crypto::hash good = with_block(1), bad = made_up(2), cheap = with_block(3, 1), spent = with_block(4);
+  const crypto::hash second = with_block(5), first = by_itself(5);
+  const crypto::hash of_other_block = made_up(6), of_other_block_good = with_block(7), own = by_itself(8, 1);
+  const crypto::hash beside_made_up = with_block(9), made_up_beside = made_up(9);
+  m_db->spent = {image(4)};
+  restart();
+  ASSERT_EQ(m_db->pool.size(), 11);
+  const crypto::hash unknown = crypto::cn_fast_hash("unknown", 7);
+
+  m_node.tx_pool.release_block_txs({good, bad, cheap, spent, second, own, beside_made_up, unknown});
+  // the pool would take this one if it came now: it stays, as if it had
+  ASSERT_TRUE(in_pool(good));
+  EXPECT_FALSE(m_db->pool.at(good).meta.kept_by_block);
+  EXPECT_TRUE(is_spent(1));
+  // made up, not worth its fee, spent on the chain, and spent by one that came by itself
+  EXPECT_FALSE(in_pool(bad));
+  EXPECT_FALSE(is_spent(2));
+  EXPECT_FALSE(in_pool(cheap));
+  EXPECT_FALSE(is_spent(3));
+  EXPECT_FALSE(in_pool(spent));
+  EXPECT_FALSE(is_spent(4));
+  EXPECT_FALSE(in_pool(second));
+  EXPECT_TRUE(is_spent(5));
+  // these were not to be touched (one of them pays less than what would be asked for now)
+  EXPECT_TRUE(in_pool(first));
+  EXPECT_FALSE(m_db->pool.at(first).meta.kept_by_block);
+  EXPECT_TRUE(in_pool(own));
+  EXPECT_TRUE(in_pool(of_other_block));
+  EXPECT_TRUE(m_db->pool.at(of_other_block).meta.kept_by_block);
+  EXPECT_TRUE(in_pool(of_other_block_good));
+  EXPECT_TRUE(m_db->pool.at(of_other_block_good).meta.kept_by_block);
+  // nor does one that somebody has made up get in the way
+  ASSERT_TRUE(in_pool(beside_made_up));
+  EXPECT_FALSE(m_db->pool.at(beside_made_up).meta.kept_by_block);
+  EXPECT_TRUE(in_pool(made_up_beside));
+  // the pool that a restarted node reads is a proper one
+  restart();
+  EXPECT_EQ(m_db->pool.size(), 7);
+}
+
+// One that was in the pool for too long can come with a block, but that is no way to stay.
+TEST_F(tx_pool, a_transaction_that_timed_out_only_comes_back_for_a_block)
+{
+  const crypto::hash id = by_itself(1), other = by_itself(2);
+  m_db->pool.at(id).meta.receive_time -= CRYPTONOTE_MEMPOOL_TX_LIVETIME;
+  restart();
+  pool_db::entry tx = m_db->pool.at(id);
+  m_node.tx_pool.on_idle();
+  EXPECT_FALSE(in_pool(id));
+  EXPECT_TRUE(in_pool(other));
+
+  tx.meta.receive_time = time(NULL);
+  tx.meta.kept_by_block = true;
+  m_db->pool.emplace(id, tx);
+  m_db->pool.at(other).meta.kept_by_block = true;
+  m_node.tx_pool.release_block_txs({id, other});
+  EXPECT_FALSE(in_pool(id));
+  EXPECT_TRUE(in_pool(other));
+}
+
+// While a block needs its transactions the pool may hold more than its limit. After that it may not.
+TEST_F(tx_pool, transactions_of_a_block_count_for_the_limit_afterwards)
+{
+  const crypto::hash a = with_block(1, 5 * HIGH_FEE), b = with_block(2, 4 * HIGH_FEE), c = with_block(3, 3 * HIGH_FEE);
+  const crypto::hash named = by_itself(4);
+  ASSERT_TRUE(m_node.tx_pool.init(2 * TX_WEIGHT));
+  EXPECT_EQ(m_db->pool.size(), 4);
+  // (the block can name one that the pool has already, and it is not marked)
+  const transaction bad = make_tx(5);
+  EXPECT_TRUE(add(bad, true).m_added_to_pool);
+  EXPECT_EQ(m_db->pool.size(), 5);
+  EXPECT_TRUE(in_pool(named));
+  // (this looks at the limit, whether there is something to let go of or not)
+  m_node.tx_pool.release_block_txs({});
+  EXPECT_EQ(m_db->pool.size(), 4);
+  EXPECT_FALSE(in_pool(named));
+  m_node.tx_pool.release_block_txs({a, b, c, get_transaction_hash(bad)});
+  EXPECT_FALSE(in_pool(get_transaction_hash(bad)));
+  EXPECT_TRUE(in_pool(a));
+  EXPECT_TRUE(in_pool(b));
+  EXPECT_FALSE(in_pool(c));
 }
 
 // Whoever makes a block can put a transaction with the key image of somebody else's payment into it.
@@ -461,6 +574,41 @@ TEST_F(tx_pool, a_made_up_transaction_keeps_nobody_out)
   EXPECT_TRUE(is_spent(1));
 }
 
+// A peer that sends a transaction that does not hold is dropped, but not when it is this node that
+// cannot tell.
+TEST_F(tx_pool, nobody_is_blamed_when_the_database_cannot_be_read)
+{
+  const transaction tx = make_signed_tx();
+  m_db->chain_can_be_read = false;
+  for (const bool kept_by_block: {false, true})
+  {
+    const tx_verification_context tvc = add(tx, kept_by_block);
+    EXPECT_TRUE(tvc.m_verifivation_failed);
+    EXPECT_TRUE(tvc.m_no_drop_offense);
+    EXPECT_FALSE(tvc.m_added_to_pool);
+  }
+  EXPECT_TRUE(m_db->pool.empty());
+  // it is taken as soon as the database can be read again
+  m_db->chain_can_be_read = true;
+  EXPECT_TRUE(add(tx).m_added_to_pool);
+  EXPECT_EQ(m_db->pool.size(), 1);
+
+  // the same with one of a block that does not hold, while another one that spends the same output is there
+  transaction second = tx;
+  second.unlock_time = 1;
+  second.invalidate_hashes();
+  m_db->pool_can_be_read = false;
+  tx_verification_context tvc = add(second, true);
+  EXPECT_TRUE(tvc.m_verifivation_failed);
+  EXPECT_TRUE(tvc.m_no_drop_offense);
+  EXPECT_FALSE(tvc.m_added_to_pool);
+  m_db->pool_can_be_read = true;
+  EXPECT_EQ(m_db->pool.size(), 1);
+  EXPECT_TRUE(add(second, true).m_added_to_pool);
+  EXPECT_EQ(m_db->pool.size(), 2);
+  EXPECT_TRUE(m_db->pool.at(get_transaction_hash(second)).meta.double_spend_seen);
+}
+
 // A transaction that its owner has not passed on yet is nobody else's business.
 TEST_F(tx_pool, only_the_owner_hears_of_what_was_not_relayed)
 {
@@ -471,4 +619,39 @@ TEST_F(tx_pool, only_the_owner_hears_of_what_was_not_relayed)
   EXPECT_EQ(spent, std::vector<bool>{true});
   ASSERT_TRUE(m_node.tx_pool.check_for_key_images({image(1)}, spent, false));
   EXPECT_EQ(spent, std::vector<bool>{false});
+}
+
+// a block that fails gives back what it has taken from the pool
+TEST_F(tx_pool, a_transaction_that_was_taken_can_be_put_back_as_it_was)
+{
+  const crypto::hash id = by_itself(1), other = with_block(2);
+  restart();
+  for (const crypto::hash &h: {id, other})
+  {
+    const pool_db::entry before = m_db->pool.at(h);
+    transaction tx;
+    txpool_tx_meta_t meta;
+    ASSERT_TRUE(m_node.tx_pool.take_tx(h, tx, meta));
+    EXPECT_EQ(get_transaction_hash(tx), h);
+    EXPECT_FALSE(in_pool(h));
+    EXPECT_FALSE(is_spent(h == id ? 1 : 2));
+    const uint64_t cookie = m_node.tx_pool.cookie();
+    ASSERT_TRUE(m_node.tx_pool.put_back_tx(h, tx, meta));
+    EXPECT_TRUE(in_pool(h));
+    EXPECT_TRUE(is_spent(h == id ? 1 : 2));
+    EXPECT_EQ(memcmp(&before.meta, &m_db->pool.at(h).meta, sizeof(before.meta)), 0);
+    EXPECT_EQ(before.blob, m_db->pool.at(h).blob);
+    EXPECT_NE(m_node.tx_pool.cookie(), cookie);
+  }
+  // both are in the lists that go by the fee: a limit makes the one leave that can
+  const crypto::hash cheap = by_itself(3, HIGH_FEE / 2);
+  ASSERT_TRUE(m_node.tx_pool.init(2 * TX_WEIGHT));
+  transaction tx;
+  txpool_tx_meta_t meta;
+  ASSERT_TRUE(m_node.tx_pool.take_tx(cheap, tx, meta));
+  ASSERT_TRUE(m_node.tx_pool.put_back_tx(cheap, tx, meta));
+  m_node.tx_pool.release_block_txs({});
+  EXPECT_FALSE(in_pool(cheap));
+  EXPECT_TRUE(in_pool(id));
+  EXPECT_TRUE(in_pool(other));
 }

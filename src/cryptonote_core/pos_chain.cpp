@@ -85,6 +85,8 @@ namespace cryptonote
     m_config(pos::mainnet_config()),
     m_started(false),
     m_old_validators(0),
+    m_signed_block(crypto::null_hash),
+    m_signed_block_signature(),
     m_resets(0),
     m_now_ms(0),
     m_last_tick_slot(0),
@@ -118,6 +120,8 @@ namespace cryptonote
     m_old_validators = 0;
     m_fc.reset();
     m_prepared.clear();
+    m_signed_block = crypto::null_hash;
+    memset(&m_signed_block_signature, 0, sizeof(m_signed_block_signature));
     m_meta.clear();
     m_replay_state.reset();
     m_replay.clear();
@@ -438,7 +442,13 @@ namespace cryptonote
     return key != it->second.keys.end() ? &key->second : NULL;
   }
   //------------------------------------------------------------------
-  pos_chain::block_result pos_chain::prepare_block(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err)
+  pos_chain::block_result pos_chain::check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err)
+  {
+    bool early = false, drawn = false;
+    return check_proposer(b, id, now_ms, early, drawn, err);
+  }
+  //------------------------------------------------------------------
+  pos_chain::block_result pos_chain::check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, bool &early, bool &drawn, std::string &err)
   {
     if (!m_started)
     {
@@ -484,9 +494,9 @@ namespace cryptonote
       return block_result::future;
     }
     // A block that is early by less than clocks may differ is taken as arriving at the start of
-    // its slot. This node's clock is moved there further down, once it is certain that the
-    // validator drawn for the slot made the block: nobody else gets to end a slot early here.
-    const bool early = slot_start_ms > m_fc->time_ms();
+    // its slot. This node's clock is moved there later, once it is certain that the validator
+    // drawn for the slot made the block: nobody else gets to end a slot early here.
+    early = slot_start_ms > m_fc->time_ms();
     if (!m_fc->check_block(b.prev_id, slot, err, early))
       return block_result::invalid;
 
@@ -507,7 +517,7 @@ namespace cryptonote
       err = "the proposer index is not a validator";
       return block_result::invalid;
     }
-    bool proposer_checked = false;
+    drawn = false;
     if (slot > parent_state.slot && block_epoch - parent_epoch <= m_config.min_seed_lookahead)
     {
       // the validator of the slot is drawn in the parent's state already, and no block can change it
@@ -517,13 +527,34 @@ namespace cryptonote
         err = "the block's proposer is not the validator drawn for its slot";
         return block_result::invalid;
       }
-      proposer_checked = true;
+      drawn = true;
     }
-    if (!pos::bls::verify(*proposer_key, signing_root, b.pos_signature))
+    if (id != m_signed_block || b.pos_signature != m_signed_block_signature)
     {
-      err = "the block is not signed by the proposer that it names";
-      return block_result::bad_signature;
+      if (!pos::bls::verify(*proposer_key, signing_root, b.pos_signature))
+      {
+        err = "the block is not signed by the proposer that it names";
+        return block_result::bad_signature;
+      }
+      m_signed_block = id;
+      m_signed_block_signature = b.pos_signature;
     }
+    // Two blocks of one proposer for one slot are an offence, whatever else is wrong with them. (If it
+    // is not certain yet whose turn the slot is, prepare_block() finds that out and puts the block down.)
+    if (drawn)
+      note_proposal(slot, b.pos_proposer_index, id, b.pos_signature);
+    return block_result::ok;
+  }
+  //------------------------------------------------------------------
+  pos_chain::block_result pos_chain::prepare_block(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err)
+  {
+    bool early = false, drawn = false;
+    const block_result made = check_proposer(b, id, now_ms, early, drawn, err);
+    if (made != block_result::ok)
+      return made;
+    const uint64_t slot = b.pos_slot;
+    const uint64_t slot_start_ms = m_fc->slot_start_ms(slot);
+    const pos::fork_choice::node *parent = m_fc->get_node(b.prev_id);
 
     // the validators' state at the block's slot
     ++m_block_states_made;
@@ -535,7 +566,7 @@ namespace cryptonote
       err = "the proposer index is not a validator";
       return block_result::invalid;
     }
-    if (!proposer_checked && b.pos_proposer_index != pos::get_beacon_proposer_index(*s, m_config))
+    if (!drawn && b.pos_proposer_index != pos::get_beacon_proposer_index(*s, m_config))
     {
       err = "the block's proposer is not the validator drawn for its slot";
       return block_result::invalid;
@@ -547,8 +578,9 @@ namespace cryptonote
       if (!m_fc->check_block(b.prev_id, slot, err))
         return block_result::invalid;
     }
-    // only now: what is recorded here is what the slot's own validator signed
-    note_proposal(slot, b.pos_proposer_index, id, b.pos_signature);
+    // only now: what is recorded is what the slot's own validator signed
+    if (!drawn)
+      note_proposal(slot, b.pos_proposer_index, id, b.pos_signature);
 
     prepared_block p;
     p.meta.slot = slot;

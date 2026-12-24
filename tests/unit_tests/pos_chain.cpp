@@ -623,6 +623,140 @@ TEST(pos_chain, only_the_block_of_the_validator_drawn_for_a_slot_starts_the_slot
   ASSERT_EQ(fc->proposer_boost_root(), far_id);
 }
 
+TEST(pos_chain, who_made_a_block_can_be_checked_before_anything_else_of_it)
+{
+  chain_sim sim(16);
+  const pos::config &c = sim.c;
+  for (uint64_t slot = 1; slot <= 3; ++slot)
+    ASSERT_TRUE(sim.step(slot)) << sim.err;
+  const pos::fork_choice *fc = sim.chain.fork_choice();
+  const crypto::hash parent = sim.chain.get_head();
+  const uint64_t slot = 4;
+  cryptonote::block good;
+  crypto::hash good_id;
+  ASSERT_TRUE(sim.make_block(parent, slot, good, good_id)) << sim.err;
+  const uint64_t proposer = good.pos_proposer_index, other = (proposer + 1) % 16;
+  const uint64_t early_ms = sim.ms(slot) - c.maximum_clock_disparity_ms / 2;
+  sim.chain.on_tick(early_ms);
+  const uint64_t made = sim.chain.block_states_made();
+
+  // The answer is the one that the whole check gives, but no state of the validators is worked out
+  // for the block, and it does not start its slot. All that is remembered of it is that the
+  // validator drawn for the slot has signed it, if that is so.
+  bool signed_for_slot = false;
+  const auto nothing_done = [&]() {
+    return sim.chain.block_states_made() == made && fc->current_slot() == slot - 1 && !sim.chain.has_block(good_id)
+        && sim.chain.has_other_proposal(slot, proposer, crypto::null_hash) == signed_for_slot && !sim.chain.has_other_proposal(slot, other, crypto::null_hash);
+  };
+  const auto check = [&](const cryptonote::block &b, const crypto::hash &id, block_result expected, const char *why) {
+    std::string of_maker, of_block;
+    signed_for_slot |= expected == block_result::ok;
+    EXPECT_EQ(sim.chain.check_proposer(b, id, early_ms, of_maker), expected) << why;
+    EXPECT_TRUE(nothing_done()) << why;
+    if (expected == block_result::ok)
+      return;
+    EXPECT_EQ(of_maker, why);
+    EXPECT_EQ(sim.chain.prepare_block(b, id, early_ms, of_block), expected) << why;
+    EXPECT_EQ(of_block, why);
+    EXPECT_TRUE(nothing_done()) << why;
+  };
+  cryptonote::block b = good;
+  crypto::hash id;
+  b.prev_id = tag_hash("unknown block");
+  ASSERT_TRUE(sim.sign_block(b, proposer, id));
+  check(b, id, block_result::orphan, "the parent block is not known");
+  b = good;
+  b.pos_slot = 3;
+  ASSERT_TRUE(sim.sign_block(b, proposer, id));
+  check(b, id, block_result::invalid, "the block's slot is not after the slot of its parent");
+  b = good;
+  ++b.timestamp;
+  ASSERT_TRUE(sim.sign_block(b, proposer, id));
+  check(b, id, block_result::invalid, "the block's timestamp is not the start of its slot");
+  b = good;
+  ++b.pos_slot;
+  b.timestamp += c.seconds_per_slot;
+  ASSERT_TRUE(sim.sign_block(b, proposer, id));
+  check(b, id, block_result::future, "the block's slot has not started");
+  b = good;
+  b.pos_proposer_index = 1000;
+  ASSERT_TRUE(sim.sign_block(b, other, id));
+  check(b, id, block_result::invalid, "the proposer index is not a validator");
+  b = good;
+  b.pos_proposer_index = other;
+  ASSERT_TRUE(sim.sign_block(b, other, id));
+  check(b, id, block_result::invalid, "the block's proposer is not the validator drawn for its slot");
+  b = good;
+  b.major_version = HF_VERSION_ETH_POS - 1;
+  check(b, good_id, block_result::invalid, "not a proof of stake block");
+
+  // A signature is checked once for a block. The block id does not cover it: another signature
+  // on the same block is a new question, also right after a good one.
+  cryptonote::block forged = good;
+  ASSERT_TRUE(sim.chain.sign_block(forged, good_id, sim.sks[other], forged.pos_signature));
+  for (int i = 0; i < 2; ++i)
+  {
+    check(forged, good_id, block_result::bad_signature, "the block is not signed by the proposer that it names");
+    check(good, good_id, block_result::ok, "the block itself");
+    check(good, good_id, block_result::ok, "the block itself, once more");
+  }
+  // and so is the same signature on another block
+  b = good;
+  b.pos_state_root = tag_hash("another state");
+  b.invalidate_hashes();
+  id = cryptonote::get_block_hash(b);
+  ASSERT_NE(id, good_id);
+  check(b, id, block_result::bad_signature, "the block is not signed by the proposer that it names");
+  check(good, good_id, block_result::ok, "the block itself, after another one with its signature");
+  // the block can be taken as if nobody had asked about it
+  ASSERT_EQ(sim.add_block(good, good_id, early_ms), block_result::ok) << sim.err;
+  ASSERT_EQ(sim.chain.block_states_made(), made + 1);
+  ASSERT_EQ(fc->current_slot(), slot);
+  ASSERT_EQ(sim.chain.get_head(), good_id);
+
+  // Where only the state at the block's slot names the validator drawn for it, this first check
+  // does not work that state out. It says that the validator made the block that the block names.
+  const uint64_t far_slot = slot + 3 * c.slots_per_epoch;
+  cryptonote::block far_good;
+  crypto::hash far_id;
+  ASSERT_TRUE(sim.make_block(good_id, far_slot, far_good, far_id)) << sim.err;
+  const uint64_t far_other = (far_good.pos_proposer_index + 1) % 16;
+  sim.chain.on_tick(sim.ms(far_slot, 50));
+  const uint64_t far_made = sim.chain.block_states_made();
+  b = far_good;
+  b.pos_proposer_index = far_other;
+  ASSERT_TRUE(sim.sign_block(b, far_other, id));
+  ASSERT_EQ(sim.chain.check_proposer(b, id, sim.ms(far_slot, 100), sim.err), block_result::ok) << sim.err;
+  ASSERT_EQ(sim.chain.check_proposer(far_good, far_id, sim.ms(far_slot, 100), sim.err), block_result::ok) << sim.err;
+  b.pos_signature = far_good.pos_signature;
+  ASSERT_EQ(sim.chain.check_proposer(b, id, sim.ms(far_slot, 100), sim.err), block_result::bad_signature);
+  ASSERT_EQ(sim.chain.block_states_made(), far_made);
+  // (so it is not certain that they are the slot's blocks, and they are not remembered as such)
+  ASSERT_FALSE(sim.chain.has_other_proposal(far_slot, far_other, crypto::null_hash));
+  ASSERT_FALSE(sim.chain.has_other_proposal(far_slot, far_good.pos_proposer_index, crypto::null_hash));
+
+  // A second block of a validator for a slot proves an offence with this check already. The node
+  // may refuse the block for something else before it comes to the whole one.
+  std::vector<pos::proposer_slashing> proposer_slashings;
+  std::vector<pos::attester_slashing> attester_slashings;
+  sim.chain.take_new_proofs(proposer_slashings, attester_slashings);
+  ASSERT_TRUE(proposer_slashings.empty());
+  b = good;
+  b.pos_state_root = tag_hash("another state");
+  ASSERT_TRUE(sim.sign_block(b, proposer, id));
+  ASSERT_EQ(sim.chain.check_proposer(b, id, sim.ms(far_slot, 100), sim.err), block_result::ok) << sim.err;
+  sim.chain.take_new_proofs(proposer_slashings, attester_slashings);
+  ASSERT_EQ(proposer_slashings.size(), 1u);
+  ASSERT_EQ(proposer_slashings[0].signed_header_1.message.block_root, good_id);
+  ASSERT_EQ(proposer_slashings[0].signed_header_2.message.block_root, id);
+  ASSERT_EQ(proposer_slashings[0].signed_header_2.message.proposer_index, proposer);
+
+  // and before proof of stake starts there is nothing to say
+  cryptonote::pos_chain not_started;
+  ASSERT_TRUE(not_started.set_config(c, sim.err)) << sim.err;
+  ASSERT_EQ(not_started.check_proposer(good, good_id, early_ms, sim.err), block_result::error);
+}
+
 TEST(pos_chain, of_many_blocks_of_one_proposer_for_one_slot_only_a_few_are_kept)
 {
   chain_sim sim(16);

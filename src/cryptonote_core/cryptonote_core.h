@@ -154,6 +154,35 @@ namespace cryptonote
      bool handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay);
 
      /**
+      * @brief handles the transactions that come with a block, before the block itself
+      *
+      * They go to the pool, where the chain takes them from when it gets the block. A transaction that
+      * the block does not name, or that comes a second time, is refused.
+      *
+      * @param b the block
+      * @param tx_blobs the transactions, all of the block's or some of them
+      * @param tvc returned information about each of them
+      * @param brought returns the hashes of those that were not in the pool before, for settle_block_txs(): also if this fails
+      *
+      * @return true if all of them were handled
+      */
+     bool handle_block_txs(const block &b, const std::vector<blobdata> &tx_blobs, std::vector<tx_verification_context> &tvc, std::vector<crypto::hash> &brought);
+
+     /**
+      * @copydoc Blockchain::settle_block_txs
+      *
+      * @note see Blockchain::settle_block_txs
+      */
+     void settle_block_txs(const crypto::hash &id, const std::vector<crypto::hash> &brought) { m_blockchain_storage.settle_block_txs(id, brought); }
+
+     /**
+      * @copydoc Blockchain::check_block_maker
+      *
+      * @note see Blockchain::check_block_maker
+      */
+     bool check_block_maker(const block &b, const crypto::hash &id, const std::vector<blobdata> &txs, block_verification_context &bvc);
+
+     /**
       * @brief handles an incoming block
       *
       * periodic update to checkpoints is triggered here
@@ -580,6 +609,15 @@ namespace cryptonote
      bool have_block(const crypto::hash& id, int *where = NULL) const;
 
      /**
+      * @brief checks if this node has a transaction, in the pool or on the main chain
+      *
+      * @param id the hash of the transaction
+      *
+      * @return true if it has
+      */
+     bool have_tx(const crypto::hash &id) const;
+
+     /**
       * @copydoc Blockchain::get_short_chain_history
       *
       * @note see Blockchain::get_short_chain_history
@@ -975,6 +1013,9 @@ namespace cryptonote
      bool handle_incoming_tx_post(const blobdata& tx_blob, tx_verification_context& tvc, cryptonote::transaction &tx, crypto::hash &tx_hash, bool keeped_by_block, bool relayed, bool do_not_relay);
      struct tx_verification_batch_info { const cryptonote::transaction *tx; crypto::hash tx_hash; tx_verification_context &tvc; bool &result; };
      bool handle_incoming_tx_accumulated_batch(std::vector<tx_verification_batch_info> &tx_info, bool keeped_by_block);
+
+     // `named`: the transactions are those of a block that names these. `brought`: takes the hashes of those that get into the pool. (Both can be null.)
+     bool handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const std::vector<crypto::hash> *named, std::vector<crypto::hash> *brought);
 
      /**
       * @copydoc miner::on_block_chain_update

@@ -148,6 +148,13 @@ namespace cryptonote
     void on_tick(uint64_t now_ms);
 
     // ---- blocks ----
+    // Checks who made a new block: its place in time, whether the proposer that it names is the
+    // validator drawn for its slot (if the state of its parent knows that already), and that
+    // proposer's signature. That costs little. If all of it is right, the block is remembered as one
+    // that the validator has signed: with another one for the same slot it proves an offence.
+    // (prepare_block() does the same first; it does not check a signature again that has just been
+    // checked here.)
+    block_result check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err);
     // Checks a new block as far as that needs none of its transactions: its place in time, its
     // proposer's signature and everything of its proof of stake part, by working out the
     // validators' state after it. On ok the result is kept until accept_block() or discard_block().
@@ -290,6 +297,9 @@ namespace cryptonote
     };
 
     void start(uint64_t now_ms);
+    // `early`: the block's slot has not started, but clocks may differ by as much. `drawn`: the
+    // state of the block's parent knows the validator of the slot, and it is the block's proposer.
+    block_result check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, bool &early, bool &drawn, std::string &err);
     // The key of the validator that a block on top of `parent` names as its proposer, checked
     // before anything else of the block; null if there is no such validator. (Whether the slot is
     // that validator's is another question.)
@@ -318,6 +328,8 @@ namespace cryptonote
 
     std::unique_ptr<pos::fork_choice> m_fc;
     std::unordered_map<crypto::hash, prepared_block> m_prepared;
+    crypto::hash m_signed_block;                // the last block whose signature was right, and that signature
+    pos::bls_signature m_signed_block_signature;
     std::unordered_map<crypto::hash, joined_validators> m_joined;    // by the block; for this epoch
     std::unordered_map<crypto::hash, block_meta> m_meta;
 

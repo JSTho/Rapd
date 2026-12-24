@@ -123,6 +123,7 @@ namespace cryptonote
       size_t block_cumulative_weight; //!< the weight of the block
       difficulty_type cumulative_difficulty; //!< the accumulated difficulty after that block
       uint64_t already_generated_coins; //!< the total coins minted after that block
+      std::vector<crypto::hash> txs_brought; //!< those of its transactions that the pool has because of this block
     };
 
     /**
@@ -805,6 +806,35 @@ namespace cryptonote
     bool pos_cannot_build_on(const crypto::hash &id) const;
 
     /**
+     * @brief checks what a new block has to pass before anything is done with its transactions
+     *
+     * That is something for proof of stake blocks only: the validator drawn for the slot has to have
+     * made the block, and it must not be heavier than any block in its place can be. For every other
+     * block, and for one that is known already, there is nothing to check.
+     *
+     * @param bl the block
+     * @param id its hash
+     * @param txs those of its transactions that have come with it
+     * @param bvc returned information about the block, as from add_new_block(), if it is not taken
+     *
+     * @return false if the block is not taken
+     */
+    bool check_block_maker(const block &bl, const crypto::hash &id, const std::vector<blobdata> &txs, block_verification_context &bvc);
+
+    /**
+     * @brief decides what becomes of the transactions that a block has brought into the pool
+     *
+     * To be called when the block was handled. They come before the block and skip most of the pool's
+     * checks, so they must not stay in the pool as they are without it: if the block is neither on the
+     * main chain nor beside it now, those that the pool would not take by themselves are removed again.
+     * If it is a proof of stake block beside the main chain, that is done when the chain drops it.
+     *
+     * @param id the block's hash
+     * @param brought the hashes of the transactions that came with it and were not in the pool before
+     */
+    void settle_block_txs(const crypto::hash &id, const std::vector<crypto::hash> &brought);
+
+    /**
      * @brief runs f(const pos_chain&) under the chain's lock: for questions about validators and votes
      */
     template<typename F>
@@ -1152,7 +1182,9 @@ namespace cryptonote
     bool m_pos_in_batch;                    // a database batch is open whose outcome m_batch_success tells
     struct pos_reorg { uint64_t split_height; uint64_t height; uint64_t discarded; };
     std::vector<pos_reorg> m_pos_reorgs;    // changes of branch that the operator's program is yet to be told of
-    enum { pos_fail_block, pos_fail_missing_tx, pos_fail_internal } m_pos_fail_reason;  // why handle_block_to_main_chain last failed
+    enum pos_fail { pos_fail_block, pos_fail_missing_tx, pos_fail_internal };
+    pos_fail m_pos_fail_reason;             // why handle_block_to_main_chain last failed
+    std::unordered_map<crypto::hash, pos_fail> m_pos_dropped;   // the blocks that the last update_pos_head() could not add to the main chain, and why
     uint64_t m_pos_block_time;              // the timestamp of the proof of stake block that is being checked, or 0
     pos::checkpoint m_pos_pruned_checkpoint; // the final checkpoint that the fork choice was last pruned for
     uint64_t m_sync_counter;
@@ -1473,6 +1505,33 @@ namespace cryptonote
      */
     bool rebuild_pos(uint64_t &bad_height);
 
+    // tries rebuild_pos() again if it has failed the last time (nothing about proof of stake is known until it works)
+    void retry_pos_rebuild();
+
+    /**
+     * @brief the first part of handle_pos_block(): what needs none of the block's transactions and costs little
+     *
+     * @return false if the block is not taken
+     */
+    bool check_pos_block_maker(const block &bl, const crypto::hash &id, block_verification_context &bvc);
+
+    // Puts down in bvc what it means for a block and its sender that a check of pos_chain ended like this. True if the block passed it.
+    bool judge_pos_block(pos_chain::block_result res, const block &bl, const crypto::hash &id, const std::string &err, block_verification_context &bvc);
+
+    /**
+     * @brief how much a block on top of `parent` can weigh at most
+     *
+     * As when the block joins the main chain: it goes by the median of the blocks below it.
+     */
+    uint64_t get_pos_block_weight_bound(const crypto::hash &parent) const;
+
+    // Sees to the transactions of blocks that are neither on the main chain nor beside it any more: what another block beside the main chain names stays
+    // because of that one, for the others see tx_memory_pool::release_block_txs(). To be called with the pool's and the chain's lock held, when the
+    // main chain is where it is going to stay.
+    void release_block_txs(const std::vector<crypto::hash> &tx_ids);
+    // Drops a block beside the main chain, and adds the transactions that it has brought to the list: they are for release_block_txs() then.
+    void drop_alternative_block(const crypto::hash &id, std::vector<crypto::hash> &txs_brought);
+
     /**
      * @brief handles a block when proof of stake has started, or a proof of stake block before
      *
@@ -1517,7 +1576,7 @@ namespace cryptonote
      *
      * For when the fork choice is given up (it is set up again from the main chain, or proof of
      * stake has not started any more): a side block that stayed would count as known, though
-     * nothing knows how to build on it.
+     * nothing knows how to build on it. To be called with the pool's and the chain's lock held.
      */
     void drop_pos_side_blocks();
 
@@ -1614,7 +1673,14 @@ namespace cryptonote
      * @return true
      */
     bool update_next_cumulative_weight_limit();
-    void return_tx_to_pool(std::vector<transaction> &txs);
+    /**
+     * @brief puts transactions that a block has taken from the pool back, as they were there
+     *
+     * @param bl the block
+     * @param txs the first ones of its transactions
+     * @param metas what the pool knew about each of them
+     */
+    void return_tx_to_pool(const block &bl, const std::vector<transaction> &txs, const std::vector<txpool_tx_meta_t> &metas);
 
     /**
      * @brief make sure a transaction isn't attempting a double-spend

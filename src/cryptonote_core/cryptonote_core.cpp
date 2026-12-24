@@ -978,8 +978,30 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
   bool core::handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay)
   {
+    return handle_incoming_txs(tx_blobs, tvc, keeped_by_block, relayed, do_not_relay, NULL, NULL);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::handle_block_txs(const block &b, const std::vector<blobdata> &tx_blobs, std::vector<tx_verification_context> &tvc, std::vector<crypto::hash> &brought)
+  {
+    return handle_incoming_txs(tx_blobs, tvc, true, true, false, &b.tx_hashes, &brought);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::check_block_maker(const block &b, const crypto::hash &id, const std::vector<blobdata> &txs, block_verification_context &bvc)
+  {
+    TRY_ENTRY();
+    return m_blockchain_storage.check_block_maker(b, id, txs, bvc);
+    CATCH_ENTRY_L0("core::check_block_maker()", false);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const std::vector<crypto::hash> *named, std::vector<crypto::hash> *brought)
+  {
     TRY_ENTRY();
     CRITICAL_REGION_LOCAL(m_incoming_tx_lock);
+
+    // those that a block names and that have not come yet
+    std::unordered_set<crypto::hash> expected;
+    if (named)
+      expected.insert(named->begin(), named->end());
 
     std::vector<txpool_event> results(tx_blobs.size());
 
@@ -1008,6 +1030,14 @@ namespace cryptonote
     for (size_t i = 0; i < tx_blobs.size(); i++, ++it) {
       if (!results[i].res)
         continue;
+      if (named && !expected.erase(results[i].hash))
+      {
+        MERROR_VER("tx " << results[i].hash << " came with a block that does not name it, or came twice");
+        tvc[i].m_verifivation_failed = true;
+        tvc[i].m_not_in_block = true;
+        results[i].res = false;
+        continue;
+      }
       if(m_mempool.have_tx(results[i].hash))
       {
         LOG_PRINT_L2("tx " << results[i].hash << "already have transaction in tx_pool");
@@ -1074,6 +1104,8 @@ namespace cryptonote
       {
         MDEBUG("tx added: " << results[i].hash);
         valid_events = true;
+        if (brought)
+          brought->push_back(results[i].hash);
       }
       else
         results[i].res = false;
@@ -1812,6 +1844,12 @@ namespace cryptonote
   bool core::have_block(const crypto::hash& id, int *where) const
   {
     return m_blockchain_storage.have_block(id, where);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::have_tx(const crypto::hash &id) const
+  {
+    // (the pool first: a block can take the transaction from there onto the chain in the meantime)
+    return m_mempool.have_tx(id) || m_blockchain_storage.have_tx(id);
   }
   //-----------------------------------------------------------------------------------------------
   bool core::parse_tx_from_blob(transaction& tx, crypto::hash& tx_hash, const blobdata& blob) const

@@ -78,8 +78,13 @@ public:
   // The chain-entry validator requires the first advertised block to be known
   // to the node, otherwise the reply is dropped as an unknown chain.  Report
   // alt-chain membership so an advertised chain is accepted and processed.
+  // Only for the ids of consume_hash()'s small pool: an announced block, whose
+  // id is a real hash, is not looked at if it is known.
   bool have_block(const crypto::hash& id, int *where = NULL) const
   {
+    for (size_t i = 1; i < sizeof(id.data); ++i)
+      if (id.data[i])
+        return false;
     if (where)
       *where = cryptonote::HAVE_BLOCK_ALT_CHAIN;
     return true;
@@ -88,6 +93,9 @@ public:
   bool handle_incoming_tx(const cryptonote::blobdata& tx_blob, cryptonote::tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay) { return true; }
   bool handle_incoming_txs(const std::vector<cryptonote::blobdata>& tx_blob, std::vector<cryptonote::tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay) { return true; }
   bool handle_incoming_block(const cryptonote::blobdata& block_blob, cryptonote::block_verification_context& bvc, bool update_miner_blocktemplate = true) { return true; }
+  bool handle_block_txs(const cryptonote::block& b, const std::vector<cryptonote::blobdata>& tx_blobs, std::vector<cryptonote::tx_verification_context>& tvc, std::vector<crypto::hash>& brought) { return true; }
+  void settle_block_txs(const crypto::hash& id, const std::vector<crypto::hash>& brought) {}
+  bool check_block_maker(const cryptonote::block& b, const crypto::hash& id, const std::vector<cryptonote::blobdata>& txs, cryptonote::block_verification_context& bvc) { return true; }
   void pause_mine(){}
   void resume_mine(){}
   bool on_idle(){return true;}
@@ -104,6 +112,7 @@ public:
   cryptonote::network_type get_nettype() const { return cryptonote::MAINNET; }
   bool get_pool_transaction(const crypto::hash& id, cryptonote::blobdata& tx_blob) const { return false; }
   bool pool_has_tx(const crypto::hash &txid) const { return false; }
+  bool have_tx(const crypto::hash &id) const { return false; }
   bool get_pool_transaction_hashes(std::vector<crypto::hash>& txs, bool include_unrelayed_txes = true) const { return false; }
   bool get_txpool_complement(std::vector<crypto::hash> hashes, std::vector<cryptonote::blobdata> &txes) { return false; }
   crypto::hash get_block_id_by_height(uint64_t height) const { return crypto::null_hash; }
@@ -205,7 +214,7 @@ static cryptonote::blobdata consume_tx_blob(FuzzedDataProvider &fdp)
 }
 
 static cryptonote::blobdata consume_block_blob(FuzzedDataProvider &fdp, uint64_t height,
-    size_t n_txs, const crypto::hash &prev_id)
+    const std::vector<cryptonote::blobdata> &txs, const crypto::hash &prev_id)
 {
   if (fdp.ConsumeIntegralInRange<int>(0, 3) == 0)
     return fdp.ConsumeRandomLengthString(256);
@@ -227,9 +236,16 @@ static cryptonote::blobdata consume_block_blob(FuzzedDataProvider &fdp, uint64_t
   out.target = cryptonote::txout_to_key(pub_key);
   b.miner_tx.vout.push_back(out);
   // The response validator requires the number of tx hashes in the block to
-  // match the transaction list of the block entry.
-  for (size_t i = 0; i < n_txs; ++i)
-    b.tx_hashes.push_back(consume_hash(fdp));
+  // match the transaction list of the block entry, and a transaction that the
+  // block does not name is refused.
+  for (const cryptonote::blobdata &tx_blob : txs)
+  {
+    cryptonote::transaction tx;
+    crypto::hash tx_hash;
+    if (fdp.ConsumeIntegralInRange<int>(0, 7) == 0 || !cryptonote::parse_and_validate_tx_from_blob(tx_blob, tx, tx_hash))
+      tx_hash = consume_hash(fdp);
+    b.tx_hashes.push_back(tx_hash);
+  }
   return cryptonote::block_to_blob(b);
 }
 
@@ -238,9 +254,9 @@ static cryptonote::block_complete_entry consume_block_entry(FuzzedDataProvider &
 {
   cryptonote::block_complete_entry entry{};
   const size_t n_txs = fdp.ConsumeIntegralInRange<size_t>(0, 3);
-  entry.block = consume_block_blob(fdp, height, n_txs, prev_id);
   for (size_t i = 0; i < n_txs; ++i)
     entry.txs.push_back(consume_tx_blob(fdp));
+  entry.block = consume_block_blob(fdp, height, entry.txs, prev_id);
   return entry;
 }
 
@@ -348,7 +364,7 @@ static message build_message(FuzzedDataProvider &fdp)
       req.cumulative_difficulty = fdp.ConsumeIntegral<uint64_t>();
       req.m_block_ids = consume_hashes(fdp);
       const crypto::hash first_prev = consume_hash(fdp);
-      req.first_block = consume_block_blob(fdp, req.start_height, 0, first_prev);
+      req.first_block = consume_block_blob(fdp, req.start_height, {}, first_prev);
       return {cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::ID, true, to_blob(req)};
     }
     case 9:

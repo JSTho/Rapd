@@ -55,6 +55,13 @@
 
 using namespace cryptonote;
 
+namespace
+{
+  // Every transaction in a block spends something: it has a key image, an output key and a
+  // signature, 128 bytes together. So none weighs less than this.
+  const uint64_t MIN_TX_WEIGHT = 100;
+}
+
 //------------------------------------------------------------------
 bool Blockchain::set_pos_config(const pos::config &c)
 {
@@ -204,80 +211,160 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   return true;
 }
 //------------------------------------------------------------------
+void Blockchain::retry_pos_rebuild()
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (!m_pos_rebuild_needed)
+    return;
+  try
+  {
+    uint64_t bad_height;
+    if (!rebuild_pos(bad_height))
+      MERROR("Failed to work out the proof of stake state again");
+    m_hardfork->reorganize_from_chain_height(m_db->height());
+  }
+  catch (const std::exception &e)
+  {
+    MERROR("Exception while working out the proof of stake state again: " << e.what());
+  }
+}
+//------------------------------------------------------------------
 void Blockchain::drop_pos_side_blocks()
 {
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   size_t dropped = 0;
+  std::vector<crypto::hash> txs_gone;
   for (auto it = m_alternative_chains.begin(); it != m_alternative_chains.end(); )
   {
     if (it->second.bl.major_version >= HF_VERSION_ETH_POS)
     {
+      txs_gone.insert(txs_gone.end(), it->second.txs_brought.begin(), it->second.txs_brought.end());
       it = m_alternative_chains.erase(it);
       ++dropped;
     }
     else
       ++it;
   }
-  if (dropped)
-    MINFO("Proof of stake: " << dropped << " block(s) beside the main chain are dropped with the fork choice that knew them");
+  if (!dropped)
+    return;
+  MINFO("Proof of stake: " << dropped << " block(s) beside the main chain are dropped with the fork choice that knew them");
+  try
+  {
+    release_block_txs(txs_gone);
+  }
+  catch (const std::exception &e)
+  {
+    MERROR("Failed to see to the transactions of the blocks beside the main chain: " << e.what());
+  }
 }
 //------------------------------------------------------------------
-bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block_verification_context &bvc)
+bool Blockchain::check_block_maker(const block &bl, const crypto::hash &id, const std::vector<blobdata> &txs, block_verification_context &bvc)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  // (the pool's lock as well: without it another thread could be in the middle of adding blocks)
+  CRITICAL_REGION_LOCAL(m_tx_pool);
+  CRITICAL_REGION_LOCAL1(m_blockchain_lock);
+  // (as before every other block: without the proof of stake state nothing can be said about this one)
+  retry_pos_rebuild();
+  // (the blocks that add_new_block() hands to handle_pos_block())
+  if (!m_pos.enabled() || (!m_pos.started() && bl.major_version < HF_VERSION_ETH_POS) || have_block(id))
+    return true;
+  if (!check_pos_block_maker(bl, id, bvc))
+    return false;
+
+  uint64_t weight = get_transaction_weight(bl.miner_tx);
+  for (const blobdata &tx: txs)
+    weight += tx.size();
+  if (bl.tx_hashes.size() > txs.size())
+    weight += (bl.tx_hashes.size() - txs.size()) * MIN_TX_WEIGHT;
+  const uint64_t bound = get_pos_block_weight_bound(bl.prev_id);
+  if (weight > bound)
+  {
+    // (nothing is said about the block's id: whether the transactions are those that it names is not known yet)
+    MERROR_VER("Block with id: " << id << " is refused: it weighs " << weight << " at least, and no block in its place can weigh more than " << bound);
+    bvc.m_verifivation_failed = true;
+    return false;
+  }
+  return true;
+}
+//------------------------------------------------------------------
+uint64_t Blockchain::get_pos_block_weight_bound(const crypto::hash &parent) const
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
-  bvc.m_added_to_main_chain = false;
-  if (!m_pos.started())
+  // the weights of the blocks that the median is made of: first those of the branch, from its top down
+  std::vector<size_t> weights;
+  crypto::hash cur = parent;
+  while (weights.size() < CRYPTONOTE_REWARD_BLOCKS_WINDOW)
   {
-    // this chain has not got to the start of proof of stake: the block belongs further on
-    MERROR_VER("Block with id: " << id << " is a proof of stake block, and this chain has not reached the start of proof of stake");
-    bvc.m_marked_as_orphaned = true;
-    return false;
+    const auto alt = m_alternative_chains.find(cur);
+    if (alt == m_alternative_chains.end())
+      break;
+    weights.push_back(alt->second.block_cumulative_weight);
+    cur = alt->second.bl.prev_id;
   }
+  if (weights.size() < CRYPTONOTE_REWARD_BLOCKS_WINDOW)
+  {
+    uint64_t height = 0;
+    if (!m_db->block_exists(cur, &height))
+      return std::numeric_limits<uint64_t>::max();
+    for (uint64_t h = height + 1; h > 0 && weights.size() < CRYPTONOTE_REWARD_BLOCKS_WINDOW; --h)
+      weights.push_back(m_db->get_block_weight(h - 1));
+  }
+  return 2 * std::max<uint64_t>(epee::misc_utils::median(weights), get_min_block_weight(HF_VERSION_ETH_POS));
+}
+//------------------------------------------------------------------
+void Blockchain::settle_block_txs(const crypto::hash &id, const std::vector<crypto::hash> &brought)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  if (brought.empty())
+    return;
+  CRITICAL_REGION_LOCAL(m_tx_pool);
+  CRITICAL_REGION_LOCAL1(m_blockchain_lock);
+  // (what the database transaction holds is given up as a whole then)
   if (m_pos_in_batch && !m_batch_success)
+    return;
+  try
   {
-    // A write of the database transaction that this block arrives in has failed: the
-    // transaction is given up when it ends, and the proof of stake state is worked out again
-    // from the database then. Nothing is held against the block or its sender.
-    MERROR_VER("Block with id: " << id << " is not taken now: the database transaction that it arrives in has failed");
-    return false;
+    if (m_db->block_exists(id))
+      return;
+    const auto alt = m_alternative_chains.find(id);
+    if (alt == m_alternative_chains.end())
+      release_block_txs(brought);
+    else
+      alt->second.txs_brought.insert(alt->second.txs_brought.end(), brought.begin(), brought.end());
   }
-
-  // a block that names a transaction twice is no block, whoever signed it (the id covers the list)
+  catch (const std::exception &e)
   {
-    std::unordered_set<crypto::hash> tx_ids;
-    for (const crypto::hash &tx_id: bl.tx_hashes)
-    {
-      if (!tx_ids.insert(tx_id).second)
-      {
-        MERROR_VER("Block with id: " << id << " is invalid: it names transaction " << tx_id << " twice");
-        m_invalid_blocks.insert(id);
-        bvc.m_verifivation_failed = true;
-        return false;
-      }
-    }
+    MERROR("Failed to see to the transactions that came with block " << id << ": " << e.what());
   }
-  // Whoever hands in a block hands in its transactions before it, so they are in the pool or on the
-  // chain now. Without one of them the block could not join the chain when the fork choice names it,
-  // and nodes that hear of it from this one would ask for it in vain. (Nothing is wrong with the
-  // block itself: it is taken when it comes with its transactions.)
-  for (const crypto::hash &tx_id: bl.tx_hashes)
+}
+//------------------------------------------------------------------
+void Blockchain::release_block_txs(const std::vector<crypto::hash> &tx_ids)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  if (tx_ids.empty())
+    return;
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  std::unordered_set<crypto::hash> gone(tx_ids.begin(), tx_ids.end());
+  for (auto &alt: m_alternative_chains)
   {
-    if (!m_tx_pool.have_tx(tx_id) && !m_db->tx_exists(tx_id))
-    {
-      MERROR_VER("Block with id: " << id << " is not taken: its transaction " << tx_id << " is missing");
-      bvc.m_verifivation_failed = true;
-      return false;
-    }
+    // a transaction that this block needs as well stays for as long as the block does
+    for (const crypto::hash &tx_id: alt.second.bl.tx_hashes)
+      if (gone.erase(tx_id))
+        alt.second.txs_brought.push_back(tx_id);
   }
-
-  const uint64_t now_ms = pos_now_ms();
-  std::string err;
-  const pos_chain::block_result res = m_pos.prepare_block(bl, id, now_ms, err);
+  if (!gone.empty())
+    m_tx_pool.release_block_txs(std::vector<crypto::hash>(gone.begin(), gone.end()));
+}
+//------------------------------------------------------------------
+bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, const crypto::hash &id, const std::string &err, block_verification_context &bvc)
+{
   switch (res)
   {
     case pos_chain::block_result::ok:
-      break;
+      return true;
     case pos_chain::block_result::orphan:
       if (m_db->block_exists(bl.prev_id))
       {
@@ -310,10 +397,110 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
       bvc.m_verifivation_failed = true;
       return false;
   }
+}
+//------------------------------------------------------------------
+bool Blockchain::check_pos_block_maker(const block &bl, const crypto::hash &id, block_verification_context &bvc)
+{
+  if (!m_pos.started())
+  {
+    // this chain has not got to the start of proof of stake: the block belongs further on
+    MERROR_VER("Block with id: " << id << " is a proof of stake block, and this chain has not reached the start of proof of stake");
+    bvc.m_marked_as_orphaned = true;
+    return false;
+  }
+  if (m_pos_in_batch && !m_batch_success)
+  {
+    // A write of the database transaction that this block arrives in has failed: the
+    // transaction is given up when it ends, and the proof of stake state is worked out again
+    // from the database then. Nothing is held against the block or its sender.
+    MERROR_VER("Block with id: " << id << " is not taken now: the database transaction that it arrives in has failed");
+    return false;
+  }
+
+  std::string err;
+  const pos_chain::block_result res = m_pos.check_proposer(bl, id, pos_now_ms(), err);
+  if (!judge_pos_block(res, bl, id, err, bvc))
+    return false;
+
+  // a block that names a transaction twice is no block, whoever signed it (the id covers the list)
+  std::unordered_set<crypto::hash> tx_ids;
+  for (const crypto::hash &tx_id: bl.tx_hashes)
+  {
+    if (!tx_ids.insert(tx_id).second)
+    {
+      MERROR_VER("Block with id: " << id << " is invalid: it names transaction " << tx_id << " twice");
+      m_invalid_blocks.insert(id);
+      bvc.m_verifivation_failed = true;
+      return false;
+    }
+  }
+  return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block_verification_context &bvc)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  bvc.m_added_to_main_chain = false;
+  if (!check_pos_block_maker(bl, id, bvc))
+    return false;
+
+  // Whoever hands in a block hands in its transactions before it, so they are in the pool or on the
+  // chain now. Without one of them the block could not join the chain when the fork choice names it,
+  // and nodes that hear of it from this one would ask for it in vain. (Nothing is wrong with the
+  // block itself: it is taken when it comes with its transactions.)
+  for (const crypto::hash &tx_id: bl.tx_hashes)
+  {
+    if (!m_db->txpool_has_tx(tx_id) && !m_db->tx_exists(tx_id))
+    {
+      MERROR_VER("Block with id: " << id << " is not taken: its transaction " << tx_id << " is missing");
+      bvc.m_verifivation_failed = true;
+      bvc.m_missing_txs = true;
+      return false;
+    }
+  }
+  // A block that is too heavy is found out when it joins the main chain. This one may never do that,
+  // and it is kept with all its transactions. (Every node has to come to the same weight, wherever its
+  // main chain has the transactions. So this one counts what they weigh, and stops at the bound: a block
+  // of a few kilobytes can name many big transactions of the chain.)
+  const uint64_t bound = get_pos_block_weight_bound(bl.prev_id);
+  uint64_t weight = get_transaction_weight(bl.miner_tx);
+  for (const crypto::hash &tx_id: bl.tx_hashes)
+  {
+    if (weight > bound)
+      break;
+    txpool_tx_meta_t meta;
+    if (m_db->get_txpool_tx_meta(tx_id, meta))
+    {
+      weight += meta.weight;
+      continue;
+    }
+    blobdata tx_blob;
+    transaction tx;
+    if (!m_db->get_tx_blob(tx_id, tx_blob) || !parse_and_validate_tx_from_blob(tx_blob, tx))
+    {
+      MERROR("Block with id: " << id << " could not be checked: transaction " << tx_id << " cannot be read from the chain");
+      return false;
+    }
+    weight += get_transaction_weight(tx, tx_blob.size());
+  }
+  if (weight > bound)
+  {
+    MERROR_VER("Block with id: " << id << " is invalid: it weighs " << weight << " or more, and no block in its place can weigh more than " << bound);
+    m_invalid_blocks.insert(id);
+    bvc.m_verifivation_failed = true;
+    return false;
+  }
+
+  std::string err;
+  const pos_chain::block_result res = m_pos.prepare_block(bl, id, pos_now_ms(), err);
+  if (!judge_pos_block(res, bl, id, err, bvc))
+    return false;
 
   // the block's place in the chain: its parent is a block of the main chain or an alternative block
   block_extended_info bei = AUTO_VAL_INIT(bei);
   bei.bl = bl;
+  bei.block_cumulative_weight = weight;
   bool parent_found = false;
   try
   {
@@ -393,14 +580,16 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
   // A proposer that signs many blocks for one slot must not fill this node's memory: of its
   // blocks for the slot only a few are kept. The chain stands at the fork choice's head now, so
   // every block that is not on it and that nothing was built on can go.
+  std::vector<crypto::hash> txs_gone;
   for (const crypto::hash &h: m_pos.get_surplus_blocks(id, [this](const crypto::hash &h) { return m_db->block_exists(h); }))
   {
     if (!m_pos.evict_block(h))
       continue;
-    m_alternative_chains.erase(h);
+    drop_alternative_block(h, txs_gone);
     bvc.m_pos_surplus = true;
     MINFO("Proof of stake: block " << h << " is let go: proposer " << bl.pos_proposer_index << " signed more blocks for slot " << bl.pos_slot << " than are kept");
   }
+  release_block_txs(txs_gone);
 
   if (m_db->block_exists(id))
   {
@@ -414,9 +603,23 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
     bvc.m_pos_side_block = true;
     return true;
   }
-  // its transactions were looked at and it was dropped
+  // it should have joined the main chain, and could not
   bvc.m_verifivation_failed = true;
+  const auto dropped = m_pos_dropped.find(id);
+  if (dropped != m_pos_dropped.end())
+  {
+    bvc.m_missing_txs = dropped->second == pos_fail_missing_tx;
+  }
   return false;
+}
+//------------------------------------------------------------------
+void Blockchain::drop_alternative_block(const crypto::hash &id, std::vector<crypto::hash> &txs_brought)
+{
+  const auto alt = m_alternative_chains.find(id);
+  if (alt == m_alternative_chains.end())
+    return;
+  txs_brought.insert(txs_brought.end(), alt->second.txs_brought.begin(), alt->second.txs_brought.end());
+  m_alternative_chains.erase(alt);
 }
 //------------------------------------------------------------------
 bool Blockchain::update_pos_head()
@@ -433,7 +636,11 @@ bool Blockchain::update_pos_head()
   // the blocks of the chain as it is now that leave it, the newest first
   const uint64_t old_height = m_db->height();
   std::vector<crypto::hash> left;
+  // the transactions of the blocks that are dropped. Whether one stays in the pool is looked at when
+  // the chain has got to where it stays: until then blocks are missing that the transaction may refer to
+  std::vector<crypto::hash> txs_gone;
 
+  m_pos_dropped.clear();
   // every round either ends the loop or takes at least one block out of the fork choice
   for (;;)
   {
@@ -467,7 +674,7 @@ bool Blockchain::update_pos_head()
       MERROR("Proof of stake: the fork choice names block " << cur << ", which the chain does not have. It is forgotten.");
       const std::vector<crypto::hash> gone = m_pos.forget_block(cur);
       for (const crypto::hash &h: gone)
-        m_alternative_chains.erase(h);
+        drop_alternative_block(h, txs_gone);
       // (nor may this go round for ever if the fork choice does not know the block itself)
       if (gone.empty())
         break;
@@ -490,6 +697,8 @@ bool Blockchain::update_pos_head()
       bei.block_cumulative_weight = m_db->get_block_weight(bei.height);
       bei.already_generated_coins = m_db->get_block_already_generated_coins(bei.height);
       bei.bl = pop_block_from_blockchain(true);
+      // (its transactions are back in the pool, as those of a block)
+      bei.txs_brought = bei.bl.tx_hashes;
       const crypto::hash id = get_block_hash(bei.bl);
       m_alternative_chains[id] = bei;
       if (bei.height + left.size() + 1 == old_height)
@@ -549,8 +758,12 @@ bool Blockchain::update_pos_head()
       // nothing that builds on it does. Without it the fork choice names another head.
       const std::vector<crypto::hash> gone = m_pos.forget_block(failed_id);
       for (const crypto::hash &h: gone)
-        m_alternative_chains.erase(h);
-      m_alternative_chains.erase(failed_id);
+      {
+        drop_alternative_block(h, txs_gone);
+        m_pos_dropped[h] = m_pos_fail_reason;
+      }
+      drop_alternative_block(failed_id, txs_gone);
+      m_pos_dropped[failed_id] = m_pos_fail_reason;
       if (m_pos_fail_reason == pos_fail_block)
       {
         m_invalid_blocks.insert(failed_id);
@@ -580,14 +793,17 @@ bool Blockchain::update_pos_head()
     uint64_t final_height = 0;
     if (m_db->block_exists(final_checkpoint.root, &final_height))
     {
-      size_t dropped = 0;
+      const size_t before = m_alternative_chains.size();
       for (const crypto::hash &h: m_pos.prune())
-        dropped += m_alternative_chains.erase(h);
+        drop_alternative_block(h, txs_gone);
+      const size_t dropped = before - m_alternative_chains.size();
       m_pos_pruned_checkpoint = final_checkpoint;
       MGINFO("Proof of stake: epoch " << final_checkpoint.epoch << " is final. Its first block is at height " << final_height << " <" << final_checkpoint.root << ">"
           << (dropped ? ", " + std::to_string(dropped) + " block(s) beside the final chain are dropped" : std::string()));
     }
   }
+
+  release_block_txs(txs_gone);
 
   // For the operator's program for reorganisations. A branch that turned out to be invalid may have
   // been left again: what counts is where the chain differs from the one before this call.

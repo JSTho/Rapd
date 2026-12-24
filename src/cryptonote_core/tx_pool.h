@@ -137,6 +137,37 @@ namespace cryptonote
     bool take_tx(const crypto::hash &id, transaction &tx, size_t& tx_weight, uint64_t& fee, bool &relayed, bool &do_not_relay, bool &double_spend_seen);
 
     /**
+     * @copydoc take_tx(const crypto::hash&, transaction&, size_t&, uint64_t&, bool&, bool&, bool&)
+     *
+     * @param meta return-by-reference all that the pool knew about the transaction
+     */
+    bool take_tx(const crypto::hash &id, transaction &tx, txpool_tx_meta_t &meta);
+
+    /**
+     * @brief puts a transaction that was taken from the pool back, as it was
+     *
+     * Nothing about it is checked again.
+     *
+     * @param id the hash of the transaction
+     * @param tx the transaction
+     * @param meta what take_tx() returned about it
+     *
+     * @return false if the database could not take it
+     */
+    bool put_back_tx(const crypto::hash &id, const transaction &tx, const txpool_tx_meta_t &meta);
+
+    /**
+     * @brief sees to transactions that came with a block when no block beside the main chain needs them any more
+     *
+     * One that the pool would take now if it came by itself stays as if it had done so. The others
+     * leave the pool. It is as if they had never been there: they can come again. (If the inputs of
+     * very many did not hold when they came, only some of them are checked once more: see inputs_hold().)
+     *
+     * @param ids the hashes of the transactions, in the pool or not (any more)
+     */
+    void release_block_txs(const std::vector<crypto::hash> &ids);
+
+    /**
      * @brief checks if the pool has a transaction with the given hash
      *
      * @param id the hash to look for

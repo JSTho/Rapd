@@ -3603,21 +3603,14 @@ bool Blockchain::check_block_timestamp(const block& b, uint64_t& median_ts) cons
   return check_block_timestamp(timestamps, b, median_ts);
 }
 //------------------------------------------------------------------
-void Blockchain::return_tx_to_pool(std::vector<transaction> &txs)
+void Blockchain::return_tx_to_pool(const block &bl, const std::vector<transaction> &txs, const std::vector<txpool_tx_meta_t> &metas)
 {
-  uint8_t version = get_current_hard_fork_version();
-  for (auto& tx : txs)
+  // As they were: that the block has failed says nothing about them. (To add them anew would mean to check
+  // them once more, and to mark all of them as transactions that are there because of a block.)
+  for (size_t i = 0; i < txs.size(); ++i)
   {
-    cryptonote::tx_verification_context tvc = AUTO_VAL_INIT(tvc);
-    // We assume that if they were in a block, the transactions are already
-    // known to the network as a whole. However, if we had mined that block,
-    // that might not be always true. Unlikely though, and always relaying
-    // these again might cause a spike of traffic as many nodes re-relay
-    // all the transactions in a popped block when a reorg happens.
-    if (!m_tx_pool.add_tx(tx, tvc, true, true, false, version))
-    {
-      MERROR("Failed to return taken transaction with hash: " << get_transaction_hash(tx) << " to tx_pool");
-    }
+    if (!m_tx_pool.put_back_tx(bl.tx_hashes[i], txs[i], metas[i]))
+      MERROR("Failed to return taken transaction with hash: " << bl.tx_hashes[i] << " to tx_pool");
   }
 }
 //------------------------------------------------------------------
@@ -3848,6 +3841,7 @@ leave:
   size_t cumulative_block_weight = coinbase_weight;
 
   std::vector<transaction> txs;
+  std::vector<txpool_tx_meta_t> txs_meta;       // what the pool knew about them
   key_images_container keys;
 
   uint64_t fee_summary = 0;
@@ -3864,12 +3858,11 @@ leave:
   // from the tx_pool and validating them.  Each is then added
   // to txs.  Keys spent in each are added to <keys> by the double spend check.
   txs.reserve(bl.tx_hashes.size());
+  txs_meta.reserve(bl.tx_hashes.size());
   for (const crypto::hash& tx_id : bl.tx_hashes)
   {
     transaction tx;
-    size_t tx_weight = 0;
-    uint64_t fee = 0;
-    bool relayed = false, do_not_relay = false, double_spend_seen = false;
+    txpool_tx_meta_t tx_meta;
     TIME_MEASURE_START(aa);
 
 // XXX old code does not check whether tx exists
@@ -3877,7 +3870,7 @@ leave:
     {
       MERROR("Block with id: " << id << " attempting to add transaction already in blockchain with id: " << tx_id);
       bvc.m_verifivation_failed = true;
-      return_tx_to_pool(txs);
+      return_tx_to_pool(bl, txs, txs_meta);
       goto leave;
     }
 
@@ -3886,12 +3879,13 @@ leave:
     TIME_MEASURE_START(bb);
 
     // get transaction with hash <tx_id> from tx_pool
-    if(!m_tx_pool.take_tx(tx_id, tx, tx_weight, fee, relayed, do_not_relay, double_spend_seen))
+    if(!m_tx_pool.take_tx(tx_id, tx, tx_meta))
     {
       MERROR_VER("Block with id: " << id  << " has at least one unknown transaction with id: " << tx_id);
       bvc.m_verifivation_failed = true;
+      bvc.m_missing_txs = true;
       m_pos_fail_reason = pos_fail_missing_tx;
-      return_tx_to_pool(txs);
+      return_tx_to_pool(bl, txs, txs_meta);
       goto leave;
     }
 
@@ -3901,6 +3895,7 @@ leave:
     // store the list of transactions all at once or return the ones we've
     // taken from the tx_pool back to it if the block fails verification.
     txs.push_back(tx);
+    txs_meta.push_back(tx_meta);
     TIME_MEASURE_START(dd);
 
     // For a proof of stake block the check that is switched off below is made here. A block of
@@ -3917,7 +3912,7 @@ leave:
       {
         MERROR_VER("Block with id: " << id << " has a transaction (id: " << tx_id << ") that spends a key image that the block spends already");
         bvc.m_verifivation_failed = true;
-        return_tx_to_pool(txs);
+        return_tx_to_pool(bl, txs, txs_meta);
         goto leave;
       }
     }
@@ -3955,7 +3950,7 @@ leave:
         MERROR_VER("tx_index " << tx_index << ", m_blocks_txs_check " << m_blocks_txs_check.size() << ":");
         for (const auto &h: m_blocks_txs_check) MERROR_VER("  " << h);
         bvc.m_verifivation_failed = true;
-        return_tx_to_pool(txs);
+        return_tx_to_pool(bl, txs, txs_meta);
         goto leave;
       }
     }
@@ -3971,15 +3966,15 @@ leave:
         add_block_as_invalid(bl, id);
         MERROR_VER("Block with id " << id << " added as invalid because of wrong inputs in transactions");
         bvc.m_verifivation_failed = true;
-        return_tx_to_pool(txs);
+        return_tx_to_pool(bl, txs, txs_meta);
         goto leave;
       }
     }
 #endif
     TIME_MEASURE_FINISH(cc);
     t_checktx += cc;
-    fee_summary += fee;
-    cumulative_block_weight += tx_weight;
+    fee_summary += tx_meta.fee;
+    cumulative_block_weight += tx_meta.weight;
   }
 
   m_blocks_txs_check.clear();
@@ -3997,14 +3992,14 @@ leave:
     {
       MERROR_VER("Block with id: " << id << " names " << bl.pos_body.deposits.size() << " deposit(s), its transactions make " << pos_deposits.size() << " and they are not the same");
       bvc.m_verifivation_failed = true;
-      return_tx_to_pool(txs);
+      return_tx_to_pool(bl, txs, txs_meta);
       goto leave;
     }
     if (!validate_pos_miner_transaction(bl, pos_meta, cumulative_block_weight, fee_summary, base_reward, already_generated_coins, m_hardfork->get_current_version()))
     {
       MERROR_VER("Block with id: " << id << " has incorrect miner transaction");
       bvc.m_verifivation_failed = true;
-      return_tx_to_pool(txs);
+      return_tx_to_pool(bl, txs, txs_meta);
       goto leave;
     }
   }
@@ -4013,7 +4008,7 @@ leave:
   {
     MERROR_VER("Block with id: " << id << " has incorrect miner transaction");
     bvc.m_verifivation_failed = true;
-    return_tx_to_pool(txs);
+    return_tx_to_pool(bl, txs, txs_meta);
     goto leave;
   }
 
@@ -4053,7 +4048,7 @@ leave:
       // (a proof of stake block's key images were looked at above: this is the database's trouble, not the block's)
       if (pos_block)
         m_pos_fail_reason = pos_fail_internal;
-      return_tx_to_pool(txs);
+      return_tx_to_pool(bl, txs, txs_meta);
       return false;
     }
     catch (const std::exception& e)
@@ -4063,7 +4058,7 @@ leave:
       m_batch_success = false;
       bvc.m_verifivation_failed = true;
       m_pos_fail_reason = pos_fail_internal;
-      return_tx_to_pool(txs);
+      return_tx_to_pool(bl, txs, txs_meta);
       return false;
     }
   }
@@ -4395,20 +4390,8 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
     // the blocks of the batch are not in the database after all
     reload_after_lost_batch();
   }
-  else if (m_pos_rebuild_needed)
-  {
-    try
-    {
-      uint64_t bad_height;
-      if (!rebuild_pos(bad_height))
-        MERROR("Failed to work out the proof of stake state again");
-      m_hardfork->reorganize_from_chain_height(m_db->height());
-    }
-    catch (const std::exception &e)
-    {
-      MERROR("Exception while working out the proof of stake state again: " << e.what());
-    }
-  }
+  else
+    retry_pos_rebuild();
 
   if (success && m_sync_counter > 0)
   {
@@ -4607,6 +4590,9 @@ bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete
 
   if(blocks_entry.size() == 0)
     return false;
+
+  // (without it none of the blocks could be taken, and it would look as if their sender was to blame)
+  retry_pos_rebuild();
 
   for (const auto &entry : blocks_entry)
   {

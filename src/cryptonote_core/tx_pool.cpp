@@ -225,7 +225,18 @@ namespace cryptonote
     crypto::hash max_used_block_id = null_hash;
     uint64_t max_used_block_height = 0;
     cryptonote::txpool_tx_meta_t meta;
-    bool ch_inp_res = check_tx_inputs([&tx]()->cryptonote::transaction&{ return tx; }, id, max_used_block_height, max_used_block_id, tvc, kept_by_block);
+    bool ch_inp_res = false;
+    try
+    {
+      ch_inp_res = check_tx_inputs([&tx]()->cryptonote::transaction&{ return tx; }, id, max_used_block_height, max_used_block_id, tvc, kept_by_block);
+    }
+    catch (const DB_EXCEPTION &e)
+    {
+      // This node cannot read its own database. That says nothing about the transaction.
+      MERROR("Failed to check the inputs of tx " << id << ": " << e.what());
+      tvc.m_no_drop_offense = true;
+      return false;
+    }
     if(!ch_inp_res)
     {
       // if the transaction was valid before (kept_by_block), then it
@@ -243,11 +254,11 @@ namespace cryptonote
         meta.last_relayed_time = time(NULL);
         meta.relayed = relayed;
         meta.do_not_relay = do_not_relay;
-        meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx, id);
         meta.bf_padding = 0;
         memset(meta.padding, 0, sizeof(meta.padding));
         try
         {
+          meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx, id);
           if (kept_by_block)
             m_parsed_tx_cache.insert(std::make_pair(id, tx));
           CRITICAL_REGION_LOCAL1(m_blockchain);
@@ -334,7 +345,11 @@ namespace cryptonote
 
     MINFO("Transaction added to pool: txid " << id << " weight: " << tx_weight << " fee/byte: " << (fee / (double)(tx_weight ? tx_weight : 1)) << ", count: " << m_added_txs_by_id.size());
 
-    prune(m_txpool_max_weight);
+    // Not for one that comes with a block: the pool may already hold others of that block, and they
+    // are not marked as such. (Room is made when the block does not need them any more, or by the
+    // next transaction that comes by itself.)
+    if (!kept_by_block)
+      prune(m_txpool_max_weight);
 
     return true;
   }
@@ -495,14 +510,25 @@ namespace cryptonote
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::take_tx(const crypto::hash &id, transaction &tx, size_t& tx_weight, uint64_t& fee, bool &relayed, bool &do_not_relay, bool &double_spend_seen)
   {
+    txpool_tx_meta_t meta;
+    if (!take_tx(id, tx, meta))
+      return false;
+    tx_weight = meta.weight;
+    fee = meta.fee;
+    relayed = meta.relayed;
+    do_not_relay = meta.do_not_relay;
+    double_spend_seen = meta.double_spend_seen;
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::take_tx(const crypto::hash &id, transaction &tx, txpool_tx_meta_t &meta)
+  {
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
 
-    bool sensitive = false;
     try
     {
       LockedTXN lock(m_blockchain.get_db());
-      txpool_tx_meta_t meta;
       if (!m_blockchain.get_txpool_tx_meta(id, meta))
       {
         MERROR("Failed to find tx in txpool");
@@ -523,16 +549,10 @@ namespace cryptonote
       {
         tx.set_hash(id);
       }
-      tx_weight = meta.weight;
-      fee = meta.fee;
-      relayed = meta.relayed;
-      do_not_relay = meta.do_not_relay;
-      double_spend_seen = meta.double_spend_seen;
-      sensitive = meta.do_not_relay;
 
       // remove first, in case this throws, so key images aren't removed
       m_blockchain.remove_txpool_tx(id);
-      reduce_txpool_weight(tx_weight);
+      reduce_txpool_weight(meta.weight);
       remove_transaction_keyimages(tx, id);
       if (!lock.commit())
       {
@@ -546,9 +566,83 @@ namespace cryptonote
       return false;
     }
 
-    remove_tx_from_transient_lists(find_tx_in_sorted_container(id), id, sensitive);
+    remove_tx_from_transient_lists(find_tx_in_sorted_container(id), id, meta.do_not_relay);
     ++m_cookie;
     return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::put_back_tx(const crypto::hash &id, const transaction &tx, const txpool_tx_meta_t &meta)
+  {
+    CRITICAL_REGION_LOCAL(m_transactions_lock);
+    CRITICAL_REGION_LOCAL1(m_blockchain);
+    try
+    {
+      LockedTXN lock(m_blockchain.get_db());
+      m_blockchain.add_txpool_tx(id, tx_to_blob(tx), meta);
+      // (it is not a new one: nothing can have taken its place)
+      if (!insert_key_images(tx, id, true))
+        return false;
+      add_tx_to_transient_lists(id, meta.fee / (double)(meta.weight ? meta.weight : 1), meta.receive_time, meta.do_not_relay);
+      if (!lock.commit())
+      {
+        forget_unwritten_tx(tx, id, meta.do_not_relay);
+        return false;
+      }
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Failed to put tx " << id << " back into the txpool: " << e.what());
+      return false;
+    }
+    m_txpool_weight += meta.weight;
+    ++m_cookie;
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  void tx_memory_pool::release_block_txs(const std::vector<crypto::hash> &ids)
+  {
+    CRITICAL_REGION_LOCAL(m_transactions_lock);
+    CRITICAL_REGION_LOCAL1(m_blockchain);
+    {
+      std::chrono::steady_clock::duration time_left = SECOND_LOOK_TIME;
+      // (one write for all of them)
+      LockedTXN lock(m_blockchain.get_db());
+      try
+      {
+        for (const crypto::hash &id: ids)
+        {
+          txpool_tx_meta_t meta;
+          if (!m_blockchain.get_txpool_tx_meta(id, meta) || !meta.kept_by_block)
+            continue;
+          const cryptonote::blobdata txblob = m_blockchain.get_txpool_tx_blob(id);
+          transaction tx;
+          // (as in add_tx())
+          if (m_timed_out_transactions.count(id) == 0 && m_blockchain.check_fee(meta.weight, meta.fee) && inputs_hold(id, meta, txblob, time_left)
+              && parse_and_validate_tx_base_from_blob(txblob, tx) && !have_tx_keyimges_as_spent(tx, id))
+          {
+            meta.kept_by_block = false;
+            m_blockchain.update_txpool_tx(id, meta);
+            MINFO("Tx " << id << " stays in the txpool: weight: " << meta.weight);
+            continue;
+          }
+          if (take_tx(id, tx, meta))
+            MINFO("Removed tx " << id << " from txpool: weight: " << meta.weight);
+          m_input_cache.erase(id);
+          m_parsed_tx_cache.erase(id);
+        }
+      }
+      catch (const std::exception &e)
+      {
+        MERROR("Failed to see to the transactions of a block: " << e.what());
+        lock.abort();
+        reload();
+        return;
+      }
+      if (!lock.commit())
+        reload();
+    }
+    // those that stay count for the pool's limit from now on
+    prune(m_txpool_max_weight);
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::get_transaction_info(const crypto::hash &txid, tx_details &td, bool include_sensitive_data) const

@@ -4950,6 +4950,40 @@ TEST(cryptonote_protocol_handler, what_a_block_names_is_not_read_before_the_bloc
     }
 }
 
+// A node that has just come to the end of a download can lack a block or two. On the chain of the delegates the core takes the newest
+// block of a peer for a bad one then. So it only gets to look at a block of the old kind if the parent is here.
+TEST(cryptonote_protocol_handler, a_block_of_the_old_kind_without_its_parent_shows_that_something_is_missing)
+{
+  crypto::hash known{}, other{}, id;
+  known.data[0] = 1;
+  other.data[0] = 2;
+  for (const bool fluffy : {false, true})
+    for (const bool started : {false, true})
+      for (const bool parent_is_here : {false, true})
+      {
+        SCOPED_TRACE(testing::Message() << "fluffy: " << fluffy << ", proof of stake has started: " << started << ", the parent is here: " << parent_is_here);
+        surplus_blocks_test_core core;
+        surplus_blocks_test_p2p p2p;
+        surplus_blocks_test_handler handler{core, &p2p, true};
+        cryptonote::cryptonote_connection_context peer;
+        set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+        p2p.connections = {&peer};
+        core.known = known;
+        core.started = started;
+        core.becomes = surplus_blocks_test_core::outcome::failed;
+
+        const cryptonote::blobdata block = make_test_block(9, parent_is_here ? known : other, 1, id, {}, 5, HF_VERSION_PROOF_OF_STAKE);
+        ASSERT_TRUE(block_with_transactions().announce(handler, peer, fluffy, block, {}));
+        // (once proof of stake has started there is no block of the old kind that could be missing)
+        const bool is_behind = !started && !parent_is_here;
+        EXPECT_EQ(core.looked_at, is_behind ? 0u : 1u);
+        EXPECT_EQ(p2p.asked, is_behind ? std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID} : std::vector<int>{});
+        EXPECT_EQ(p2p.fail_score, is_behind ? 0u : 1u);
+        EXPECT_EQ(p2p.dropped.size(), is_behind ? 0u : 1u);
+        EXPECT_EQ(peer.m_state == cryptonote::cryptonote_connection_context::state_synchronizing, is_behind);
+      }
+}
+
 // A peer that takes no blocks without their transactions would take one for a bad block that lacks some of them.
 TEST(cryptonote_protocol_handler, a_block_that_lacks_a_transaction_only_goes_to_peers_that_ask_for_it)
 {

@@ -637,6 +637,14 @@ namespace cryptonote
     }
     if(m_core.have_block(new_block_id))
       return 1;
+    // On the chain of the delegates the core takes a block whose parent it does not have for a bad one. But then this node has
+    // got behind, or it has just come to the end of a download, and its peer can tell what is missing.
+    if(!m_core.pos_started() && !m_core.have_block(new_block.prev_id))
+    {
+      context.m_state = cryptonote_connection_context::state_synchronizing;
+      send_initial_chain_request(context);
+      return 1;
+    }
 
     m_core.pause_mine();
     const epee::scope_guard resume_mine_on_leave(boost::bind(&t_core::resume_mine, &m_core));

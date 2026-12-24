@@ -5214,6 +5214,9 @@ namespace tools
       er.message = "Command unavailable in restricted mode.";
       return false;
     }
+
+    CHECK_IF_BACKGROUND_SYNCING();
+
     pos::bls_secret_key key;
     pos::bls_public_key pubkey;
     if (!cryptonote::pos_validator::key_from_hex(req.validator_key, key) || !pos::bls::secret_key_to_public_key(key, pubkey))

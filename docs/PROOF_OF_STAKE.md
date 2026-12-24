@@ -129,6 +129,14 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   those that nothing was built on and that are not the head of the chain. The votes for a
   block that was pushed out go on counting for the blocks below it. Two of the blocks are
   enough to prove the offence, and the proof is made when the second one arrives.
+- A node passes on only one of such blocks, so no honest node sends several of them. Each one
+  that pushes out another costs the node that gets it a whole check, even if it was there
+  before. An address may send a hundred of them in ten minutes, not counting the first one for
+  each slot. After that the node does not look at them any more: the sender is dropped, and
+  each one counts against it like an invalid block. What comes from one IPv6 network (/64) is
+  also counted together. When that is too much, the blocks that they announce are passed over,
+  but no address of the network is blamed for what another one has sent, and the node still
+  takes the chain from them.
 
 ## Rewards and payouts
 

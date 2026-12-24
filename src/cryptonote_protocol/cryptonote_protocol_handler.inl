@@ -46,6 +46,7 @@
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "profile_tools.h"
+#include "net/http_protocol_handler.h"
 #include "net/network_throttle-detail.hpp"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
@@ -76,6 +77,9 @@
 #define NON_RESPONSIVE_PEER_KICK_TIME (20 * 1000000) // microseconds
 #define ADD_BLOCKS_RETRY_TIME (5 * 1000) // milliseconds; how long downloaded blocks that the database could not write wait at least
 #define PASSIVE_PEER_KICK_TIME (60 * 1000000) // microseconds
+#define PASSED_ON_BLOCKS_SLOTS 1024 // for how many slots a node remembers whose blocks it has passed on
+#define SURPLUS_BLOCKS_TIME (10 * 60 * 1000) // milliseconds; after this time count_surplus_block begins from zero
+#define SURPLUS_BLOCKS_PER_HOST 100 // how many are taken from one address in this time, not counting the first one of each proposer for each slot
 #define DROP_PEERS_ON_SCORE -2
 
 namespace cryptonote
@@ -559,6 +563,8 @@ namespace cryptonote
       LOG_DEBUG_CC(context, "Received new block while syncing, ignored");
       return 1;
     }
+    if(refuse_block(context, arg.b.block))
+      return 1;
     m_core.pause_mine();
     std::vector<block_complete_entry> blocks;
     blocks.push_back(arg.b);
@@ -600,8 +606,10 @@ namespace cryptonote
       drop_connection(context, true, false);
       return 1;
     }
+    if(bvc.m_pos_surplus)
+      count_surplus_block(context.m_remote_address, arg.b.block);
     // (a valid proof of stake block beside the main chain is passed on as well: validators can only vote for what they have seen)
-    if(bvc.m_added_to_main_chain || (bvc.m_pos_side_block && !bvc.m_pos_do_not_relay))
+    if(bvc.m_added_to_main_chain || bvc.m_pos_side_block)
     {
       //TODO: Add here announce protocol usage
       relay_block(arg, context);
@@ -625,6 +633,8 @@ namespace cryptonote
       LOG_DEBUG_CC(context, "Received new block while syncing, ignored");
       return 1;
     }
+    if(refuse_block(context, arg.b.block))
+      return 1;
     
     m_core.pause_mine();
       
@@ -873,7 +883,9 @@ namespace cryptonote
           drop_connection(context, true, false);
           return 1;
         }
-        if( bvc.m_added_to_main_chain || (bvc.m_pos_side_block && !bvc.m_pos_do_not_relay) )
+        if( bvc.m_pos_surplus )
+          count_surplus_block(context.m_remote_address, arg.b.block);
+        if( bvc.m_added_to_main_chain || bvc.m_pos_side_block )
         {
           //TODO: Add here announce protocol usage
           NOTIFY_NEW_BLOCK::request reg_arg = AUTO_VAL_INIT(reg_arg);
@@ -1352,7 +1364,7 @@ namespace cryptonote
       const boost::posix_time::time_duration dt = now - request_time;
       const float rate = size * 1e6 / (dt.total_microseconds() + 1);
       MDEBUG(context << " adding span: " << arg.blocks.size() << " at height " << start_height << ", " << dt.total_microseconds()/1e6 << " seconds, " << (rate/1e3) << " kB/s, size now " << (m_block_queue.get_data_size() + blocks_size) / 1048576.f << " MB");
-      m_block_queue.add_blocks(start_height, arg.blocks, context.m_connection_id, rate, blocks_size);
+      m_block_queue.add_blocks(start_height, arg.blocks, context.m_connection_id, context.m_remote_address, rate, blocks_size);
 
       context.m_last_known_hash = last_block_hash;
     }
@@ -1467,7 +1479,8 @@ skip:
           uint64_t start_height;
           std::vector<cryptonote::block_complete_entry> blocks;
           boost::uuids::uuid span_connection_id;
-          if (!m_block_queue.get_next_span(start_height, blocks, span_connection_id))
+          epee::net_utils::network_address span_origin;
+          if (!m_block_queue.get_next_span(start_height, blocks, span_connection_id, span_origin))
           {
             MDEBUG(context << " no next span found, going back to download");
             break;
@@ -1522,6 +1535,21 @@ skip:
             break;
           }
 
+          // (An honest node can have a neighbour in its network that sends too many blocks of one proposer
+          // for one slot. One of them can be on the chain, and then the honest node has to be able to bring it)
+          if (std::any_of(blocks.begin(), blocks.end(), [&](const block_complete_entry& block_entry) { return is_refused(span_origin, block_entry.block) == refusal::by_address; }))
+          {
+            // (the connection cannot stay: the same blocks would be asked for again. It may be gone already)
+            m_p2p->add_host_fail(span_origin);
+            m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
+              LOG_PRINT_CCONTEXT_L0("Too many blocks of one validator for one slot come from there at sync phase, dropping connection");
+              drop_connection(context, false, true);
+              return true;
+            });
+            m_block_queue.flush_spans(span_connection_id, true);
+            return leave(span_connection_id);
+          }
+
           const boost::posix_time::ptime start = boost::posix_time::microsec_clock::universal_time();
           const uint64_t started = epee::misc_utils::get_tick_count();
 
@@ -1538,16 +1566,28 @@ skip:
             m_add_blocks_pause_end = 0;
             return true;
           };
+          // The span's blocks for which others of their proposers for their slots had to go. They are
+          // counted when the database has taken the blocks: if it cannot, the same ones come again
+          // from the queue.
+          std::vector<const blobdata*> surplus_blocks;
+          const auto count_surplus_blocks = [&]()
+          {
+            for (const blobdata *blob: surplus_blocks)
+              count_surplus_block(span_origin, *blob);
+          };
           // Ends the work on a span in which something bad was found, before anybody is blamed for
           // it. If the database could not take the span's blocks, nothing that was found says
           // anything about the peer, and the span stays in the queue for another try.
           const auto end_of_bad_span = [&]()
           {
-            const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
-            if (!end_of_span())
-              return false;
-            // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
-            m_block_queue.remove_spans(span_connection_id, start_height);
+            {
+              const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
+              if (!end_of_span())
+                return false;
+              // in case the peer had dropped beforehand, remove the span anyway so other threads can wake up and get it
+              m_block_queue.remove_spans(span_connection_id, start_height);
+            }
+            count_surplus_blocks();
             return true;
           };
 
@@ -1650,6 +1690,9 @@ skip:
             TIME_MEASURE_FINISH(block_process_time);
             block_process_time_full += block_process_time;
 
+            if (bvc.m_pos_surplus)
+              surplus_blocks.push_back(&block_entry.block);
+
           } // each download block
 
           MCINFO("sync-info", "Block process time (" << blocks.size() << " blocks, " << num_txs << " txs): " << block_process_time_full + transactions_process_time_full << " (" << transactions_process_time_full << "/" << block_process_time_full << ") ms");
@@ -1665,6 +1708,8 @@ skip:
 
           m_block_queue.remove_spans(span_connection_id, start_height);
           check_span_lock.unlock();
+
+          count_surplus_blocks();
 
           if (m_core.get_current_blockchain_height() > previous_height)
           {
@@ -1899,7 +1944,8 @@ skip:
       // but it starts higher than the current height
       uint64_t height;
       std::vector<cryptonote::block_complete_entry> bcel;
-      if (!m_block_queue.get_next_span(height, bcel, span_connection_id, true))
+      epee::net_utils::network_address span_origin;
+      if (!m_block_queue.get_next_span(height, bcel, span_connection_id, span_origin, true))
         return false;
       if (height > m_core.get_current_blockchain_height())
       {
@@ -2637,8 +2683,39 @@ skip:
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::may_pass_on(const blobdata &block_blob)
+  {
+    block b;
+    if (!parse_and_validate_block_from_blob(block_blob, b))
+      return false;
+    if (b.major_version < HF_VERSION_ETH_POS)
+      return true;
+    const crypto::hash anchor = m_core.get_pos_anchor_id();
+
+    const boost::unique_lock<boost::mutex> lock{m_passed_on_mutex};
+    if (m_passed_on_anchor != anchor)
+    {
+      // proof of stake has started anew: its slots are other ones now
+      m_passed_on.clear();
+      m_passed_on_anchor = anchor;
+    }
+    const bool too_old = m_passed_on.size() >= PASSED_ON_BLOCKS_SLOTS && b.pos_slot < m_passed_on.begin()->first;
+    if (too_old || !m_passed_on[b.pos_slot].insert(b.pos_proposer_index).second)
+    {
+      MDEBUG("Block " << get_block_hash(b) << " for slot " << b.pos_slot << " is not passed on" << (too_old ? "" : ": another one of its proposer was"));
+      return false;
+    }
+    if (m_passed_on.size() > PASSED_ON_BLOCKS_SLOTS)
+      m_passed_on.erase(m_passed_on.begin());
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::relay_block(NOTIFY_NEW_BLOCK::request& arg, cryptonote_connection_context& exclude_context)
   {
+    if (!may_pass_on(arg.b.block))
+      return true;
+
     NOTIFY_NEW_FLUFFY_BLOCK::request fluffy_arg = AUTO_VAL_INIT(fluffy_arg);
     fluffy_arg.current_blockchain_height = arg.current_blockchain_height;    
     std::vector<blobdata> fluffy_txs;
@@ -2809,6 +2886,67 @@ skip:
     context.m_score -= score;
     if (context.m_score <= DROP_PEERS_ON_SCORE)
       drop_connection_with_score(context, 5, false);
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::count_surplus_block(const epee::net_utils::network_address &address, const blobdata &block_blob)
+  {
+    block b;
+    CHECK_AND_ASSERT_MES(parse_and_validate_block_from_blob(block_blob, b), void(), "Failed to parse block, but it was taken");
+    const std::string host = address.host_str(), network = epee::net_utils::http::get_rpc_connection_limit_key(address);
+
+    const boost::unique_lock<boost::mutex> lock{m_surplus_senders_mutex};
+    const uint64_t now = epee::misc_utils::get_tick_count();
+    if (now - m_surplus_senders_since >= SURPLUS_BLOCKS_TIME)
+    {
+      m_surplus_senders.clear();
+      m_surplus_senders_since = now;
+    }
+    const auto count = [&](surplus_sender &sender)
+    {
+      if (!sender.proposals.insert({b.pos_slot, b.pos_proposer_index}).second)
+        ++sender.repeated;
+    };
+    count(m_surplus_senders[host]);
+    if (network != host)
+      count(m_surplus_senders[network]);
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  typename t_cryptonote_protocol_handler<t_core>::refusal t_cryptonote_protocol_handler<t_core>::is_refused(const epee::net_utils::network_address &address, const blobdata &block_blob)
+  {
+    const boost::unique_lock<boost::mutex> lock{m_surplus_senders_mutex};
+    if (m_surplus_senders.empty() || epee::misc_utils::get_tick_count() - m_surplus_senders_since >= SURPLUS_BLOCKS_TIME)
+      return refusal::none;
+
+    const auto sent_too_many = [&](const std::string &name)
+    {
+      const auto sender = m_surplus_senders.find(name);
+      block b;
+      return sender != m_surplus_senders.end() && sender->second.repeated >= SURPLUS_BLOCKS_PER_HOST &&
+        parse_and_validate_block_from_blob(block_blob, b) && sender->second.proposals.count({b.pos_slot, b.pos_proposer_index});
+    };
+    if (sent_too_many(address.host_str()))
+      return refusal::by_address;
+    if (sent_too_many(epee::net_utils::http::get_rpc_connection_limit_key(address)))
+      return refusal::by_network;
+    return refusal::none;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::refuse_block(cryptonote_connection_context &context, const blobdata &block_blob)
+  {
+    const refusal refused = is_refused(context.m_remote_address, block_blob);
+    if (refused == refusal::none)
+      return false;
+    if (refused == refusal::by_address)
+    {
+      LOG_PRINT_CCONTEXT_L0("Too many blocks of one validator for one slot come from there, dropping connection");
+      drop_connection(context, true, false);
+    }
+    else
+      LOG_PRINT_CCONTEXT_L1("Too many blocks of one validator for one slot come from the network of this peer, ignored");
+    return true;
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>

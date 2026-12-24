@@ -158,10 +158,6 @@ namespace cryptonote
     // of a prepared or an accepted block that is not final yet; NULL otherwise
     const block_meta *get_block_meta(const crypto::hash &id) const;
     bool has_block(const crypto::hash &id) const { return m_fc && m_fc->has_block(id); }
-    // Whether the block is the first one that was seen of its proposer for its slot (among the
-    // slots that are remembered). Only such a block is passed on to other nodes unasked: a
-    // proposer that signs many blocks for one slot cannot make the network carry them all.
-    bool is_first_proposal(uint64_t slot, uint64_t proposer_index, const crypto::hash &id) const;
     // Whether a block of this proposer for the slot has been seen that is not the one with this
     // id, or a vote of this validator for the vote's target epoch that differs from this vote.
     // For a validator whose key this node holds and that has not signed either here, it means

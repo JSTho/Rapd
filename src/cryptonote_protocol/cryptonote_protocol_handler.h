@@ -35,7 +35,10 @@
 #pragma once
 
 #include <boost/program_options/variables_map.hpp>
+#include <map>
+#include <set>
 #include <string>
+#include <unordered_map>
 
 #include "byte_slice.h"
 #include "math_helper.h"
@@ -170,6 +173,26 @@ namespace cryptonote
     void drop_connection_with_score(cryptonote_connection_context &context, unsigned int score, bool flush_all_spans);
     void drop_connection(const boost::uuids::uuid&);
     void hit_score(cryptonote_connection_context &context, int32_t score);
+    // Whether a block is to be passed on to other nodes unasked. Of the blocks that one proposer
+    // signs for one slot only the first one that gets here is, and only once: such a proposer cannot
+    // make the network carry them all, and nobody can make this node pass on one again and again.
+    bool may_pass_on(const blobdata &block_blob);
+    // Of the blocks that one proposer signs for one slot a node keeps only a few. The others could be
+    // sent again and again, and each time they would get their whole check and push out another one
+    // (m_pos_surplus). So these blocks are counted for the address that they come from, and after a
+    // certain number of them the next ones are refused without a look at them. An honest node passes
+    // on at most one block of a proposer for a slot, so the first one is not counted and is never
+    // refused. It gives more of them only by way of the download, when blocks of its chain were pushed
+    // out here meanwhile. A host can take any address of its /64 network of IPv6, so such a network is
+    // counted as well. But there can be honest nodes in it: they are not blamed for what others sent, and
+    // they must be able to bring the chain when one of these blocks is on it, so what this node has asked
+    // for is judged by the address alone. (A host with many addresses gets a hundred checks for each one
+    // that way. It has an end: a block for a slot before the final checkpoint is refused without a check.)
+    enum class refusal { none, by_network, by_address };
+    void count_surplus_block(const epee::net_utils::network_address &address, const blobdata &block_blob);
+    refusal is_refused(const epee::net_utils::network_address &address, const blobdata &block_blob);
+    // For a block that comes without being asked for: true if it is not to be looked at.
+    bool refuse_block(cryptonote_connection_context &context, const blobdata &block_blob);
     bool kick_idle_peers();
     bool check_standby_peers();
     bool update_sync_search();
@@ -188,6 +211,17 @@ namespace cryptonote
     boost::mutex m_sync_lock;
     block_queue m_block_queue;
     boost::mutex m_check_span_queue_mutex;
+    std::map<uint64_t, std::set<uint64_t>> m_passed_on;  // by slot: the proposers of whose blocks one was passed on
+    crypto::hash m_passed_on_anchor{};                   // the block that these slots are counted from
+    boost::mutex m_passed_on_mutex;
+    struct surplus_sender
+    {
+      std::set<std::pair<uint64_t, uint64_t>> proposals;   // the slots and proposers of its surplus blocks
+      size_t repeated = 0;                                 // how many of the blocks were not the first one of their proposer for their slot
+    };
+    std::unordered_map<std::string, surplus_sender> m_surplus_senders;   // by address, and by /64 network; see count_surplus_block
+    uint64_t m_surplus_senders_since{0};                   // when the count began (misc_utils::get_tick_count())
+    boost::mutex m_surplus_senders_mutex;
     std::atomic<uint64_t> m_add_blocks_pause_end{0};  // set while blocks wait that the database could not write: they are not tried again before this moment (misc_utils::get_tick_count())
     epee::math_helper::once_a_time_seconds<8> m_idle_peer_kicker;
     epee::math_helper::once_a_time_milliseconds<100> m_standby_checker;

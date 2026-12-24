@@ -387,7 +387,6 @@ TEST(pos_chain, a_block_must_come_from_the_validator_drawn_for_its_slot)
   ASSERT_NE(wrong_id, good_id);
   ASSERT_EQ(sim.chain.prepare_block(wrong, wrong_id, sim.ms(slot, 100), sim.err), block_result::invalid);
   ASSERT_FALSE(sim.chain.has_other_proposal(slot, other, crypto::null_hash));
-  ASSERT_FALSE(sim.chain.is_first_proposal(slot, other, wrong_id));
   ASSERT_FALSE(sim.chain.has_block(wrong_id));
 
   // a validator that does not exist
@@ -409,7 +408,6 @@ TEST(pos_chain, a_block_must_come_from_the_validator_drawn_for_its_slot)
   // the block itself
   ASSERT_EQ(sim.add_block(good, good_id, sim.ms(slot, 120)), block_result::ok) << sim.err;
   ASSERT_TRUE(sim.chain.has_block(good_id));
-  ASSERT_TRUE(sim.chain.is_first_proposal(slot, proposer, good_id));
   ASSERT_TRUE(sim.chain.has_other_proposal(slot, proposer, crypto::null_hash));
   ASSERT_FALSE(sim.chain.has_other_proposal(slot, proposer, good_id));
 
@@ -682,9 +680,6 @@ TEST(pos_chain, of_many_blocks_of_one_proposer_for_one_slot_only_a_few_are_kept)
     ASSERT_EQ(sim.chain.has_block(id[i]), kept) << i;
     ASSERT_EQ(sim.chain.get_block_meta(id[i]) != NULL, kept) << i;
   }
-  // only the first one is passed on to other nodes unasked
-  ASSERT_TRUE(sim.chain.is_first_proposal(slot, proposer, id[0]));
-  ASSERT_FALSE(sim.chain.is_first_proposal(slot, proposer, id[9]));
   // the proposer is to be slashed for it: one proof, of the first two blocks
   std::vector<pos::proposer_slashing> proposer_slashings;
   std::vector<pos::attester_slashing> attester_slashings;

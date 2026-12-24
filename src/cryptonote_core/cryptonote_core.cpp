@@ -1496,7 +1496,7 @@ namespace cryptonote
     CHECK_AND_ASSERT_MES(!bvc.m_verifivation_failed, false, "mined block failed verification");
     CHECK_AND_ASSERT_MES(written, false, "the database could not take the mined block");
     // (a proof of stake block of this node that is valid but not the chain's top block is passed on as well)
-    if(bvc.m_added_to_main_chain || (bvc.m_pos_side_block && !bvc.m_pos_do_not_relay))
+    if(bvc.m_added_to_main_chain || bvc.m_pos_side_block)
     {
       cryptonote_connection_context exclude_context = {};
       NOTIFY_NEW_BLOCK::request arg = AUTO_VAL_INIT(arg);

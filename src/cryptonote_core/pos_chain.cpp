@@ -792,15 +792,6 @@ namespace cryptonote
     }
   }
   //------------------------------------------------------------------
-  bool pos_chain::is_first_proposal(uint64_t slot, uint64_t proposer_index, const crypto::hash &id) const
-  {
-    const auto s = m_proposals.find(slot);
-    if (s == m_proposals.end())
-      return false;
-    const auto p = s->second.find(proposer_index);
-    return p != s->second.end() && p->second.id == id;
-  }
-  //------------------------------------------------------------------
   bool pos_chain::has_other_proposal(uint64_t slot, uint64_t proposer_index, const crypto::hash &id) const
   {
     const auto s = m_proposals.find(slot);

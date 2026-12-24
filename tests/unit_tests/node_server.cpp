@@ -115,6 +115,7 @@ public:
   bool pos_started() const { return false; }
   bool pos_may_be_ahead(uint64_t height) const { return false; }
   bool pos_cannot_build_on(const crypto::hash &id) const { return false; }
+  crypto::hash get_pos_anchor_id() const { return crypto::null_hash; }
   bool is_within_compiled_block_hash_area(uint64_t height) const { return false; }
   void stop() {}
 };
@@ -1626,6 +1627,571 @@ TEST(cryptonote_protocol_handler, public_sync_below_hidden_height_restarts_bulk_
   EXPECT_EQ(public_peer.m_state, cryptonote::cryptonote_connection_context::state_synchronizing);
   EXPECT_EQ(core.target_height, 81u);
   EXPECT_FALSE(core.safe_sync);
+}
+
+namespace
+{
+  // A node that takes every block. What it says about a proof of stake block is set by the test.
+  class surplus_blocks_test_core : public test_core
+  {
+  public:
+    bool top = false;               // the block becomes the top of the main chain
+    uint64_t surplus_below = 0;     // another block of its proposer for its slot had to go: for the slots below this one
+    uint64_t refused_from = std::numeric_limits<uint64_t>::max(); // from this slot on no block is taken now
+    bool transactions_are_bad = false;
+    bool can_write = true;
+    crypto::hash known{};           // the one block that the node has
+    size_t looked_at = 0;
+    bool started = true;            // proof of stake
+    crypto::hash anchor{};          // the block that it started with
+    cryptonote::blobdata side_block;                              // a block that is not on the main chain
+    std::vector<cryptonote::transaction> in_chain, in_pool;       // where the node has which transactions
+
+    bool handle_incoming_block(const cryptonote::blobdata& blob, cryptonote::block_verification_context& bvc, bool = true)
+    {
+      ++looked_at;
+      cryptonote::block b;
+      if (!cryptonote::parse_and_validate_block_from_blob(blob, b))
+      {
+        bvc.m_verifivation_failed = true;
+        return false;
+      }
+      if (b.pos_slot >= refused_from)
+        return false;
+      bvc.m_added_to_main_chain = top;
+      bvc.m_pos_side_block = !top;
+      bvc.m_pos_surplus = b.pos_slot < surplus_below;
+      return true;
+    }
+    bool handle_incoming_txs(const std::vector<cryptonote::blobdata>& blobs, std::vector<cryptonote::tx_verification_context>& tvc, bool, bool, bool)
+    {
+      tvc.assign(blobs.size(), {});
+      for (auto& t : tvc)
+        t.m_verifivation_failed = transactions_are_bad;
+      return true;
+    }
+    bool cleanup_handle_incoming_blocks(bool = false) { return can_write; }
+    bool have_block(const crypto::hash& id, int* where = nullptr) const
+    {
+      if (id != known)
+        return false;
+      if (where)
+        *where = cryptonote::HAVE_BLOCK_MAIN_CHAIN;
+      return true;
+    }
+    bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height) const
+    {
+      ids.push_back(known);
+      current_height = 8;
+      return true;
+    }
+    uint64_t get_current_blockchain_height() const { return 8; }
+    uint64_t prevalidate_block_hashes(uint64_t, const std::vector<crypto::hash>& hashes) { return hashes.size(); }
+    bool get_pool_transaction_hashes(std::vector<crypto::hash>&, bool = true) const { return true; }
+    bool get_block_by_hash(const crypto::hash& id, cryptonote::block& b, bool* = nullptr) const
+    {
+      return cryptonote::parse_and_validate_block_from_blob(side_block, b) && cryptonote::get_block_hash(b) == id;
+    }
+    bool get_transactions(const std::vector<crypto::hash>& ids, std::vector<cryptonote::transaction>& txs, std::vector<crypto::hash>& missed) const
+    {
+      for (const auto& id : ids)
+      {
+        const auto tx = std::find_if(in_chain.begin(), in_chain.end(), [&](const cryptonote::transaction& t) { return cryptonote::get_transaction_hash(t) == id; });
+        if (tx == in_chain.end())
+          missed.push_back(id);
+        else
+          txs.push_back(*tx);
+      }
+      return true;
+    }
+    bool get_pool_transaction(const crypto::hash& id, cryptonote::blobdata& blob) const
+    {
+      for (const auto& tx : in_pool)
+        if (cryptonote::get_transaction_hash(tx) == id)
+        {
+          blob = cryptonote::tx_to_blob(tx);
+          return true;
+        }
+      return false;
+    }
+    bool pos_started() const { return started; }
+    crypto::hash get_pos_anchor_id() const { return anchor; }
+  };
+
+  struct surplus_blocks_test_p2p : nodetool::p2p_endpoint_stub<cryptonote::cryptonote_connection_context>
+  {
+    std::vector<cryptonote::cryptonote_connection_context*> connections;
+    std::vector<boost::uuids::uuid> dropped;
+    std::vector<int> asked;         // the commands that were sent to a single peer
+    epee::byte_slice message;       // the last one of them
+    unsigned fail_score = 0;
+    epee::net_utils::network_address blamed{};
+    size_t passed_on = 0;           // to how many peers a block was passed on, in all
+
+    bool add_host_fail(const epee::net_utils::network_address& address, unsigned score) override
+    {
+      blamed = address;
+      fail_score += score;
+      return true;
+    }
+    bool drop_connection(const epee::net_utils::connection_context_base& context) override
+    {
+      dropped.push_back(context.m_connection_id);
+      return true;
+    }
+    bool relay_notify_to_list(int, epee::levin::message_writer, std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> to) override
+    {
+      passed_on += to.size();
+      return true;
+    }
+    bool invoke_notify_to_peer(int command, epee::levin::message_writer writer, const epee::net_utils::connection_context_base&) override
+    {
+      asked.push_back(command);
+      message = writer.finalize_notify(command);
+      return true;
+    }
+    void for_each_connection(std::function<bool(cryptonote::cryptonote_connection_context&, nodetool::peerid_type, uint32_t)> f) override
+    {
+      for (auto* connection : connections)
+        if (!f(*connection, 1, 0))
+          break;
+    }
+    bool for_connection(const boost::uuids::uuid& id, std::function<bool(cryptonote::cryptonote_connection_context&, nodetool::peerid_type, uint32_t)> f) override
+    {
+      for (auto* connection : connections)
+        if (connection->m_connection_id == id)
+          return f(*connection, 1, 0);
+      return false;
+    }
+  };
+
+  using surplus_blocks_test_handler = cryptonote::t_cryptonote_protocol_handler<surplus_blocks_test_core>;
+
+  void set_test_peer(cryptonote::cryptonote_connection_context& context, uint8_t id, const epee::net_utils::network_address& address)
+  {
+    boost::uuids::uuid connection_id{};
+    connection_id.data[0] = id;
+    set_test_address(context, connection_id, address);
+    context.m_state = cryptonote::cryptonote_connection_context::state_normal;
+  }
+
+  // every block is another one
+  cryptonote::blobdata make_test_block(uint64_t height, const crypto::hash& prev_id, uint64_t slot, crypto::hash& id, const std::vector<crypto::hash>& tx_hashes = {}, uint64_t proposer = 5, uint8_t version = HF_VERSION_ETH_POS)
+  {
+    static uint32_t nonce = 0;
+    cryptonote::block b{};
+    b.major_version = version;
+    b.prev_id = prev_id;
+    b.nonce = ++nonce;
+    b.miner_tx.version = 1;
+    b.miner_tx.vin.push_back(cryptonote::txin_gen{height});
+    b.tx_hashes = tx_hashes;
+    b.pos_slot = slot;
+    b.pos_proposer_index = proposer;
+    id = cryptonote::get_block_hash(b);
+    return cryptonote::block_to_blob(b);
+  }
+
+  template<typename t_command>
+  bool send_to(surplus_blocks_test_handler& handler, cryptonote::cryptonote_connection_context& context, typename t_command::request& request)
+  {
+    epee::byte_slice blob;
+    epee::byte_stream reply;
+    bool handled = false;
+    if (!epee::serialization::store_t_to_binary(request, blob))
+      return false;
+    handler.handle_invoke_map(true, t_command::ID, epee::to_span(blob), reply, context, handled);
+    return handled;
+  }
+
+  // a peer announces a block for the slot, in one of the two forms
+  bool announce(surplus_blocks_test_handler& handler, cryptonote::cryptonote_connection_context& context, bool fluffy, uint64_t slot, uint64_t proposer = 5, uint8_t version = HF_VERSION_ETH_POS)
+  {
+    crypto::hash id;
+    const cryptonote::blobdata blob = make_test_block(7, crypto::null_hash, slot, id, {}, proposer, version);
+    if (fluffy)
+    {
+      cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::request request{};
+      request.b.block = blob;
+      request.current_blockchain_height = 8;
+      return send_to<cryptonote::NOTIFY_NEW_FLUFFY_BLOCK>(handler, context, request);
+    }
+    cryptonote::NOTIFY_NEW_BLOCK::request request{};
+    request.b.block = blob;
+    request.current_blockchain_height = 8;
+    return send_to<cryptonote::NOTIFY_NEW_BLOCK>(handler, context, request);
+  }
+
+  epee::net_utils::network_address ipv6_address(const char* ip)
+  {
+    return epee::net_utils::ipv6_network_address{boost::asio::ip::make_address_v6(ip), 18080};
+  }
+}
+
+TEST(cryptonote_protocol_handler, one_block_of_a_proposer_for_a_slot_is_passed_on)
+{
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p, true};
+  cryptonote::cryptonote_connection_context sender, other;
+  set_test_peer(sender, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+  set_test_peer(other, 2, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
+  p2p.connections = {&sender, &other};
+  size_t passed_on = 0;
+
+  // a block that this node has made itself
+  const auto own = [&](uint64_t slot)
+  {
+    cryptonote::NOTIFY_NEW_BLOCK::request request{};
+    crypto::hash id;
+    request.b.block = make_test_block(7, crypto::null_hash, slot, id);
+    cryptonote::cryptonote_connection_context nobody{};
+    return static_cast<cryptonote::i_cryptonote_protocol&>(handler).relay_block(request, nobody);
+  };
+
+  // The first block goes to the other peer. No further one does, in whichever form it comes, not
+  // even if it is the top of the chain: each one of a row of blocks can be better than the one before.
+  uint64_t slot = 100;
+  for (const bool fluffy : {false, true})
+    for (const bool top : {false, true})
+    {
+      core.top = top;
+      ++slot;
+      ASSERT_TRUE(announce(handler, sender, fluffy, slot));
+      EXPECT_EQ(p2p.passed_on, ++passed_on) << fluffy << top;
+      for (const bool fluffy2 : {false, true})
+        for (const bool top2 : {false, true})
+        {
+          core.top = top2;
+          ASSERT_TRUE(announce(handler, sender, fluffy2, slot));
+          EXPECT_EQ(p2p.passed_on, passed_on) << fluffy << top << fluffy2 << top2;
+        }
+      ASSERT_TRUE(own(slot));
+      EXPECT_EQ(p2p.passed_on, passed_on);
+    }
+  // the same for a block of the node itself, which goes to both peers
+  ASSERT_TRUE(own(++slot));
+  EXPECT_EQ(p2p.passed_on, passed_on += 2);
+  ASSERT_TRUE(announce(handler, sender, false, slot));
+  EXPECT_EQ(p2p.passed_on, passed_on);
+  // on another branch of the chain another validator may be the slot's proposer
+  ASSERT_TRUE(announce(handler, sender, false, slot, 6));
+  EXPECT_EQ(p2p.passed_on, ++passed_on);
+  slot += 2;                        // (nothing for the slot between)
+  ASSERT_TRUE(announce(handler, sender, false, slot));
+  EXPECT_EQ(p2p.passed_on, ++passed_on);
+
+  // what was passed on is remembered for a thousand slots, and nothing older is passed on
+  for (uint64_t i = 0; i < 1100; ++i)
+  {
+    ASSERT_TRUE(announce(handler, sender, true, slot + 1 + i));
+    ASSERT_EQ(p2p.passed_on, ++passed_on) << i;
+  }
+  for (const uint64_t old : {uint64_t(5), slot - 1, slot, slot + 1, slot + 76, slot + 77, slot + 1100})
+  {
+    ASSERT_TRUE(announce(handler, sender, false, old));
+    EXPECT_EQ(p2p.passed_on, passed_on) << old;
+  }
+
+  // When proof of stake has started on another block, the same numbers stand for other slots.
+  core.anchor.data[0] = 1;
+  for (const uint64_t anew : {uint64_t(5), slot + 1100})
+    for (const bool first : {true, false})
+    {
+      ASSERT_TRUE(announce(handler, sender, false, anew));
+      EXPECT_EQ(p2p.passed_on, passed_on += first) << anew;
+    }
+
+  // blocks from before proof of stake have no slot
+  core.top = true;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    ASSERT_TRUE(announce(handler, sender, i % 2, 0, 0, 1));
+    EXPECT_EQ(p2p.passed_on, ++passed_on);
+  }
+  EXPECT_TRUE(p2p.dropped.empty());
+}
+
+TEST(cryptonote_protocol_handler, a_host_that_sends_surplus_blocks_without_end_is_dropped)
+{
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p, true};
+  cryptonote::cryptonote_connection_context a1, a2, b, c1, c2, c3, d, hidden1, hidden2, e;
+  set_test_peer(a1, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+  set_test_peer(a2, 2, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18081));
+  set_test_peer(b, 3, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
+  set_test_peer(c1, 4, ipv6_address("2001:db8:abcd:1234::1"));
+  set_test_peer(c2, 5, ipv6_address("2001:db8:abcd:1234:ffff:eeee:dddd:cccc"));
+  set_test_peer(c3, 6, ipv6_address("2001:db8:abcd:1234:1::1"));
+  set_test_peer(d, 7, ipv6_address("2001:db8:abcd:1235::1"));
+  set_test_peer(hidden1, 8, net::tor_address::unknown());
+  set_test_peer(hidden2, 9, net::tor_address::unknown());
+  set_test_peer(e, 10, net::i2p_address::unknown());
+  p2p.connections = {&a1, &a2, &b, &c1, &c2, &c3, &d, &hidden1, &hidden2, &e};
+
+  // blocks for which no other one had to go do not count
+  for (size_t i = 0; i < 300; ++i)
+    ASSERT_TRUE(announce(handler, a1, i % 2, 1000));
+  // nor does the first one of a proposer for a slot: every honest node passes that one on
+  core.surplus_below = std::numeric_limits<uint64_t>::max();
+  for (uint64_t slot = 0; slot < 300; ++slot)
+    ASSERT_TRUE(announce(handler, a1, slot % 2, slot));
+  // a hundred more are borne, in whichever form they come and by which connection of the host
+  for (size_t i = 0; i < 100; ++i)
+  {
+    core.top = i % 5 == 0;
+    ASSERT_TRUE(announce(handler, i % 3 ? a1 : a2, i % 2, i % 7));
+  }
+  EXPECT_EQ(core.looked_at, 700u);
+  EXPECT_TRUE(p2p.dropped.empty());
+  EXPECT_EQ(p2p.fail_score, 0u);
+
+  // The next ones are not looked at any more. The host is dropped, and each one costs it a point:
+  // it does not help it to connect again.
+  ASSERT_TRUE(announce(handler, a1, false, 0));
+  EXPECT_EQ(p2p.dropped, (std::vector<boost::uuids::uuid>{a1.m_connection_id}));
+  EXPECT_EQ(p2p.fail_score, 1u);
+  ASSERT_TRUE(announce(handler, a2, true, 299));
+  EXPECT_EQ(p2p.dropped, (std::vector<boost::uuids::uuid>{a1.m_connection_id, a2.m_connection_id}));
+  EXPECT_EQ(p2p.fail_score, 2u);
+  EXPECT_EQ(core.looked_at, 700u);
+  // (the first one for another slot still is, and it is no offence)
+  ASSERT_TRUE(announce(handler, a1, true, 300));
+  EXPECT_EQ(core.looked_at, 701u);
+  EXPECT_EQ(p2p.dropped.size(), 2u);
+
+  // Each address has a count of its own. (That of a peer of a hidden network is not known, so all
+  // of them have one.)
+  using peers = std::vector<cryptonote::cryptonote_connection_context*>;
+  for (const peers& host : {peers{&b}, peers{&d}, peers{&hidden1, &hidden2}, peers{&e}})
+  {
+    p2p.dropped.clear();
+    p2p.fail_score = 0;
+    core.looked_at = 0;
+    for (size_t i = 0; i < 101; ++i)
+      ASSERT_TRUE(announce(handler, *host[i % host.size()], i % 2, 0));
+    EXPECT_EQ(core.looked_at, 101u);
+    EXPECT_TRUE(p2p.dropped.empty());
+    EXPECT_EQ(p2p.fail_score, 0u);
+    ASSERT_TRUE(announce(handler, *host.back(), false, 0));
+    EXPECT_EQ(core.looked_at, 101u);
+    EXPECT_EQ(p2p.dropped, (std::vector<boost::uuids::uuid>{host.back()->m_connection_id}));
+    EXPECT_EQ(p2p.fail_score, 1u);
+    EXPECT_EQ(p2p.blamed, host.back()->m_remote_address);
+  }
+
+  // A host can take any address of its /64 network of IPv6, so what comes from the network is counted
+  // together as well. But there can be honest nodes in it: when it is too much, such blocks are only
+  // passed over.
+  p2p.dropped.clear();
+  p2p.fail_score = 0;
+  core.looked_at = 0;
+  for (size_t i = 0; i < 101; ++i)
+    ASSERT_TRUE(announce(handler, i % 2 ? c1 : c2, i % 3, 0));
+  EXPECT_EQ(core.looked_at, 101u);
+  for (auto* peer : {&c1, &c2, &c3})
+    for (const bool fluffy : {false, true})
+      ASSERT_TRUE(announce(handler, *peer, fluffy, 0));
+  EXPECT_EQ(core.looked_at, 101u);
+  // (the first one for another slot is looked at)
+  ASSERT_TRUE(announce(handler, c3, true, 1));
+  EXPECT_EQ(core.looked_at, 102u);
+  ASSERT_TRUE(announce(handler, c1, false, 1));
+  EXPECT_EQ(core.looked_at, 102u);
+  EXPECT_TRUE(p2p.dropped.empty());
+  EXPECT_EQ(p2p.fail_score, 0u);
+}
+
+TEST(cryptonote_protocol_handler, surplus_blocks_that_come_by_way_of_the_download_are_counted)
+{
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  core.known.data[0] = 1;
+  core.surplus_below = 5000;
+
+  cryptonote::transaction tx{};
+  tx.version = 1;
+  tx.vin.push_back(cryptonote::txin_gen{1});
+
+  // The peer has new blocks for the slots on top of a block that the node has, and the node
+  // downloads them. The last one names a transaction if the node finds transactions bad.
+  // 'gone': the peer leaves before the node has looked at them. 'refused': the node does not look at them.
+  const auto download = [&](surplus_blocks_test_handler& handler, cryptonote::cryptonote_connection_context& peer, const std::vector<uint64_t>& slots, bool gone, bool refused = false)
+  {
+    std::vector<crypto::hash> ids{core.known};
+    std::vector<cryptonote::block_complete_entry> blocks;
+    for (size_t i = 0; i < slots.size(); ++i)
+    {
+      crypto::hash id;
+      cryptonote::block_complete_entry entry{};
+      std::vector<crypto::hash> tx_hashes;
+      if (core.transactions_are_bad && i + 1 == slots.size())
+      {
+        tx_hashes.push_back(cryptonote::get_transaction_hash(tx));
+        entry.txs.push_back(cryptonote::tx_to_blob(tx));
+      }
+      entry.block = make_test_block(8 + i, ids.back(), slots[i], id, tx_hashes);
+      blocks.push_back(entry);
+      ids.push_back(id);
+    }
+    const uint64_t height = 8 + slots.size();
+    const size_t looked_at = core.looked_at;
+
+    p2p.connections = {&peer};
+    peer.m_state = cryptonote::cryptonote_connection_context::state_normal;
+    cryptonote::CORE_SYNC_DATA data{};
+    data.current_height = height;
+    data.top_id = ids.back();
+    ASSERT_TRUE(handler.process_payload_sync_data(data, peer, false));
+    ASSERT_EQ(peer.m_state, cryptonote::cryptonote_connection_context::state_synchronizing);
+    ++peer.m_callback_request_count;
+    p2p.asked.clear();
+    ASSERT_TRUE(handler.on_callback(peer));
+    ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+
+    cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request chain{};
+    chain.start_height = 7;
+    chain.total_height = height;
+    chain.cumulative_difficulty = 1;
+    chain.m_block_ids = ids;
+    ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, peer, chain));
+    ASSERT_EQ(p2p.asked, (std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID, cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID}));
+
+    cryptonote::NOTIFY_RESPONSE_GET_OBJECTS::request objects{};
+    objects.blocks = blocks;
+    objects.current_blockchain_height = height;
+    if (gone)
+      p2p.connections.clear();
+    ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_GET_OBJECTS>(handler, peer, objects));
+    ASSERT_EQ(core.looked_at, refused ? looked_at : looked_at + slots.size() - (core.transactions_are_bad ? 1 : 0));
+  };
+
+  // an honest chain, however long it is: every block is the first one of its proposer for its slot
+  {
+    surplus_blocks_test_handler handler{core, &p2p, true};
+    ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+    cryptonote::cryptonote_connection_context peer;
+    set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+    for (uint64_t i = 0; i < 100; ++i)
+      ASSERT_NO_FATAL_FAILURE(download(handler, peer, {3 * i, 3 * i + 1, 3 * i + 2}, false)) << i;
+    EXPECT_TRUE(p2p.dropped.empty());
+    EXPECT_EQ(p2p.fail_score, 0u);
+    // What is downloaded is passed on to nobody. Another block of such a proposer for such a slot,
+    // which comes without being asked for, still is.
+    EXPECT_EQ(p2p.passed_on, 0u);
+    cryptonote::cryptonote_connection_context other;
+    set_test_peer(other, 200, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 200, 18080));
+    p2p.connections = {&peer, &other};
+    ASSERT_TRUE(announce(handler, peer, false, 299));
+    EXPECT_EQ(p2p.passed_on, 1u);
+  }
+
+  // The same slots again and again. Whether the surplus blocks are the last ones makes no
+  // difference, and neither does what becomes of the blocks above them, or whether the peer waits
+  // for the end.
+  enum class above { nothing, refused_block, bad_transaction };
+  uint8_t id = 1;
+  for (const above last : {above::nothing, above::refused_block, above::bad_transaction})
+    for (const bool gone : {false, true})
+    {
+      SCOPED_TRACE(testing::Message() << "above: " << (int)last << ", gone: " << gone);
+      surplus_blocks_test_handler handler{core, &p2p, true};
+      ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+      cryptonote::cryptonote_connection_context peer;
+      ++id;
+      set_test_peer(peer, id, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, id, 18080));
+      p2p.connections = {&peer};
+      p2p.dropped.clear();
+      p2p.fail_score = 0;
+      std::vector<uint64_t> two{7, 8}, one{7};
+      core.refused_from = last == above::refused_block ? 9 : std::numeric_limits<uint64_t>::max();
+      core.transactions_are_bad = last == above::bad_transaction;
+      // (what the host sent without being asked is added to it)
+      for (size_t i = 0; i < 21; ++i)
+        ASSERT_TRUE(announce(handler, peer, i % 2, 7));
+      if (last != above::nothing)
+      {
+        two.push_back(9);
+        one.push_back(9);
+      }
+      for (size_t i = 0; i < 40; ++i)
+      {
+        ASSERT_NO_FATAL_FAILURE(download(handler, peer, two, gone)) << i;
+        // (a peer that sends a bad transaction is dropped, but its host is not blamed for that)
+        ASSERT_EQ(p2p.dropped.empty(), last != above::bad_transaction || gone) << i;
+        ASSERT_EQ(p2p.fail_score, 0u) << i;
+        p2p.dropped.clear();
+      }
+      ASSERT_NO_FATAL_FAILURE(download(handler, peer, one, gone));
+      ASSERT_EQ(p2p.fail_score, 0u);
+      p2p.dropped.clear();
+      // that was the hundredth: from now on nothing is looked at, and each time costs the host a point
+      for (const auto& slots : {one, two})
+      {
+        p2p.fail_score = 0;
+        p2p.dropped.clear();
+        ASSERT_NO_FATAL_FAILURE(download(handler, peer, slots, gone, true));
+        EXPECT_EQ(p2p.fail_score, 1u);
+        EXPECT_EQ(p2p.blamed, peer.m_remote_address);
+        EXPECT_EQ(p2p.dropped.size(), gone ? 0u : 1u);
+      }
+    }
+  core.refused_from = std::numeric_limits<uint64_t>::max();
+  core.transactions_are_bad = false;
+
+  // Too many came from another address of the peer's network. What the peer announces is passed over
+  // then, but the chain can be fetched from it, also when one of those blocks is on it. The peer
+  // itself has the same limit as every other one.
+  {
+    surplus_blocks_test_handler handler{core, &p2p, true};
+    ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+    cryptonote::cryptonote_connection_context other, peer;
+    set_test_peer(other, 100, ipv6_address("2001:db8:abcd:1234::1"));
+    set_test_peer(peer, 101, ipv6_address("2001:db8:abcd:1234::2"));
+    p2p.connections = {&other, &peer};
+    p2p.fail_score = 0;
+    p2p.dropped.clear();
+    for (size_t i = 0; i < 101; ++i)
+      ASSERT_TRUE(announce(handler, other, i % 2, 7));
+    const size_t looked_at = core.looked_at;
+    ASSERT_TRUE(announce(handler, peer, false, 7));
+    EXPECT_EQ(core.looked_at, looked_at);
+    for (size_t i = 0; i < 101; ++i)
+      ASSERT_NO_FATAL_FAILURE(download(handler, peer, {7, 8 + i}, false)) << i;
+    EXPECT_TRUE(p2p.dropped.empty());
+    EXPECT_EQ(p2p.fail_score, 0u);
+    ASSERT_NO_FATAL_FAILURE(download(handler, peer, {4, 7}, false, true));
+    EXPECT_EQ(p2p.dropped, (std::vector<boost::uuids::uuid>{peer.m_connection_id}));
+    EXPECT_EQ(p2p.fail_score, 1u);
+    EXPECT_EQ(p2p.blamed, peer.m_remote_address);
+  }
+}
+
+TEST(cryptonote_protocol_handler, surplus_blocks_that_could_not_be_written_are_not_counted)
+{
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p, true};
+  cryptonote::cryptonote_connection_context peer;
+  set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+  p2p.connections = {&peer};
+  core.surplus_below = std::numeric_limits<uint64_t>::max();
+
+  // the peer has nothing to do with it when the database cannot take a block
+  core.can_write = false;
+  for (size_t i = 0; i < 300; ++i)
+    ASSERT_TRUE(announce(handler, peer, i % 2, 0));
+  EXPECT_EQ(core.looked_at, 300u);
+  core.can_write = true;
+  for (size_t i = 0; i < 101; ++i)
+    ASSERT_TRUE(announce(handler, peer, i % 2, 0));
+  EXPECT_EQ(core.looked_at, 401u);
+  EXPECT_TRUE(p2p.dropped.empty());
+  EXPECT_EQ(p2p.fail_score, 0u);
+  ASSERT_TRUE(announce(handler, peer, false, 0));
+  EXPECT_EQ(core.looked_at, 401u);
+  EXPECT_EQ(p2p.dropped.size(), 1u);
 }
 
 namespace nodetool { template class node_server<cryptonote::t_cryptonote_protocol_handler<test_core>>; }

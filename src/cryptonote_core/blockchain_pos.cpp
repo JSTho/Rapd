@@ -385,10 +385,10 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
     if (!m_pos.evict_block(h))
       continue;
     m_alternative_chains.erase(h);
+    bvc.m_pos_surplus = true;
     MINFO("Proof of stake: block " << h << " is let go: proposer " << bl.pos_proposer_index << " signed more blocks for slot " << bl.pos_slot << " than are kept");
   }
 
-  bvc.m_pos_do_not_relay = !m_pos.is_first_proposal(bl.pos_slot, bl.pos_proposer_index, id);
   if (m_db->block_exists(id))
   {
     bvc.m_added_to_main_chain = true;

@@ -267,6 +267,13 @@ namespace cryptonote
      bool pos_cannot_build_on(const crypto::hash &id) const { return m_blockchain_storage.pos_cannot_build_on(id); }
 
      /**
+      * @brief the block that the validators' proof of stake started with (the null hash if it has not started)
+      *
+      * Slots are counted from its time: after a start on another block they mean other times.
+      */
+     crypto::hash get_pos_anchor_id() const { return m_blockchain_storage.with_pos([](const pos_chain &p) { return p.anchor().id; }); }
+
+     /**
       * @brief the validators whose keys this node holds (it can hold none)
       */
      const pos_validator &get_pos_validator() const { return *m_pos_validator; }

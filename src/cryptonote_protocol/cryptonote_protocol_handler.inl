@@ -1405,6 +1405,17 @@ skip:
   }
 
   template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::next_blocks_need_a_thread(boost::uuids::uuid &connection_id)
+  {
+    {
+      const boost::unique_lock<boost::mutex> sync{m_sync_lock, boost::try_to_lock};
+      if (!sync.owns_lock())
+        return false;
+    }
+    return next_blocks_are_due(connection_id);
+  }
+
+  template<class t_core>
   int t_cryptonote_protocol_handler<t_core>::try_add_next_blocks(cryptonote_connection_context& context)
   {
     bool force_next_span = false;
@@ -1978,14 +1989,8 @@ skip:
     // was not here yet, or the database could not write them. And the thread that has added the parent
     // has found a bad block after it and has left, or nobody sends the parent any more. One of the
     // connections that are done has to come back for them, if possible the one that has brought them.
-    {
-      // (a thread that is adding blocks now goes on with them by itself)
-      const boost::unique_lock<boost::mutex> sync{m_sync_lock, boost::try_to_lock};
-      if (!sync.owns_lock())
-        return true;
-    }
     boost::uuids::uuid came_from = boost::uuids::nil_uuid(), called = boost::uuids::nil_uuid();
-    if (!next_blocks_are_due(came_from))
+    if (!next_blocks_need_a_thread(came_from))
       return true;
     m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
     {
@@ -2466,6 +2471,21 @@ skip:
 
 skip:
     context.m_needed_objects.clear();
+
+    // All blocks that this peer has named can be in the queue already. If they wait there and no thread
+    // adds them (the database could not write them, and the connection that has brought them is gone),
+    // this connection does it. If it asked for the chain again instead, it would get the same answer
+    // over and over, and if all connections do so nobody ever adds the blocks. Monero does this as well.
+    boost::uuids::uuid came_from;
+    if (next_blocks_need_a_thread(came_from))
+    {
+      LOG_DEBUG_CC(context, "Blocks wait in the queue and no thread is adding any, going on with them");
+      context.m_state = cryptonote_connection_context::state_standby;
+      ++context.m_callback_request_count;
+      m_p2p->request_callback(context);
+      return true;
+    }
+
     if(context.m_last_response_height < context.m_remote_blockchain_height-1)
     {//we have to fetch more objects ids, request blockchain entry
       return request_chain(false, start_from_current_chain);

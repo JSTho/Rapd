@@ -252,6 +252,8 @@ namespace cryptonote
     // A thread has something to do for the blocks that the queue has next: they can be added, or they have to
     // go, unless their parent is still to come from a peer. Also gives the connection that they came from.
     bool next_blocks_are_due(boost::uuids::uuid &connection_id) const;
+    // that is so, and no thread is adding blocks (one that does goes on with them by itself)
+    bool next_blocks_need_a_thread(boost::uuids::uuid &connection_id);
     bool request_txpool_complement(cryptonote_connection_context &context);
 
     t_core& m_core;

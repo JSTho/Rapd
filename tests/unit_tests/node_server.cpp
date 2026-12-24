@@ -3662,12 +3662,14 @@ TEST(cryptonote_protocol_handler, blocks_of_another_peer_do_not_stay_in_the_queu
         p2p.connections = {&other, &second};
         handler.on_connection_close(first);
       }
-      // No connection has anything to do, but the node is behind: the block is not on its chain yet
+      // The node is behind: the block is not on its chain yet. If the first connection stays it goes on with it, as there is nothing
+      // more to ask its peer for. Else no connection has anything to do
+      EXPECT_EQ(p2p.called, stays ? std::vector<boost::uuids::uuid>{first.m_connection_id} : std::vector<boost::uuids::uuid>{});
       for (const auto* peer : p2p.connections)
-        EXPECT_EQ(peer->m_state, state::state_normal);
+        EXPECT_EQ(peer->m_state, peer == &first ? state::state_standby : state::state_normal);
       EXPECT_FALSE(handler.is_synchronized());
       EXPECT_FALSE(validators_may_work(handler));
-      if (before)
+      if (before && !stays)
       {
         p2p.connections.pop_back();
         handler.on_connection_close(second);
@@ -3677,13 +3679,20 @@ TEST(cryptonote_protocol_handler, blocks_of_another_peer_do_not_stay_in_the_queu
         busy.m_last_request_time = boost::posix_time::microsec_clock::universal_time();
         p2p.connections.insert(p2p.connections.begin(), &busy);
       }
-      // The one that has brought the block is called for it, or another one that has nothing else to do. Nobody sends
+      // Then the one that has brought the block is called for it, or another one that has nothing else to do. Nobody sends
       // anything more, and nobody is asked for a block
       p2p.asked.clear();
-      ASSERT_NO_FATAL_FAILURE(regular_work(handler, p2p, called));
-      EXPECT_EQ(called, std::vector<boost::uuids::uuid>{(before ? other : second).m_connection_id});
+      if (stays)
+      {
+        ASSERT_TRUE(handler.on_callback(first));
+      }
+      else
+      {
+        ASSERT_NO_FATAL_FAILURE(regular_work(handler, p2p, called));
+        EXPECT_EQ(called, std::vector<boost::uuids::uuid>{(before ? other : second).m_connection_id});
+      }
       EXPECT_EQ(core.has, (std::set<crypto::hash>{id, good}));
-      EXPECT_EQ(handler.is_synchronized(), !before);
+      EXPECT_EQ(handler.is_synchronized(), stays || !before);
       for (const int command : p2p.asked)
         EXPECT_EQ(command, int(cryptonote::NOTIFY_GET_TXPOOL_COMPLEMENT::ID));
       // that is all
@@ -3801,6 +3810,96 @@ TEST(cryptonote_protocol_handler, blocks_do_not_wait_for_a_parent_that_is_here)
   EXPECT_EQ(first.m_state, state::state_synchronizing);
   EXPECT_EQ(second.m_state, state::state_normal);
   EXPECT_TRUE(p2p.dropped.empty());
+}
+
+// The database cannot write the blocks of a download, and the connection that has brought them breaks. All that later ones name is in
+// the queue then. They must not ask for more of the same without end: one of them has to add the blocks.
+TEST(cryptonote_protocol_handler, blocks_in_the_queue_are_added_by_connections_that_cannot_ask_for_any)
+{
+  using state = cryptonote::cryptonote_connection_context::state;
+  crypto::hash known{}, ids[2];
+  known.data[0] = 1;
+  cryptonote::block_complete_entry blocks[2]{};
+  for (size_t i = 0; i < 2; ++i)
+    blocks[i].block = make_test_block(8 + i, i ? ids[i - 1] : known, 7 + i, ids[i]);
+  // (their peers have more blocks than they name at once)
+  const std::vector<crypto::hash> chain{known, ids[0], ids[1]};
+  const size_t more = 5;
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p};
+  ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+  core.known = known;
+  core.remembers = true;
+  core.can_write = false;
+  std::vector<cryptonote::cryptonote_connection_context> peers(4);
+  for (size_t i = 0; i < peers.size(); ++i)
+    set_test_peer(peers[i], i + 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, i + 1, 18080));
+  const auto comes = [&](cryptonote::cryptonote_connection_context& peer)
+  {
+    cryptonote::CORE_SYNC_DATA data{};
+    data.current_height = 10 + more;
+    data.top_id.data[0] = 9;
+    ASSERT_TRUE(handler.process_payload_sync_data(data, peer, false));
+    p2p.asked.clear();
+    ASSERT_TRUE(handler.on_callback(peer));
+    ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+    cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request answer{};
+    ASSERT_NO_FATAL_FAILURE(answer_with_chain(p2p, chain, answer, more));
+    p2p.asked.clear();
+    p2p.called.clear();
+    ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, peer, answer));
+  };
+
+  p2p.connections = {&peers[0], &peers[3]};
+  std::vector<crypto::hash> asked_for;
+  ASSERT_NO_FATAL_FAILURE(name_top_and_chain(handler, p2p, peers[0], chain, asked_for, more));
+  ASSERT_EQ(asked_for, (std::vector<crypto::hash>{ids[0], ids[1]}));
+  // (a thread that is adding blocks goes on with them by itself, and nobody has to wait for it)
+  core.in_between = [&]()
+  {
+    ASSERT_NO_FATAL_FAILURE(comes(peers[3]));
+    EXPECT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+    EXPECT_TRUE(p2p.called.empty());
+  };
+  ASSERT_NO_FATAL_FAILURE(send_blocks(handler, peers[0], 10 + more, {blocks[0], blocks[1]}));
+  EXPECT_FALSE(core.in_between);
+  EXPECT_EQ(core.looked_at, 2u);
+  EXPECT_EQ(peers[0].m_state, state::state_standby);
+  const uint64_t started = epee::misc_utils::get_tick_count();
+  core.can_write = true;
+  p2p.connections = {&peers[1], &peers[2]};
+  for (auto* peer : {&peers[0], &peers[3]})
+    handler.on_connection_close(*peer);
+  for (auto* peer : p2p.connections)
+  {
+    ASSERT_NO_FATAL_FAILURE(comes(*peer));
+    EXPECT_TRUE(p2p.asked.empty());
+    ASSERT_EQ(p2p.called, std::vector<boost::uuids::uuid>{peer->m_connection_id});
+    ASSERT_TRUE(handler.on_callback(*peer));
+    // (nothing is tried again so soon)
+    EXPECT_TRUE(p2p.asked.empty());
+    EXPECT_EQ(peer->m_state, state::state_standby);
+    EXPECT_EQ(core.looked_at, 2u);
+  }
+  std::vector<boost::uuids::uuid> called;
+  uint64_t passed = 0;
+  while (core.looked_at == 2 && passed < 20000)
+  {
+    EXPECT_TRUE(p2p.asked.empty());
+    ASSERT_NO_FATAL_FAILURE(regular_work(handler, p2p, called));
+    passed = epee::misc_utils::get_tick_count() - started;
+  }
+  EXPECT_GE(passed, 4500u);
+  EXPECT_LT(passed, 8000u);
+  EXPECT_EQ(core.looked_at, 4u);
+  EXPECT_EQ(core.has, (std::set<crypto::hash>{ids[0], ids[1]}));
+  // and the download goes on, with both of them
+  EXPECT_EQ(p2p.asked, (std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID, cryptonote::NOTIFY_REQUEST_CHAIN::ID}));
+  for (const auto* peer : p2p.connections)
+    EXPECT_EQ(peer->m_state, state::state_synchronizing);
+  EXPECT_TRUE(p2p.dropped.empty());
+  EXPECT_EQ(p2p.fail_score, 0u);
 }
 
 // The node asks a peer for the next part of its chain, from the last block that it has got from it. That one waits in the queue,

@@ -38,7 +38,10 @@ namespace rpc
         bool cached;
         D(): cached_from(0), cached_to(0), cached_start_height(0), cached_base(0), cached_m10_hash(crypto::null_hash), cached_top_hash(crypto::null_hash), cached(false) {}
       } d;
-      const boost::unique_lock<boost::mutex> lock(d.mutex);
+      boost::unique_lock<boost::mutex> lock(d.mutex);
+
+      // the chain can change while the distribution is read
+      const crypto::hash to_hash = amount == 0 ? get_hash(to_height) : crypto::null_hash;
 
       crypto::hash top_hash = crypto::null_hash;
       if (d.cached_to < blockchain_height)
@@ -97,10 +100,17 @@ namespace rpc
 
       if (amount == 0)
       {
+        const crypto::hash m10_hash = to_height >= 10 ? get_hash(to_height - 10) : crypto::null_hash;
+        if (get_hash(to_height) != to_hash)
+        {
+          // parts of it are from another chain: neither the caller nor the cache may get that
+          lock.unlock();
+          return get_output_distribution(f, amount, from_height, to_height, get_hash, cumulative, blockchain_height);
+        }
         d.cached_from = from_height;
         d.cached_to = to_height;
-        d.cached_top_hash = get_hash(d.cached_to);
-        d.cached_m10_hash = d.cached_to >= 10 ? get_hash(d.cached_to - 10) : crypto::null_hash;
+        d.cached_top_hash = to_hash;
+        d.cached_m10_hash = m10_hash;
         d.cached_distribution = distribution;
         d.cached_start_height = start_height;
         d.cached_base = base;

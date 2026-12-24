@@ -82,6 +82,7 @@ public:
   bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height) const { return true; }
   bool have_block(const crypto::hash& id, int *where = NULL) const {return true;}
   void get_blockchain_top(uint64_t& height, crypto::hash& top_id)const{height=0;top_id=crypto::null_hash;}
+  void get_blockchain_top(uint64_t& height, crypto::hash& top_id, cryptonote::difficulty_type& cumulative_difficulty)const{height=0;top_id=crypto::null_hash;cumulative_difficulty=0;}
   bool handle_incoming_tx(const cryptonote::blobdata& tx_blob, cryptonote::tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay) { return true; }
   bool handle_incoming_txs(const std::vector<cryptonote::blobdata>& tx_blob, std::vector<cryptonote::tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay) { return true; }
   bool handle_incoming_block(const cryptonote::blobdata& block_blob, cryptonote::block_verification_context& bvc, bool update_miner_blocktemplate = true) { return true; }
@@ -115,7 +116,6 @@ public:
   uint8_t get_ideal_hard_fork_version(uint64_t height) const { return 0; }
   uint8_t get_hard_fork_version(uint64_t height) const { return 0; }
   uint64_t get_earliest_ideal_height_for_version(uint8_t version) const { return 0; }
-  cryptonote::difficulty_type get_block_cumulative_difficulty(uint64_t height) const { return 0; }
   bool fluffy_blocks_enabled() const { return false; }
   uint64_t prevalidate_block_hashes(uint64_t height, const std::vector<crypto::hash> &hashes) { return 0; }
   bool pad_transactions() { return false; }
@@ -835,6 +835,11 @@ namespace
       if (!can_read)
         throw std::runtime_error("the database cannot be read");
       no_block_test_core::get_blockchain_top(height, top_id);
+    }
+    void get_blockchain_top(uint64_t& height, crypto::hash& top_id, cryptonote::difficulty_type& cumulative_difficulty) const
+    {
+      get_blockchain_top(height, top_id);
+      cumulative_difficulty = 0;
     }
   };
   typedef nodetool::node_server<cryptonote::t_cryptonote_protocol_handler<unreadable_test_core>> UnreadableServer;

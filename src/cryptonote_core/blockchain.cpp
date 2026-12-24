@@ -1007,6 +1007,42 @@ bool Blockchain::get_block_by_hash(const crypto::hash &h, block &blk, bool *orph
   return false;
 }
 //------------------------------------------------------------------
+bool Blockchain::get_block_by_hash(const crypto::hash &h, block &blk, block_details &details) const
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+
+  if (!get_block_by_hash(h, blk, &details.orphan))
+    return false;
+
+  uint64_t height = 0;
+  if (!details.orphan)
+  {
+    height = m_db->get_block_height(h);
+    details.difficulty = m_db->get_block_difficulty(height);
+    details.cumulative_difficulty = m_db->get_block_cumulative_difficulty(height);
+    details.weight = m_db->get_block_weight(height);
+  }
+  else
+  {
+    const block_extended_info &bei = m_alternative_chains.at(h);
+    height = bei.height;
+    uint64_t parent_height = 0;
+    const auto parent = m_alternative_chains.find(blk.prev_id);
+    if (parent != m_alternative_chains.end())
+      details.difficulty = bei.cumulative_difficulty - parent->second.cumulative_difficulty;
+    else if (m_db->block_exists(blk.prev_id, &parent_height))
+      details.difficulty = bei.cumulative_difficulty - m_db->get_block_cumulative_difficulty(parent_height);
+    else
+      details.difficulty = 0;     // (its parent was taken off the chain by hand)
+    details.cumulative_difficulty = bei.cumulative_difficulty;
+    details.weight = bei.block_cumulative_weight;
+  }
+  const uint64_t chain_height = m_db->height();
+  details.depth = chain_height > height ? chain_height - height - 1 : 0;
+  return true;
+}
+//------------------------------------------------------------------
 // This function aggregates the cumulative difficulties and timestamps of the
 // last DIFFICULTY_BLOCKS_COUNT blocks and passes them to next_difficulty,
 // returning the result of that call.  Ignores the genesis block, and can use
@@ -2062,6 +2098,7 @@ size_t Blockchain::get_alternative_blocks_count() const
 // unlocked and other such checks should be done by here.
 uint64_t Blockchain::get_num_mature_outputs(uint64_t amount) const
 {
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
   uint64_t num_outs = m_db->get_num_outputs(amount);
   // ensure we don't include outputs that aren't yet eligible to be used
   // outputs are sorted by height

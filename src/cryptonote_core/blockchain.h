@@ -229,6 +229,32 @@ namespace cryptonote
     bool get_block_by_hash(const crypto::hash &h, block &blk, bool *orphan = NULL) const;
 
     /**
+     * @brief what the node knows about a block besides the block itself
+     */
+    struct block_details
+    {
+      bool orphan; //!< the block is not in the main chain
+      uint64_t depth; //!< the number of blocks that the main chain has above the block's height
+      difficulty_type difficulty; //!< the difficulty of the block, 0 if it is not known
+      difficulty_type cumulative_difficulty; //!< the accumulated difficulty of the block's chain after that block
+      size_t weight; //!< the weight of the block, 0 if it is not known (that of an alternative block before proof of stake)
+    };
+
+    /**
+     * @brief gets the block with a given hash, and what the node knows about it
+     *
+     * An alternative block has values of its own. The main chain has another block at its height, or none: an alternative
+     * chain can be the longer one.
+     *
+     * @param h the hash to look for
+     * @param blk return-by-reference variable to put result block in
+     * @param details return-by-reference variable to put the rest in
+     *
+     * @return true if the block was found, else false
+     */
+    bool get_block_by_hash(const crypto::hash &h, block &blk, block_details &details) const;
+
+    /**
      * @brief performs some preprocessing on a group of incoming blocks to speed up verification
      *
      * @param blocks a list of incoming blocks

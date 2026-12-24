@@ -563,9 +563,8 @@ namespace cryptonote
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::get_payload_sync_data(CORE_SYNC_DATA& hshd)
   {
-    m_core.get_blockchain_top(hshd.current_height, hshd.top_id);
+    m_core.get_blockchain_top(hshd.current_height, hshd.top_id, hshd.cumulative_difficulty);
     hshd.top_version = m_core.get_ideal_hard_fork_version(hshd.current_height);
-    hshd.cumulative_difficulty = m_core.get_block_cumulative_difficulty(hshd.current_height);
     hshd.current_height +=1;
     return true;
   }
@@ -937,8 +936,13 @@ namespace cryptonote
     for(const auto& tx_hash: missed)
     {
       cryptonote::blobdata tx_blob;
+      std::vector<cryptonote::transaction> added_txs;
+      std::vector<crypto::hash> not_added;
       if(m_core.get_pool_transaction(tx_hash, tx_blob))
         fluffy_response.b.txs.push_back(std::move(tx_blob));
+      // (or on the main chain by now, if the block has joined it since the first look)
+      else if(m_core.get_transactions({tx_hash}, added_txs, not_added) && added_txs.size() == 1)
+        fluffy_response.b.txs.push_back(tx_to_blob(added_txs.front()));
     }
     if (fluffy_response.b.txs.size() != txids.size())
     {

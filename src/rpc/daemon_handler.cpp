@@ -138,16 +138,31 @@ namespace rpc
   void DaemonHandler::handle(const GetBlocksFast::Request& req, GetBlocksFast::Response& res)
   {
     std::vector<std::pair<std::pair<blobdata, crypto::hash>, std::vector<std::pair<crypto::hash, blobdata> > > > blocks;
-
-    if(!m_core.find_blockchain_supplement(req.start_height, req.block_ids, blocks, res.current_height, res.top_block_hash, res.start_height, req.prune, true, false, COMMAND_RPC_GET_BLOCKS_FAST_MAX_COUNT))
     {
-      res.status = Message::STATUS_FAILED;
-      res.error_details = "core::find_blockchain_supplement() returned false";
-      return;
+      // (a block can leave the chain before the indices of its outputs are looked up)
+      CRITICAL_REGION_LOCAL(m_core.get_blockchain_storage());
+      if(!m_core.find_blockchain_supplement(req.start_height, req.block_ids, blocks, res.current_height, res.top_block_hash, res.start_height, req.prune, true, false, COMMAND_RPC_GET_BLOCKS_FAST_MAX_COUNT))
+      {
+        res.status = Message::STATUS_FAILED;
+        res.error_details = "core::find_blockchain_supplement() returned false";
+        return;
+      }
+
+      res.output_indices.resize(blocks.size());
+      for (size_t i = 0; i < blocks.size(); ++i)
+      {
+        // those of the miner transaction, and of the others after it
+        if (!m_core.get_tx_outputs_gindexs(blocks[i].first.second, 1 + blocks[i].second.size(), res.output_indices[i]))
+        {
+          res.output_indices.clear();
+          res.status = Message::STATUS_FAILED;
+          res.error_details = "core::get_tx_outputs_gindexs() returned false";
+          return;
+        }
+      }
     }
 
     res.blocks.resize(blocks.size());
-    res.output_indices.resize(blocks.size());
 
     auto it = blocks.begin();
 
@@ -174,21 +189,6 @@ namespace rpc
           return;
       }
 
-      cryptonote::rpc::block_output_indices& indices = res.output_indices[block_count];
-
-      // miner tx output indices
-      {
-        cryptonote::rpc::tx_output_indices tx_indices;
-        if (!m_core.get_tx_outputs_gindexs(get_transaction_hash(bwt.block.miner_tx), tx_indices))
-        {
-          res.status = Message::STATUS_FAILED;
-          res.error_details = "core::get_tx_outputs_gindexs() returned false";
-          return;
-        }
-        indices.push_back(std::move(tx_indices));
-      }
-
-      auto hash_it = bwt.block.tx_hashes.begin();
       bwt.transactions.reserve(it->second.size());
       for (const auto& blob : it->second)
       {
@@ -205,17 +205,6 @@ namespace rpc
           res.error_details = "failed retrieving a requested transaction";
           return;
         }
-
-        cryptonote::rpc::tx_output_indices tx_indices;
-        if (!m_core.get_tx_outputs_gindexs(*hash_it, tx_indices))
-        {
-          res.status = Message::STATUS_FAILED;
-          res.error_details = "core::get_tx_outputs_gindexs() returned false";
-          return;
-        }
-
-        indices.push_back(std::move(tx_indices));
-        ++hash_it;
       }
 
       it++;
@@ -253,6 +242,8 @@ namespace rpc
     std::vector<cryptonote::transaction> found_txs_vec;
     std::vector<crypto::hash> missed_vec;
 
+    // (in between, a transaction can go from the pool into a block, or a block can leave the chain)
+    const core::state_lock lock(m_core);
     bool r = m_core.get_transactions(req.tx_hashes, found_txs_vec, missed_vec);
 
     // TODO: consider fixing core::get_transactions to not hide exceptions
@@ -334,6 +325,8 @@ namespace rpc
     std::vector<bool> chain_spent_status;
     std::vector<bool> pool_spent_status;
 
+    // (a transaction can go from the pool into a block in between)
+    const core::state_lock lock(m_core);
     m_core.are_key_images_spent(req.key_images, chain_spent_status);
     m_core.are_key_images_spent_in_pool(req.key_images, pool_spent_status);
 
@@ -481,7 +474,28 @@ namespace rpc
 
   void DaemonHandler::handle(const GetInfo::Request& req, GetInfo::Response& res)
   {
-    res.info.height = m_core.get_current_blockchain_height();
+    auto& chain = m_core.get_blockchain_storage();
+    {
+      // (the chain can get shorter in between: then there is no block any more at the height that it had)
+      const core::state_lock lock(m_core);
+
+      m_core.get_blockchain_top(res.info.top_block_height, res.info.top_block_hash, res.info.cumulative_difficulty);
+
+      res.info.height = res.info.top_block_height + 1;
+
+      res.info.difficulty = chain.get_difficulty_for_next_block();
+
+      res.info.target = chain.get_difficulty_target();
+
+      res.info.tx_count = chain.get_total_transactions() - res.info.height; //without coinbase
+
+      res.info.tx_pool_size = m_core.get_pool_transactions_count();
+
+      res.info.alt_blocks_count = m_restricted ? 0 : chain.get_alternative_blocks_count();
+
+      res.info.block_size_limit = res.info.block_weight_limit = chain.get_current_cumulative_block_weight_limit();
+      res.info.block_size_median = res.info.block_weight_median = chain.get_current_cumulative_block_weight_median();
+    }
 
     res.info.target_height = m_core.get_target_blockchain_height();
 
@@ -489,20 +503,6 @@ namespace rpc
     {
       res.info.target_height = res.info.height;
     }
-
-    m_core.get_blockchain_top(res.info.top_block_height, res.info.top_block_hash);
-
-    auto& chain = m_core.get_blockchain_storage();
-
-    res.info.difficulty = chain.get_difficulty_for_next_block();
-
-    res.info.target = chain.get_difficulty_target();
-
-    res.info.tx_count = chain.get_total_transactions() - res.info.height; //without coinbase
-
-    res.info.tx_pool_size = m_core.get_pool_transactions_count();
-
-    res.info.alt_blocks_count = m_restricted ? 0 : chain.get_alternative_blocks_count();
 
     uint64_t total_conn = m_restricted ? 0 : m_p2p.get_public_connections_count();
     res.info.outgoing_connections_count = m_restricted ? 0 : m_p2p.get_public_outgoing_connections_count();
@@ -515,9 +515,6 @@ namespace rpc
     res.info.mainnet = m_core.get_nettype() == MAINNET;
     res.info.testnet = m_core.get_nettype() == TESTNET;
     res.info.stagenet = m_core.get_nettype() == STAGENET;
-    res.info.cumulative_difficulty = m_core.get_blockchain_storage().get_db().get_block_cumulative_difficulty(res.info.height - 1);
-    res.info.block_size_limit = res.info.block_weight_limit = m_core.get_blockchain_storage().get_current_cumulative_block_weight_limit();
-    res.info.block_size_median = res.info.block_weight_median = m_core.get_blockchain_storage().get_current_cumulative_block_weight_median();
     res.info.start_time = m_restricted ? 0 : (uint64_t)m_core.get_start_time();
     res.info.version = m_restricted ? "" : XCASH_VERSION;
 
@@ -540,15 +537,14 @@ namespace rpc
 
   void DaemonHandler::handle(const GetBlockHash::Request& req, GetBlockHash::Response& res)
   {
-    if (m_core.get_current_blockchain_height() <= req.height)
+    res.hash = m_core.get_block_id_by_height(req.height);
+
+    if (res.hash == crypto::null_hash)
     {
-      res.hash = crypto::null_hash;
       res.status = Message::STATUS_FAILED;
       res.error_details = "height given is higher than current chain height";
       return;
     }
-
-    res.hash = m_core.get_block_id_by_height(req.height);
 
     res.status = Message::STATUS_OK;
   }
@@ -567,6 +563,8 @@ namespace rpc
 
   void DaemonHandler::handle(const GetLastBlockHeader::Request& req, GetLastBlockHeader::Response& res)
   {
+    // (the block can leave the chain in between)
+    const core::state_lock lock(m_core);
     const crypto::hash block_hash = m_core.get_tail_id();
 
     if (!getBlockHeaderByHash(block_hash, res.header))
@@ -593,6 +591,8 @@ namespace rpc
 
   void DaemonHandler::handle(const GetBlockHeaderByHeight::Request& req, GetBlockHeaderByHeight::Response& res)
   {
+    // (the block can leave the chain in between)
+    const core::state_lock lock(m_core);
     const crypto::hash block_hash = m_core.get_block_id_by_height(req.height);
 
     if (!getBlockHeaderByHash(block_hash, res.header))
@@ -616,6 +616,8 @@ namespace rpc
 
     res.headers.resize(req.heights.size());
 
+    // (all from one state of the chain)
+    const core::state_lock lock(m_core);
     for (size_t i=0; i < req.heights.size(); i++)
     {
       const crypto::hash block_hash = m_core.get_block_id_by_height(req.heights[i]);
@@ -871,8 +873,9 @@ namespace rpc
   bool DaemonHandler::getBlockHeaderByHash(const crypto::hash& hash_in, cryptonote::rpc::BlockHeaderResponse& header)
   {
     block b;
+    Blockchain::block_details details;
 
-    if (!m_core.get_block_by_hash(hash_in, b))
+    if (!m_core.get_block_by_hash(hash_in, b, details))
     {
       return false;
     }
@@ -890,7 +893,7 @@ namespace rpc
     header.nonce = b.nonce;
     header.prev_id = b.prev_id;
 
-    header.depth = m_core.get_current_blockchain_height() - header.height - 1;
+    header.depth = details.depth;
 
     header.reward = 0;
     for (const auto& out : b.miner_tx.vout)
@@ -898,7 +901,7 @@ namespace rpc
       header.reward += out.amount;
     }
 
-    header.difficulty = m_core.get_blockchain_storage().block_difficulty(header.height);
+    header.difficulty = details.difficulty;
 
     return true;
   }

@@ -170,3 +170,50 @@ TEST(output_distribution, part_noncumulative)
   ASSERT_EQ(res->distribution.size(), 5);
   ASSERT_EQ(res->distribution, std::vector<uint64_t>({0, 1, 5, 1, 4}));
 }
+
+// The chain changes while the distribution is read. What is given back, and what is kept for the next one who asks, has to be from one chain
+TEST(output_distribution, of_a_changing_chain)
+{
+  // Before the first one is read, or after it. (Each has a height of its own to begin with, so that nothing is left from others)
+  for (const uint64_t from: {2, 3})
+  {
+    const bool extends = from == 3;
+    bool changing = false, changed = false;
+    // the other chain has other blocks from height 25 on, and the first one of them has 7 outputs more
+    const auto get_hash = [&](uint64_t height) {
+      crypto::hash hash = ::get_block_hash(height);
+      if (changed && height >= 25)
+        hash.data[sizeof(hash.data) - 1] = 1;
+      return hash;
+    };
+    const auto read = [&](uint64_t amount, uint64_t first, uint64_t last, uint64_t &start_height, std::vector<uint64_t> &distribution, uint64_t &base) {
+      changed |= changing && extends;
+      const bool r = ::get_output_distribution(amount, first, last, start_height, distribution, base);
+      for (size_t i = 0; changed && i < distribution.size(); ++i)
+        if (start_height + i >= 25)
+          distribution[i] += 7;
+      changed |= changing;
+      return r;
+    };
+    const auto ask = [&](uint64_t to) {
+      return cryptonote::rpc::RpcHandler::get_output_distribution(read, 0, from, to, get_hash, false, test_distribution_size);
+    };
+    std::vector<uint64_t> expected(test_distribution + from, test_distribution + 30);
+    if (extends)
+    {
+      const auto res = ask(29);
+      ASSERT_TRUE(res != boost::none);
+      EXPECT_EQ(res->distribution, expected);
+    }
+    changing = true;
+    expected.insert(expected.end(), test_distribution + 30, test_distribution + 32);
+    expected[25 - from] += 7;
+    for (size_t i = 0; i < 2; ++i)
+    {
+      const auto res = ask(31);
+      ASSERT_TRUE(res != boost::none);
+      EXPECT_TRUE(changed);
+      EXPECT_EQ(res->distribution, expected);
+    }
+  }
+}

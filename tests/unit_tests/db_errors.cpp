@@ -30,9 +30,12 @@
 // trouble. Nobody must be blamed for it, nothing good may count as bad from then on, and nothing may be left behind that
 // keeps the node from going on. Here the calls fail one after the other, while the node takes blocks and transactions and
 // answers its peers.
+//
+// And something else can happen between two calls: the chain changes. In the last tests it does, while the node answers.
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <functional>
@@ -57,10 +60,15 @@
 #include "cryptonote_core/pos_chain.h"
 #include "cryptonote_core/pos_tx.h"
 #include "cryptonote_protocol/cryptonote_protocol_defs.h"
+#include "cryptonote_protocol/cryptonote_protocol_handler.h"
+#include "p2p/net_node.h"
 #include "pos/bls.h"
 #include "pos/pos_config.h"
 #include "pos/pos_state.h"
+#include "rpc/core_rpc_server.h"
+#include "rpc/daemon_handler.h"
 #include "scope_guard.h"
+#include "storages/portable_storage_template_helper.h"
 #include "testdb.h"
 
 using namespace cryptonote;
@@ -95,6 +103,23 @@ namespace
     {
       const std::lock_guard<std::mutex> lock(m_mutex);
       return m_failed;
+    }
+    // This is done before the call with this number, of those that this thread makes from now on. (Here every one counts, or every
+    // one of that name.)
+    void before(size_t number, const std::function<void()> &what, const std::string &name = "")
+    {
+      const std::lock_guard<std::mutex> lock(m_mutex);
+      m_calls_left = number;
+      m_before = what;
+      m_counted = name;
+      m_watched = std::this_thread::get_id();
+      m_calls_made = 0;
+    }
+    // so many calls has that thread made since then
+    size_t calls_made() const
+    {
+      const std::lock_guard<std::mutex> lock(m_mutex);
+      return m_calls_made;
     }
     // so many outputs were looked up for rings
     size_t ring_members() const
@@ -177,6 +202,7 @@ namespace
     virtual bool tx_exists(const crypto::hash &id, uint64_t &index) const override { call("tx_exists"); return m_db.tx_exists(id, index); }
     virtual uint64_t get_tx_unlock_time(const crypto::hash &id) const override { call("get_tx_unlock_time"); return m_db.get_tx_unlock_time(id); }
     virtual bool get_tx_blob(const crypto::hash &id, blobdata &blob) const override { call("get_tx_blob"); return m_db.get_tx_blob(id, blob); }
+    virtual bool for_blocks_range(const uint64_t &h1, const uint64_t &h2, std::function<bool(uint64_t, const crypto::hash&, const block&)> f) const override { call("for_blocks_range"); return m_db.for_blocks_range(h1, h2, f); }
     virtual bool get_pruned_tx_blob(const crypto::hash &id, blobdata &blob) const override { call("get_pruned_tx_blob"); return m_db.get_pruned_tx_blob(id, blob); }
     virtual bool get_prunable_tx_hash(const crypto::hash &id, crypto::hash &hash) const override { call("get_prunable_tx_hash"); return m_db.get_prunable_tx_hash(id, hash); }
     virtual uint64_t get_tx_count() const override { call("get_tx_count"); return m_db.get_tx_count(); }
@@ -184,6 +210,8 @@ namespace
     virtual std::vector<std::vector<uint64_t>> get_tx_amount_output_indices(const uint64_t index, size_t n) const override { call("get_tx_amount_output_indices"); return m_db.get_tx_amount_output_indices(index, n); }
 
     virtual uint64_t get_num_outputs(const uint64_t &amount) const override { call("get_num_outputs"); return m_db.get_num_outputs(amount); }
+    virtual tx_out_index get_output_tx_and_index(const uint64_t &amount, const uint64_t &index) const override { call("get_output_tx_and_index"); return m_db.get_output_tx_and_index(amount, index); }
+    virtual std::vector<uint64_t> get_block_cumulative_rct_outputs(const std::vector<uint64_t> &heights) const override { call("get_block_cumulative_rct_outputs"); return m_db.get_block_cumulative_rct_outputs(heights); }
     virtual output_data_t get_output_key(const uint64_t &amount, const uint64_t &index, bool include_commitment) const override { call("get_output_key"); return m_db.get_output_key(amount, index, include_commitment); }
     virtual void get_output_key(const epee::span<const uint64_t> &amounts, const std::vector<uint64_t> &offsets, std::vector<output_data_t> &outputs, bool allow_partial = false) const override
     {
@@ -218,6 +246,10 @@ namespace
     mutable size_t m_count = 0;
     mutable const char *m_last = "", *m_failed = "";
     mutable size_t m_ring_members = 0;
+    mutable size_t m_calls_left = 0, m_calls_made = 0;
+    mutable std::function<void()> m_before;
+    std::string m_counted;
+    std::thread::id m_watched;
     std::thread::id m_writer;       // the thread that has opened a batch
     bool m_broken = false;          // the batch takes nothing more, and does not even answer
 
@@ -234,7 +266,18 @@ namespace
     }
     void call(const char *name) const
     {
-      const std::lock_guard<std::mutex> lock(m_mutex);
+      std::unique_lock<std::mutex> lock(m_mutex);
+      const bool watched = m_watched == std::this_thread::get_id();
+      if (watched)
+        ++m_calls_made;
+      if (watched && m_before && (m_counted.empty() || m_counted == name) && --m_calls_left == 0)
+      {
+        const std::function<void()> what = std::move(m_before);
+        m_before = nullptr;
+        lock.unlock();
+        what();
+        lock.lock();
+      }
       if (m_broken && m_writer == std::this_thread::get_id())
         throw DB_ERROR("this transaction is broken");
       if (strcmp(name, m_last) != 0)
@@ -304,6 +347,7 @@ namespace
     Blockchain &m_chain;
     failing_db *m_db;           // the chain owns it
     uint64_t m_height;          // of the chain that go_back() goes back to
+    std::function<void()> m_blocks_are_added;   // give() calls this before it ends the batch
 
     explicit node_with_failing_db(const std::vector<std::pair<uint8_t, uint64_t>> &forks): m_forks(forks), m_core(&m_others_hear), m_chain(m_core.get_blockchain_storage()), m_db(nullptr), m_height(0) {}
 
@@ -402,6 +446,8 @@ namespace
           break;
         }
       }
+      if (m_blocks_are_added)
+        m_blocks_are_added();
       // (if the database could not take the blocks, nothing that was found counts)
       return m_core.cleanup_handle_incoming_blocks() ? bad : "";
     }
@@ -806,6 +852,343 @@ namespace
       EXPECT_FALSE(m_core.pool_has_tx(get_transaction_hash(tx)));
     }
   };
+
+  // Wallets and other programs ask the node, and it greets its peers, while the chain changes.
+  class answers: public db_errors_pos
+  {
+  protected:
+    typedef t_cryptonote_protocol_handler<cryptonote::core> protocol;
+    typedef std::function<std::string()> question;
+
+    struct peer: public nodetool::p2p_endpoint_stub<cryptonote_connection_context>
+    {
+      std::string heard;
+      virtual bool invoke_notify_to_peer(int command, epee::levin::message_writer writer, const epee::net_utils::connection_context_base&) override
+      {
+        const epee::byte_slice message = writer.finalize_notify(command);
+        heard.append(reinterpret_cast<const char*>(message.data()), message.size());
+        return true;
+      }
+      virtual bool drop_connection(const epee::net_utils::connection_context_base&) override { heard += "the connection is closed"; return true; }
+      virtual bool add_host_fail(const epee::net_utils::network_address&, unsigned int) override { heard += "the peer is blamed"; return true; }
+    };
+
+    protocol m_protocol;
+    nodetool::node_server<protocol> m_p2p;
+    core_rpc_server m_rpc;
+    rpc::DaemonHandler m_zmq;
+
+    // (offline, it does not wait for others that tell it whether it is up to date)
+    answers(): m_protocol(m_core, nullptr, true), m_p2p(m_protocol), m_rpc(m_core, m_p2p), m_zmq(m_core, m_p2p) {}
+
+    // (what is a question of the clock, and not of the chain)
+    template<typename t_response>
+    static void forget_times(t_response&) {}
+    static void forget_times(COMMAND_RPC_GET_BLOCKS_FAST::response &res) { res.daemon_time = 0; }
+    static void forget_times(COMMAND_RPC_GET_TRANSACTIONS::response &res)
+    {
+      for (auto &tx: res.txs)
+        tx.received_timestamp = 0;
+    }
+    template<typename t_command>
+    static std::string text(typename t_command::response &res)
+    {
+      forget_times(res);
+      std::string s;
+      EXPECT_TRUE(epee::serialization::store_t_to_json(res, s));
+      return s;
+    }
+    // what the JSON RPC server answers, or its error
+    template<typename t_command>
+    question ask(bool (core_rpc_server::*handler)(const typename t_command::request&, typename t_command::response&, epee::json_rpc::error&, const core_rpc_server::connection_context*), typename t_command::request req)
+    {
+      return [=]() {
+        typename t_command::response res{};
+        epee::json_rpc::error error{};
+        return (m_rpc.*handler)(req, res, error, nullptr) ? text<t_command>(res) : error.message.empty() ? "an error without a word" : error.message;
+      };
+    }
+    // the same for its other requests
+    template<typename t_command>
+    question ask(bool (core_rpc_server::*handler)(const typename t_command::request&, typename t_command::response&, const core_rpc_server::connection_context*), typename t_command::request req)
+    {
+      return [=]() {
+        typename t_command::response res{};
+        return (m_rpc.*handler)(req, res, nullptr) ? text<t_command>(res) : "an error without a word";
+      };
+    }
+    // what a peer hears
+    template<typename t_message>
+    question ask_as_peer(const typename t_message::request &message)
+    {
+      return [=]() {
+        peer other;
+        protocol handler(m_core, &other, true);
+        typename t_message::request question = message;
+        epee::byte_slice in;
+        EXPECT_TRUE(epee::serialization::store_t_to_binary(question, in));
+        epee::byte_stream out;
+        cryptonote_connection_context context{};
+        context.m_state = cryptonote_connection_context::state_normal;
+        bool handled = false;
+        handler.handle_invoke_map(true, t_message::ID, epee::to_span(in), out, context, handled);
+        EXPECT_TRUE(handled);
+        return other.heard;
+      };
+    }
+    question ask_zmq(const std::string &method, const std::string &params)
+    {
+      return [=]() {
+        const epee::byte_slice res = m_zmq.handle("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"" + method + "\",\"params\":{" + params + "}}");
+        return std::string(reinterpret_cast<const char*>(res.data()), res.size());
+      };
+    }
+    template<typename T>
+    static std::string hex(const T &id) { return epee::string_tools::pod_to_hex(id); }
+    template<typename T>
+    static std::string hex_list(const std::vector<T> &ids)
+    {
+      std::string s;
+      for (const T &id: ids)
+        s += (s.empty() ? "\"" : ",\"") + hex(id) + "\"";
+      return "[" + s + "]";
+    }
+
+    // all that they ask about these blocks and payments
+    std::vector<std::pair<std::string, question>> questions(const std::vector<crypto::hash> &blocks, const std::vector<size_t> &payments)
+    {
+      std::vector<crypto::hash> txs;
+      std::vector<crypto::key_image> images;
+      for (const size_t i: payments)
+      {
+        txs.push_back(get_transaction_hash(m_payments[i]));
+        images.push_back(boost::get<txin_to_key>(m_payments[i].vin[0]).k_image);
+      }
+      std::vector<std::pair<std::string, question>> res;
+
+      res.emplace_back("greeting", [this]() {
+        CORE_SYNC_DATA data{};
+        m_protocol.get_payload_sync_data(data);
+        return std::to_string(data.current_height) + "," + std::to_string(data.cumulative_difficulty) + "," + hex(data.top_id);
+      });
+      res.emplace_back("mature outputs", [this]() { return std::to_string(m_chain.get_num_mature_outputs(0)); });
+
+      res.emplace_back("get_info", [this]() {
+        // (a restricted one does not look at the disk)
+        core_rpc_server restricted(m_core, m_p2p, true);
+        const core_rpc_server::connection_context context{};
+        COMMAND_RPC_GET_INFO::response info{};
+        EXPECT_TRUE(restricted.on_get_info({}, info, &context));
+        return text<COMMAND_RPC_GET_INFO>(info);
+      });
+      res.emplace_back("get_pos_info", [this]() {
+        COMMAND_RPC_GET_POS_INFO::response info{};
+        epee::json_rpc::error error{};
+        // (nobody has told this core its network, and the address, which is the last thing in the answer, needs it)
+        try { EXPECT_TRUE(m_rpc.on_get_pos_info({}, info, error, nullptr)); }
+        catch (const std::exception &e) { EXPECT_STREQ(e.what(), "Invalid network type"); }
+        return text<COMMAND_RPC_GET_POS_INFO>(info);
+      });
+      res.emplace_back("get_last_block_header", ask<COMMAND_RPC_GET_LAST_BLOCK_HEADER>(&core_rpc_server::on_get_last_block_header, {}));
+      for (const crypto::hash &id: blocks)
+      {
+        COMMAND_RPC_GET_BLOCK_HEADER_BY_HASH::request header{};
+        header.hash = hex(id);
+        res.emplace_back("get_block_header_by_hash", ask<COMMAND_RPC_GET_BLOCK_HEADER_BY_HASH>(&core_rpc_server::on_get_block_header_by_hash, header));
+        COMMAND_RPC_GET_BLOCK::request block{};
+        block.hash = hex(id);
+        res.emplace_back("get_block", ask<COMMAND_RPC_GET_BLOCK>(&core_rpc_server::on_get_block, block));
+      }
+      COMMAND_RPC_GET_BLOCK_HEADER_BY_HASH::request headers{};
+      for (const crypto::hash &id: blocks)
+        headers.hashes.push_back(hex(id));
+      res.emplace_back("get_block_header_by_hash, several", ask<COMMAND_RPC_GET_BLOCK_HEADER_BY_HASH>(&core_rpc_server::on_get_block_header_by_hash, headers));
+      for (const uint64_t height: {m_height, m_height + 1})
+      {
+        COMMAND_RPC_GET_BLOCK_HEADER_BY_HEIGHT::request header{};
+        header.height = height;
+        res.emplace_back("get_block_header_by_height", ask<COMMAND_RPC_GET_BLOCK_HEADER_BY_HEIGHT>(&core_rpc_server::on_get_block_header_by_height, header));
+        COMMAND_RPC_GET_BLOCK::request block{};
+        block.height = height;
+        res.emplace_back("get_block", ask<COMMAND_RPC_GET_BLOCK>(&core_rpc_server::on_get_block, block));
+      }
+      for (const uint64_t start_height: {m_height - 2, m_height - 1, m_height})
+      {
+        COMMAND_RPC_GET_BLOCK_HEADERS_RANGE::request range{};
+        range.start_height = start_height;
+        range.end_height = start_height + 1;
+        res.emplace_back("get_block_headers_range", ask<COMMAND_RPC_GET_BLOCK_HEADERS_RANGE>(&core_rpc_server::on_get_block_headers_range, range));
+      }
+      COMMAND_RPC_GET_COINBASE_TX_SUM::request sum{};
+      sum.height = m_height - 1;
+      sum.count = 3;
+      res.emplace_back("get_coinbase_tx_sum", ask<COMMAND_RPC_GET_COINBASE_TX_SUM>(&core_rpc_server::on_get_coinbase_tx_sum, sum));
+      res.emplace_back("get_alternate_chains", ask<COMMAND_RPC_GET_ALTERNATE_CHAINS>(&core_rpc_server::on_get_alternate_chains, {}));
+      res.emplace_back("on_get_block_hash", [this]() {
+        std::string id;
+        epee::json_rpc::error error{};
+        return m_rpc.on_getblockhash({m_height + 1}, id, error) ? id : error.message;
+      });
+      COMMAND_RPC_GET_BLOCKS_FAST::request chain{};
+      chain.start_height = m_height + 1;      // (there may be nothing to give, but that is no error)
+      res.emplace_back("get_blocks.bin, the last ones", ask<COMMAND_RPC_GET_BLOCKS_FAST>(&core_rpc_server::on_get_blocks, chain));
+      chain.start_height = m_height - 1;
+      res.emplace_back("get_blocks.bin", ask<COMMAND_RPC_GET_BLOCKS_FAST>(&core_rpc_server::on_get_blocks, chain));
+      chain.requested_info = COMMAND_RPC_GET_BLOCKS_FAST::BLOCKS_AND_POOL;
+      res.emplace_back("get_blocks.bin, with the pool", ask<COMMAND_RPC_GET_BLOCKS_FAST>(&core_rpc_server::on_get_blocks, chain));
+      COMMAND_RPC_GET_BLOCKS_BY_HEIGHT::request by_height{};
+      by_height.heights = {m_height - 1, m_height, m_height + 1};
+      res.emplace_back("get_blocks_by_height.bin", ask<COMMAND_RPC_GET_BLOCKS_BY_HEIGHT>(&core_rpc_server::on_get_blocks_by_height, by_height));
+      const std::list<crypto::hash> known{m_chain.get_block_id_by_height(m_height - 1), m_chain.get_block_id_by_height(0)};
+      COMMAND_RPC_GET_HASHES_FAST::request after{};
+      after.block_ids = known;
+      res.emplace_back("get_hashes.bin", ask<COMMAND_RPC_GET_HASHES_FAST>(&core_rpc_server::on_get_hashes, after));
+      COMMAND_RPC_GET_OUTPUTS_BIN::request outputs{};
+      outputs.outputs = {{0, 0}, {0, m_db->get_num_outputs(0)}};    // (the second one is in the next block)
+      outputs.get_txid = true;
+      res.emplace_back("get_outs.bin", ask<COMMAND_RPC_GET_OUTPUTS_BIN>(&core_rpc_server::on_get_outs_bin, outputs));
+      COMMAND_RPC_GET_TRANSACTIONS::request of_txs{};
+      for (const crypto::hash &id: txs)
+        of_txs.txs_hashes.push_back(hex(id));
+      res.emplace_back("get_transactions", ask<COMMAND_RPC_GET_TRANSACTIONS>(&core_rpc_server::on_get_transactions, of_txs));
+      COMMAND_RPC_IS_KEY_IMAGE_SPENT::request spent{};
+      for (const crypto::key_image &image: images)
+        spent.key_images.push_back(hex(image));
+      res.emplace_back("is_key_image_spent", ask<COMMAND_RPC_IS_KEY_IMAGE_SPENT>(&core_rpc_server::on_is_key_image_spent, spent));
+
+      res.emplace_back("get_info (ZMQ)", ask_zmq("get_info", ""));
+      res.emplace_back("get_last_block_header (ZMQ)", ask_zmq("get_last_block_header", ""));
+      for (const crypto::hash &id: blocks)
+        res.emplace_back("get_block_header_by_hash (ZMQ)", ask_zmq("get_block_header_by_hash", "\"hash\":\"" + hex(id) + "\""));
+      for (const uint64_t height: {m_height, m_height + 1})
+        res.emplace_back("get_block_header_by_height (ZMQ)", ask_zmq("get_block_header_by_height", "\"height\":" + std::to_string(height)));
+      const std::string heights = "\"heights\":[" + std::to_string(m_height) + "," + std::to_string(m_height + 1) + "]";
+      res.emplace_back("get_block_headers_by_height (ZMQ)", ask_zmq("get_block_headers_by_height", heights));
+      res.emplace_back("get_block_hash (ZMQ)", ask_zmq("get_block_hash", "\"height\":" + std::to_string(m_height + 1)));
+      res.emplace_back("get_blocks_fast (ZMQ)", ask_zmq("get_blocks_fast", "\"block_ids\":[],\"start_height\":" + std::to_string(m_height - 1) + ",\"prune\":false"));
+      res.emplace_back("get_transactions (ZMQ)", ask_zmq("get_transactions", "\"tx_hashes\":" + hex_list(txs)));
+      res.emplace_back("key_images_spent (ZMQ)", ask_zmq("key_images_spent", "\"key_images\":" + hex_list(images)));
+
+      NOTIFY_REQUEST_CHAIN::request what_follows{};
+      what_follows.block_ids = known;
+      res.emplace_back("a peer asks for the chain", ask_as_peer<NOTIFY_REQUEST_CHAIN>(what_follows));
+      NOTIFY_REQUEST_GET_OBJECTS::request objects{};
+      objects.blocks = blocks;
+      res.emplace_back("a peer asks for blocks", ask_as_peer<NOTIFY_REQUEST_GET_OBJECTS>(objects));
+      for (const std::vector<made> *of: {&m_ours, &m_others})
+        for (const made &m: *of)
+        {
+          NOTIFY_REQUEST_FLUFFY_MISSING_TX::request missing{};
+          missing.block_hash = get_block_hash(m.b);
+          for (size_t i = 0; i < m.txs.size(); ++i)
+            missing.missing_tx_indices.push_back(i);
+          if (!m.txs.empty() && std::find(blocks.begin(), blocks.end(), missing.block_hash) != blocks.end())
+            res.emplace_back("a peer asks for the transactions of a block", ask_as_peer<NOTIFY_REQUEST_FLUFFY_MISSING_TX>(missing));
+        }
+      return res;
+    }
+
+    // The other way round: they ask when all of the change is done, but what was written cannot be read yet. With blocks that a peer has
+    // sent there are two such moments: when they are added (nobody keeps the chain as it is then, but the pool is kept), and the last one.
+    void ask_before_the_change_is_written(const std::vector<std::pair<std::string, question>> &questions, const std::function<void()> &begin, const std::function<void()> &change)
+    {
+      begin();
+      std::vector<std::string> before;
+      for (const auto &q: questions)
+        before.push_back(q.second());
+      std::vector<std::future<std::string>> answers;
+      const auto ask_all = [&]() {
+        for (const auto &q: questions)
+        {
+          answers.push_back(std::async(std::launch::async, q.second));
+          answers.back().wait_for(std::chrono::milliseconds(20));     // (it has to wait, or it has seen what was there before)
+        }
+      };
+      m_blocks_are_added = ask_all;
+      m_db->before(1, ask_all, "batch_stop");
+      change();
+      m_blocks_are_added = nullptr;
+      ASSERT_GE(answers.size(), questions.size());
+      for (size_t i = 0; i < answers.size(); ++i)
+      {
+        const size_t number = i % questions.size();
+        const std::string answer = answers[i].get(), after = questions[number].second();
+        EXPECT_TRUE(answer == before[number] || answer == after) << questions[number].first << ": " << answer;
+      }
+    }
+
+    // The chain is brought to where it begins, and changes in the middle of each answer: before the first call of the database and after
+    // it, before the second one, and so on. While the answer keeps the chain or the pool as it is, the change waits, and it takes place
+    // as soon as that is over: between two looks, if the answer is made of several (one change waits for the end of each look). The
+    // answer has to be the one from before the change, or the one from after it.
+    void ask_while_the_chain_changes(const std::vector<std::pair<std::string, question>> &questions, const std::function<void()> &begin, const std::function<void()> &change)
+    {
+      begin();
+      for (const auto &q: questions)
+      {
+        SCOPED_TRACE(q.first);
+        const std::string before = q.second();
+        change();
+        const std::string after = q.second();
+        bool changed = true, after_the_call = false;
+        size_t next_look = 1;
+        for (size_t number = 1; ;)
+        {
+          if (changed)
+          {
+            go_back();
+            begin();
+            ASSERT_EQ(q.second(), before);
+          }
+          changed = false;
+          bool reached = false, kept = false;
+          std::future<size_t> look;
+          std::promise<void> begins;
+          std::thread changes;
+          m_db->before(number, [&]() {
+            reached = true;
+            // (while this thread keeps the chain or the pool as it is, nobody else can look at them in this way)
+            std::packaged_task<size_t()> task([this]() { return m_core.get_pool_transactions_count(); });
+            look = task.get_future();
+            std::thread(std::move(task)).detach();
+            kept = look.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready;
+            if (kept && number < next_look)
+              return;
+            changed = true;
+            changes = std::thread([&, after_the_call]() {
+              const core::state_lock lock(m_core);
+              next_look = m_db->calls_made() + 1;
+              begins.set_value();
+              if (after_the_call)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));   // (the call is over by then, and the next look has to wait)
+              change();
+            });
+            if (kept)
+              begins.get_future().wait_for(std::chrono::milliseconds(5));     // (it waits by then)
+            else if (after_the_call)
+              begins.get_future().wait();
+            else
+              changes.join();
+          });
+          std::string answer;
+          try { answer = q.second(); }
+          catch (const std::exception &e) { answer = std::string("exception: ") + e.what(); }
+          if (changes.joinable())
+            changes.join();
+          m_db->before(0, nullptr);
+          if (look.valid())
+            look.wait();
+          EXPECT_TRUE(answer == before || (changed && answer == after)) << "the chain changed " << (after_the_call ? "after" : "before") << " call " << number << ": " << answer;
+          if (!reached)
+            break;
+          ASSERT_FALSE(HasFailure());
+          after_the_call = !kept && !after_the_call;
+          if (!after_the_call)
+            ++number;
+        }
+      }
+    }
+  };
 }
 
 // The download gives the node the same blocks again after an error. It must take them then.
@@ -1179,4 +1562,156 @@ TEST_F(payment_rings, of_different_sizes)
   const size_t before = m_db->ring_members();
   expect_refused(tx, true);
   EXPECT_EQ(m_db->ring_members(), before);
+}
+
+// The validators go over to a chain that is shorter. For a moment there was a block at a height at which there is none now, and the
+// payments of the blocks that are left go back into the pool.
+TEST_F(answers, while_the_chain_gets_shorter)
+{
+  const entries ours = all_of(m_ours), other{entry(m_others[0])};
+  ask_while_the_chain_changes(questions({id_of(ours[1]), id_of(other[0])}, {0, 1, 2}), [&]() {
+    ASSERT_EQ(give(ours), "");
+    ASSERT_EQ(give(other), "");
+    ASSERT_EQ(m_core.get_current_blockchain_height(), m_height + 2);
+  }, [&]() {
+    EXPECT_TRUE(hear(m_votes));
+    EXPECT_EQ(m_core.get_current_blockchain_height(), m_height + 1);
+  });
+}
+
+// The same by hand, with the command pop_blocks. Nobody knows the block then any more
+TEST_F(answers, while_a_block_is_taken_off)
+{
+  const entries ours = all_of(m_ours);
+  ask_while_the_chain_changes(questions({id_of(ours[1])}, {0, 1, 2}), [&]() {
+    ASSERT_EQ(give(ours), "");
+  }, [&]() {
+    m_chain.pop_blocks(1, false);
+    EXPECT_EQ(m_core.get_current_blockchain_height(), m_height + 1);
+  });
+}
+
+// The node goes over to another chain, which is the longer one
+TEST_F(answers, while_the_node_goes_over_to_another_chain)
+{
+  const entries ours = all_of(m_ours), others = all_of(m_others);
+  const auto q = questions({id_of(ours[0]), id_of(ours[1]), id_of(others[0]), id_of(others[1])}, {0, 1, 2, 3});
+  const auto begin = [&]() {
+    ASSERT_EQ(give(ours), "");
+    ASSERT_EQ(give({others[0]}), "");
+    ASSERT_EQ(m_core.get_tail_id(), id_of(ours[1]));
+  };
+  const auto change = [&]() {
+    EXPECT_EQ(give({others[1], others[2]}), "");
+    EXPECT_EQ(m_core.get_tail_id(), id_of(others[2]));
+  };
+  ask_while_the_chain_changes(q, begin, change);
+  ASSERT_FALSE(HasFailure());
+  go_back();
+  ask_before_the_change_is_written(q, begin, change);
+}
+
+// Votes bring blocks onto the chain that were beside it until now. Their payments were in the pool
+TEST_F(answers, while_blocks_join_the_chain)
+{
+  const entries ours = all_of(m_ours), other{entry(m_others[0])};
+  ASSERT_EQ(give(ours), "");
+  const std::vector<blobdata> votes_for_ours{vote(2), vote(5)};
+  go_back();
+  const auto q = questions({id_of(ours[0]), id_of(ours[1]), id_of(other[0])}, {0, 1, 2});
+  const auto begin = [&]() {
+    ASSERT_EQ(give(ours), "");
+    ASSERT_EQ(give(other), "");
+    ASSERT_TRUE(hear(m_votes));
+    ASSERT_EQ(m_core.get_tail_id(), id_of(other[0]));
+  };
+  const auto change = [&]() {
+    EXPECT_TRUE(hear(votes_for_ours));
+    EXPECT_EQ(m_core.get_tail_id(), id_of(ours[1]));
+  };
+  ask_while_the_chain_changes(q, begin, change);
+  ASSERT_FALSE(HasFailure());
+  go_back();
+  ask_before_the_change_is_written(q, begin, change);
+}
+
+// Payments go from the pool into a block. They are always in one of the two
+TEST_F(answers, while_payments_get_into_a_block)
+{
+  const entries block{entry(m_ours[0])};
+  ask_while_the_chain_changes(questions({id_of(block[0])}, {0, 1}), [&]() {
+    take({m_payments[0], m_payments[1]});
+  }, [&]() {
+    EXPECT_EQ(give(block), "");
+    EXPECT_EQ(m_core.get_current_blockchain_height(), m_height + 1);
+    EXPECT_TRUE(pool().empty());
+  });
+}
+
+// A block beside the chain has its parent on it, until the validators go over to another block at the parent's height. Then that
+// one is not the parent
+TEST_F(answers, while_the_parent_of_a_block_beside_the_chain_leaves_it)
+{
+  const entries ours = all_of(m_ours), other{entry(m_others[0])};
+  ASSERT_EQ(give({ours[0]}), "");
+  const entries beside{entry(make_block(m_slot, {}))};
+  ASSERT_EQ(give({ours[1]}), "");
+  const std::vector<blobdata> vote_for_ours{vote(2)};
+  go_back();
+  // (three votes against two, as the second one of ours has a vote for the first one in it. With as many for each side the
+  // greater one of two random ids would win)
+  ASSERT_EQ(give(other), "");
+  const std::vector<blobdata> votes_for_other{vote(3), vote(4), vote(5)};
+  go_back();
+  auto q = questions({id_of(beside[0])}, {0});
+  q.erase(std::remove_if(q.begin(), q.end(), [](const std::pair<std::string, question> &i) { return i.first != "get_alternate_chains"; }), q.end());
+  ASSERT_EQ(q.size(), 1);
+  ask_while_the_chain_changes(q, [&]() {
+    ASSERT_EQ(give(ours), "");
+    ASSERT_EQ(give(beside), "");
+    ASSERT_EQ(give(other), "");
+    ASSERT_TRUE(hear(vote_for_ours));
+    ASSERT_EQ(m_core.get_tail_id(), id_of(ours[1]));
+  }, [&]() {
+    EXPECT_TRUE(hear(votes_for_other));
+    EXPECT_EQ(m_core.get_tail_id(), id_of(other[0]));
+  });
+}
+
+// What the node says of a block beside the chain is what it says of the same block on the chain, but for its place
+TEST_F(answers, about_blocks_beside_the_chain)
+{
+  const entries ours = all_of(m_ours), others = all_of(m_others);
+  const auto details_of = [&](const block_complete_entry &entry) {
+    block b;
+    Blockchain::block_details details{};
+    EXPECT_TRUE(m_core.get_block_by_hash(id_of(entry), b, details));
+    EXPECT_EQ(get_block_hash(b), id_of(entry));
+    return details;
+  };
+  ASSERT_EQ(give(ours), "");
+  const Blockchain::block_details on_chain[] = {details_of(ours[0]), details_of(ours[1])};
+  EXPECT_EQ(on_chain[0].cumulative_difficulty + on_chain[1].difficulty, on_chain[1].cumulative_difficulty);
+  ASSERT_EQ(give(others), "");
+  ASSERT_EQ(m_core.get_tail_id(), id_of(others[2]));
+  // (the parent of the first one is on the chain, that of the second one is beside it)
+  for (size_t i = 0; i < 2; ++i)
+  {
+    const Blockchain::block_details beside = details_of(ours[i]);
+    EXPECT_FALSE(on_chain[i].orphan);
+    EXPECT_EQ(on_chain[i].depth, 1 - i);
+    EXPECT_TRUE(beside.orphan);
+    EXPECT_EQ(beside.depth, 2 - i);
+    EXPECT_EQ(beside.difficulty, on_chain[i].difficulty);
+    EXPECT_EQ(beside.cumulative_difficulty, on_chain[i].cumulative_difficulty);
+    EXPECT_EQ(beside.weight, on_chain[i].weight);
+  }
+  // and a block can be higher than the chain's end
+  go_back();
+  ASSERT_EQ(give(ours), "");
+  ASSERT_EQ(give({others[0]}), "");
+  ASSERT_TRUE(hear(m_votes));
+  ASSERT_EQ(m_core.get_tail_id(), id_of(others[0]));
+  EXPECT_EQ(details_of(ours[0]).depth, 0);
+  EXPECT_EQ(details_of(ours[1]).depth, 0);
 }

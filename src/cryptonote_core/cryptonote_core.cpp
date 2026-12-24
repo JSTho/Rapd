@@ -448,6 +448,14 @@ namespace cryptonote
     top_id = m_blockchain_storage.get_tail_id(height);
   }
   //-----------------------------------------------------------------------------------------------
+  void core::get_blockchain_top(uint64_t& height, crypto::hash& top_id, difficulty_type& cumulative_difficulty) const
+  {
+    // (when the chain gets shorter there is no block any more at the height that it had)
+    CRITICAL_REGION_LOCAL(m_blockchain_storage);
+    top_id = m_blockchain_storage.get_tail_id(height);
+    cumulative_difficulty = m_blockchain_storage.get_db().get_block_cumulative_difficulty(height);
+  }
+  //-----------------------------------------------------------------------------------------------
   bool core::get_blocks(uint64_t start_offset, size_t count, std::vector<block>& blocks) const
   {
     std::vector<std::pair<cryptonote::blobdata, cryptonote::block>> bs;
@@ -1902,11 +1910,6 @@ namespace cryptonote
     return m_blockchain_storage.get_tail_id();
   }
   //-----------------------------------------------------------------------------------------------
-  difficulty_type core::get_block_cumulative_difficulty(uint64_t height) const
-  {
-    return m_blockchain_storage.get_db().get_block_cumulative_difficulty(height);
-  }
-  //-----------------------------------------------------------------------------------------------
   size_t core::get_pool_transactions_count() const
   {
     return m_mempool.get_transactions_count();
@@ -1999,6 +2002,13 @@ namespace cryptonote
   bool core::get_block_by_hash(const crypto::hash &h, block &blk, bool *orphan) const
   {
     return m_blockchain_storage.get_block_by_hash(h, blk, orphan);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::get_block_by_hash(const crypto::hash &h, block &blk, Blockchain::block_details &details) const
+  {
+    // (while blocks are added, the alternative ones are ahead of what others see of the database)
+    const state_lock lock(*this);
+    return m_blockchain_storage.get_block_by_hash(h, blk, details);
   }
   //-----------------------------------------------------------------------------------------------
   std::string core::print_pool(bool short_format) const

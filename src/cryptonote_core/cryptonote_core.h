@@ -429,6 +429,15 @@ namespace cryptonote
      void get_blockchain_top(uint64_t& height, crypto::hash& top_id) const;
 
      /**
+      * @brief get the hash and height of the most recent block, and the cumulative difficulty of the chain that ends with it
+      *
+      * @param height return-by-reference height of the block
+      * @param top_id return-by-reference hash of the block
+      * @param cumulative_difficulty return-by-reference cumulative difficulty of the chain
+      */
+     void get_blockchain_top(uint64_t& height, crypto::hash& top_id, difficulty_type& cumulative_difficulty) const;
+
+     /**
       * @copydoc Blockchain::get_blocks(uint64_t, size_t, std::vector<std::pair<cryptonote::blobdata,block>>&) const
       *
       * @note see Blockchain::get_blocks(uint64_t, size_t, std::vector<std::pair<cryptonote::blobdata,block>>&) const
@@ -473,6 +482,13 @@ namespace cryptonote
       * @note see Blockchain::get_block_by_hash
       */
      bool get_block_by_hash(const crypto::hash &h, block &blk, bool *orphan = NULL) const;
+
+     /**
+      * @copydoc Blockchain::get_block_by_hash(const crypto::hash &, block &, block_details &) const
+      *
+      * @note see Blockchain::get_block_by_hash(const crypto::hash &, block &, block_details &) const
+      */
+     bool get_block_by_hash(const crypto::hash &h, block &blk, Blockchain::block_details &details) const;
 
      /**
       * @copydoc Blockchain::get_alternative_blocks
@@ -688,13 +704,6 @@ namespace cryptonote
      crypto::hash get_tail_id() const;
 
      /**
-      * @copydoc Blockchain::get_block_cumulative_difficulty
-      *
-      * @note see Blockchain::get_block_cumulative_difficulty
-      */
-     difficulty_type get_block_cumulative_difficulty(uint64_t height) const;
-
-     /**
       * @copydoc Blockchain::get_outs
       *
       * @note see Blockchain::get_outs
@@ -735,6 +744,23 @@ namespace cryptonote
       * @return a const reference to the Blockchain instance
       */
      const Blockchain& get_blockchain_storage()const{return m_blockchain_storage;}
+
+     /**
+      * @brief keeps the chain and the pool as they are for as long as it exists
+      *
+      * For whoever has to look at them more than once: in between, blocks can be added and taken off again. The chain can
+      * get shorter, and a transaction that goes from the pool into a block, or back, is seen in neither of them.
+      */
+     class state_lock
+     {
+     public:
+       explicit state_lock(const core &c): m_pool(c.m_mempool), m_chain(c.m_blockchain_storage) {}
+
+     private:
+       // (this is also the order in which they are taken when blocks are added)
+       boost::unique_lock<tx_memory_pool> m_pool;
+       boost::unique_lock<Blockchain> m_chain;
+     };
 
      /**
       * @copydoc tx_memory_pool::print_pool

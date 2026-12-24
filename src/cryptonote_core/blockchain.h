@@ -1218,6 +1218,7 @@ namespace cryptonote
     std::chrono::steady_clock::time_point m_next_reload; // retry_reload() does nothing before
     static constexpr int RELOAD_PAUSE_SECONDS = 10; // the least time between two of its tries
     bool m_pos_in_batch;                    // a database batch is open whose outcome m_batch_success tells
+    bool m_batch_missing;                   // blocks have come, and the batch that they are to be written in could not be opened
     struct pos_reorg { uint64_t split_height; uint64_t height; uint64_t discarded; };
     std::vector<pos_reorg> m_pos_reorgs;    // changes of branch that the operator's program is yet to be told of
     enum pos_fail { pos_fail_block, pos_fail_missing_tx, pos_fail_internal };
@@ -1563,7 +1564,8 @@ namespace cryptonote
     // tries that again. To be called with the pool's and the chain's lock held
     void retry_reload();
 
-    // false while the state of the chain's end is lost: nothing can be said about any block then, and that is what bvc says
+    // false while the state of the chain's end is lost, or no database batch could be opened for the blocks: nothing can be said
+    // about any block then, and that is what bvc says
     bool can_judge_blocks(const crypto::hash &id, block_verification_context &bvc) const;
 
     // whether the block is one for handle_pos_block()

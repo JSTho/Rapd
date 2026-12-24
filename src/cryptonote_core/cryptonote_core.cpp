@@ -1562,9 +1562,19 @@ namespace cryptonote
     }
     const bool force_sync = m_nettype != FAKECHAIN;
     const bool written = cleanup_handle_incoming_blocks(force_sync);
-    settle_block_txs(get_block_hash(b), txs_brought);
-    //anyway - update miner template
-    update_miner_block_template();
+    // (An error in what follows changes nothing about the block: if it is on the chain, others have to hear of it.)
+    uint64_t chain_height = get_block_height(b) + 1;
+    try
+    {
+      settle_block_txs(get_block_hash(b), txs_brought);
+      //anyway - update miner template
+      update_miner_block_template();
+      chain_height = m_blockchain_storage.get_current_blockchain_height();
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Exception after a block of this node was added: " << e.what());
+    }
     m_miner.resume();
 
     if (!handled)
@@ -1577,7 +1587,7 @@ namespace cryptonote
     {
       cryptonote_connection_context exclude_context = {};
       NOTIFY_NEW_BLOCK::request arg = AUTO_VAL_INIT(arg);
-      arg.current_blockchain_height = m_blockchain_storage.get_current_blockchain_height();
+      arg.current_blockchain_height = chain_height;
       std::vector<crypto::hash> missed_txs;
       std::vector<cryptonote::blobdata> txs;
       if (pos_txs)

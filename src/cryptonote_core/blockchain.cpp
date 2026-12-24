@@ -202,6 +202,7 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_pos_rebuild_needed = false;
   m_reload_needed = false;
   m_pos_in_batch = false;
+  m_batch_missing = false;
   m_pos_fail_reason = pos_fail_block;
   m_pos_block_time = 0;
 }
@@ -1427,6 +1428,13 @@ bool Blockchain::prevalidate_miner_transaction(const block& b, uint64_t height)
   {
     MERROR("miner transaction has money overflow in block " << get_block_hash(b));
     return false;
+  }
+
+  // The database takes no other outputs than these. (It would refuse the block, but that must not look like an error of this node's own.)
+  for (const tx_out &o: b.miner_tx.vout)
+  {
+    CHECK_AND_ASSERT_MES(o.target.type() == typeid(txout_to_key), false, "coinbase transaction in the block has an output of the wrong type");
+    CHECK_AND_ASSERT_MES(o.amount > 0 || b.miner_tx.version > 1, false, "coinbase transaction in the block has an output without an amount");
   }
 
   return true;
@@ -4071,13 +4079,13 @@ leave:
     }
     catch (const std::exception& e)
     {
-      //TODO: figure out the best way to deal with this failure
+      // The block has passed all checks, so this is the database's trouble, not the block's: the error goes to the
+      // caller as such. (That a write has failed the end of the batch shows. But it can be a read as well.)
       LOG_ERROR("Error adding block with hash: " << id << " to blockchain, what = " << e.what());
       m_batch_success = false;
-      bvc.m_verifivation_failed = true;
       m_pos_fail_reason = pos_fail_internal;
       return_tx_to_pool(bl, txs, txs_meta);
-      return false;
+      throw;
     }
   }
   else
@@ -4379,7 +4387,12 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
 
   try
   {
-    if (m_batch_success)
+    if (m_batch_missing)
+    {
+      MERROR("The database could not begin to write the blocks");
+      m_batch_missing = false;
+    }
+    else if (m_batch_success)
     {
       m_db->batch_stop();
       lasting = true;
@@ -4406,7 +4419,6 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
     success = false;
     MERROR("Exception in cleanup_handle_incoming_blocks: " << e.what());
   }
-  // (without blocks no batch was opened)
   const bool lost = m_pos_in_batch && !lasting;
   m_pos_in_batch = false;
   tell_pos_reorgs(lasting);
@@ -4612,6 +4624,8 @@ bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete
 
   m_tx_pool.lock();
   CRITICAL_REGION_LOCAL1(m_blockchain_lock);
+  // (If this ends without an open batch, no block may be written: there would be nothing to give up if something went wrong after that.)
+  const epee::scope_guard look_for_batch([this]() { m_batch_missing = !m_pos_in_batch; });
 
   if(blocks_entry.size() == 0)
     return false;

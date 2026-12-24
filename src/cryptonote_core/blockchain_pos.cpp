@@ -237,6 +237,12 @@ bool Blockchain::needs_reload() const
 //------------------------------------------------------------------
 bool Blockchain::can_judge_blocks(const crypto::hash &id, block_verification_context &bvc) const
 {
+  if (m_batch_missing)
+  {
+    MERROR_VER("Block with id: " << id << " is not taken now: the database could not begin to write");
+    bvc.m_node_failed = true;
+    return false;
+  }
   if (!state_is_lost())
     return true;
   // Which version the next block has, how much it can weigh, whether proof of stake has started and who
@@ -717,8 +723,14 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
     return true;
   }
   // it should have joined the main chain, and could not
-  bvc.m_verifivation_failed = true;
   const auto dropped = m_pos_dropped.find(id);
+  if (dropped != m_pos_dropped.end() && dropped->second == pos_fail_internal)
+  {
+    // because of an error of this node: that says nothing about the block, or about whoever sent it
+    bvc.m_node_failed = true;
+    return false;
+  }
+  bvc.m_verifivation_failed = true;
   if (dropped != m_pos_dropped.end())
   {
     bvc.m_missing_txs = dropped->second == pos_fail_missing_tx;

@@ -246,7 +246,8 @@ namespace cryptonote
               m_nettype(UNDEFINED),
               m_update_available(false),
               m_pad_transactions(false),
-              m_pos_pool_relay_epoch(0)
+              m_pos_pool_relay_epoch(0),
+              m_pos_validator(new pos_validator(*this))
   {
     m_checkpoints_updating.clear();
     set_cryptonote_protocol(pprotocol);
@@ -323,6 +324,8 @@ namespace cryptonote
   {
     m_miner.stop();
     m_blockchain_storage.cancel();
+    // The validators send through the P2P part, and that is taken down before deinit() is called.
+    m_pos_validator->stop();
 
     tools::download_async_handle handle;
     {
@@ -771,7 +774,6 @@ namespace cryptonote
     if (!validator_keys.empty())
     {
       CHECK_AND_ASSERT_MES(m_blockchain_storage.with_pos([](const pos_chain &p) { return p.enabled(); }), false, "--pos-validator-keys: this network has no validator proof of stake");
-      m_pos_validator.reset(new pos_validator(*this));
       CHECK_AND_ASSERT_MES(m_pos_validator->init(validator_keys), false, "Failed to initialize the validator keys");
       CHECK_AND_ASSERT_MES(m_pos_validator->start(), false, "Failed to start the validator duties");
     }
@@ -792,8 +794,7 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
     bool core::deinit()
   {
-    if (m_pos_validator)
-      m_pos_validator->stop();
+    m_pos_validator->stop();
     m_miner.stop();
     m_mempool.deinit();
     m_blockchain_storage.deinit();

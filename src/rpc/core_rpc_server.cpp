@@ -2393,7 +2393,7 @@ namespace cryptonote
       if (final_root != crypto::null_hash && m_core.get_blockchain_storage().get_db().block_exists(final_root, &height))
         res.finalized_height = height;
     }
-    res.own_validator_keys = m_core.get_pos_validator() ? m_core.get_pos_validator()->key_count() : 0;
+    res.own_validator_keys = m_core.get_pos_validator().key_count();
     res.status = CORE_RPC_STATUS_OK;
     return true;
   }

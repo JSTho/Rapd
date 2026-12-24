@@ -210,6 +210,17 @@ public:
       }
     }
   }
+
+  ~t_internals()
+  {
+    // The P2P part is destroyed before the core, and the core's own threads send through it. They
+    // are still there if the daemon does not end by the stop signal (a start that fails half way).
+    try {
+      core.get().stop();
+    } catch (...) {
+      MERROR("Failed to stop the core...");
+    }
+  }
 };
 
 void t_daemon::init_options(boost::program_options::options_description & option_spec)

@@ -65,6 +65,8 @@ namespace cryptonote
 
     // Reads the key file and the protection file. False if one of them cannot be used.
     bool init(const std::string &key_file);
+    // The duties, in a thread of their own. Once stop() was called they do not start any more: a
+    // daemon can be told to stop while it is still starting.
     bool start();
     void stop();
     size_t key_count() const { return m_keys.size(); }
@@ -123,6 +125,7 @@ namespace cryptonote
     std::vector<key_entry> m_keys;
     std::vector<protection_record> m_other_records;     // of keys that are not in the key file
     uint64_t m_resets;                                  // pos_chain::resets() when the duties of the slot were looked at last
+    boost::mutex m_thread_lock;                         // guards m_thread and m_running
     boost::thread m_thread;
     std::atomic<bool> m_stop;
     bool m_running;

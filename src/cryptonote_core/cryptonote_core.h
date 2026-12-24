@@ -267,9 +267,9 @@ namespace cryptonote
      bool pos_cannot_build_on(const crypto::hash &id) const { return m_blockchain_storage.pos_cannot_build_on(id); }
 
      /**
-      * @brief the validators whose keys this node holds, NULL if there are none
+      * @brief the validators whose keys this node holds (it can hold none)
       */
-     const pos_validator *get_pos_validator() const { return m_pos_validator.get(); }
+     const pos_validator &get_pos_validator() const { return *m_pos_validator; }
 
      /**
       * @copydoc Blockchain::create_block_template
@@ -1072,7 +1072,7 @@ namespace cryptonote
      epee::math_helper::once_a_time_seconds<1, false> m_pos_idle_interval; //!< interval for the proof of stake's regular work
      uint64_t m_pos_pool_relay_epoch; //!< the epoch in which the waiting exits and proofs of offences were last sent out
 
-     std::unique_ptr<pos_validator> m_pos_validator; //!< the duties of the validators whose keys this node holds
+     const std::unique_ptr<pos_validator> m_pos_validator; //!< the duties of the validators whose keys this node holds; always there, because stop() can come while init() runs
 
      std::atomic<bool> m_starter_message_showed; //!< has the "daemon will sync now" message been shown?
 

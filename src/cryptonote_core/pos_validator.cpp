@@ -481,9 +481,11 @@ namespace cryptonote
   //------------------------------------------------------------------
   bool pos_validator::start()
   {
+    const boost::lock_guard<boost::mutex> lock(m_thread_lock);
     if (m_running || m_keys.empty())
       return false;
-    m_stop = false;
+    if (m_stop)
+      return true;
     m_thread = boost::thread(&pos_validator::run, this);
     m_running = true;
     return true;
@@ -491,9 +493,10 @@ namespace cryptonote
   //------------------------------------------------------------------
   void pos_validator::stop()
   {
+    const boost::lock_guard<boost::mutex> lock(m_thread_lock);
+    m_stop = true;
     if (!m_running)
       return;
-    m_stop = true;
     if (m_thread.joinable())
       m_thread.join();
     m_running = false;

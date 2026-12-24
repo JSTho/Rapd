@@ -35,6 +35,14 @@ bool DummyProtocol::relay_transactions(cryptonote::NOTIFY_NEW_TRANSACTIONS::requ
   return true;
 }
 
+bool DummyProtocol::relay_pos_messages(cryptonote::NOTIFY_POS_MESSAGES::request&, cryptonote::cryptonote_connection_context&) {
+  return true;
+}
+
+bool DummyProtocol::is_chain_synchronized() const {
+  return true;
+}
+
 CoreEnv::CoreEnv() {
   const auto temp_dir = boost::filesystem::temp_directory_path();
   do {

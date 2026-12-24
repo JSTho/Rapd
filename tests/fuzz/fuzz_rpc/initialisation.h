@@ -11,6 +11,8 @@ struct DummyProtocol final : public cryptonote::i_cryptonote_protocol {
 public:
   bool relay_block(cryptonote::NOTIFY_NEW_BLOCK::request&, cryptonote::cryptonote_connection_context&) override;
   bool relay_transactions(cryptonote::NOTIFY_NEW_TRANSACTIONS::request&, cryptonote::cryptonote_connection_context&) override;
+  bool relay_pos_messages(cryptonote::NOTIFY_POS_MESSAGES::request&, cryptonote::cryptonote_connection_context&) override;
+  bool is_chain_synchronized() const override;
 };
 
 struct RpcServerBundle {

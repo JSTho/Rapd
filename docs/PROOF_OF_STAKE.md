@@ -26,7 +26,8 @@ must not be below the height of the last fork in the fork table. The other rules
 1. From `deposit_start_height` on, deposits are counted. Blocks are still made the old way.
 2. The first block after which at least 64 validators have a full stake (2,000,000 coins each)
    is the last block of the old kind. Its timestamp is the start of time for proof of stake, and
-   the coins in existence at it are the supply that rewards add to.
+   the chain's count of the coins issued up to it is the figure that rewards add to (see
+   "Rewards and payouts" for what that count holds).
 3. Every later block is a proof of stake block (block version 14). The old block producers stop.
 
 Deposits made before that point stay locked until proof of stake starts. If it never starts,
@@ -43,9 +44,9 @@ they stay locked.
 A final block can never leave the chain. `get_pos_info` gives the height of the newest final
 block as `finalized_height`.
 
-A node's clock has to be right to within a second: a block is taken up to two seconds before
-its slot starts by the clock of the node that receives it, so two nodes may differ by two
-seconds at most.
+A node's clock has to be right to within a second: a block or a vote is taken up to two seconds
+before its slot starts by the clock of the node that receives it, so two nodes may differ by
+two seconds at most.
 
 ## Becoming a validator
 
@@ -87,10 +88,39 @@ validator is active, the node proposes the blocks of its slots and votes once pe
 - Next to the key file the node keeps `<key_file>.protection`, the record of what each key has
   signed last. It is written before every signature, and the node never signs anything that
   contradicts it. Move it together with the key file. If the record is lost, wait until two
-  more epochs are final before starting the keys again.
+  more epochs are final before starting the keys again. The record of a key that is taken out of
+  the key file stays in the record file, so the key can be put back later.
+- The record is written so that it survives a power failure, which takes syncing the directory
+  that holds it. Where the system does not allow that (a directory that the daemon may not
+  read, a file system without the operation), the record is written all the same and the
+  daemon says so once in its log: after a power failure the record may then be the one from
+  before the last signature. Keep the key file in an ordinary directory on a local disk.
 - As a last line of defence a node does not sign a block or a vote if it has already seen a
   different one from the same validator for that slot or epoch. This does not make it safe to
   run a key twice: two nodes that sign at the same moment do not see each other.
+
+## What a node takes from other nodes
+
+- A block, a vote, a request to leave or a proof of an offence that no node can take, because it
+  cannot be read or its signature is not the validator's, counts against the address that sent
+  it, as an invalid block always has. An address with more than ten such points is blocked for
+  a day.
+- What a node cannot take only as it sees the chain at that moment is held against nobody: a
+  block whose parent it does not have, a vote for a block that it has not got yet, a request to
+  leave that is not due.
+- A vote that comes before its block waits for the block. It is checked, counted and passed on
+  when the block has come. Votes that could not be checked yet wait apart from the votes that
+  are checked and only wait for their slot to end: no number of the first kind, which anybody
+  can make up, takes the room of the second.
+- A vote names its validator, and its signature is checked before any other work is done for
+  it. So only a validator that has not left can make a node work out the committees of an
+  epoch. That is needed where the block that the vote names as the head of the chain is older
+  than the epoch before the vote's own, as in honest votes while no block has come for more
+  than an epoch, and it is done once for each such block in an epoch.
+- Of the blocks that one validator signs for one slot a node keeps four. Further ones push out
+  those that nothing was built on and that are not the head of the chain. The votes for a
+  block that was pushed out go on counting for the blocks below it. Two of the blocks are
+  enough to prove the offence, and the proof is made when the second one arrives.
 
 ## Rewards and payouts
 
@@ -106,6 +136,11 @@ validator is active, the node proposes the blocks of its slots and votes once pe
 - Rewards stop when the coins ever issued reach 9,000,000,000,000 (amounts are 64-bit numbers).
   Stake that triples every year gets there within a few years; what happens then is a decision
   for the project, and the limit is the `max_supply` rule.
+- "Coins ever issued" is a count, not the number of coins in existence. It starts with the old
+  chain's own count at the last block of the old kind, which is the figure that block subsidies
+  were worked out from: that figure stops at 100,000,000,000, so what the tail emission of 2,000
+  coins per minute issued after it got there is not in it. To it every reward that is credited
+  to a validator is added. Coins that a penalty or a slashing takes away are not taken off.
 
 ## Penalties and slashing
 
@@ -128,18 +163,22 @@ it has been active for ten epochs. It keeps its duties until its exit epoch (fiv
 or more, as only a limited amount of stake may leave per epoch), and its balance is paid out to
 the payout address ten epochs after that.
 
-If every validator leaves, no block can be made any more and the chain stops for good.
+If every validator leaves, no block can be made any more. Where the deposit of a new validator
+is in a block already, the chain stands still until that validator becomes active and goes on
+with its blocks. Where there is none, the chain stops for good.
 
 ## Daemon RPC (JSON RPC, version 2.15)
 
 | Method | |
 |---|---|
-| `get_pos_info` | whether proof of stake is on and has started, the rules, the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators, the supply |
+| `get_pos_info` | whether proof of stake is on and has started, the rules, the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block |
 | `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout |
 | `submit_pos_exit` | hands in a signed exit (`validator_index`, `epoch`, `signature`) |
 
 The legacy figures of `get_coinbase_tx_sum` and the "block reward" of a block header do not
-describe proof of stake blocks. The coins in existence are `supply` in `get_pos_info`.
+describe proof of stake blocks. `supply` in `get_pos_info` is the count of coins ever issued
+that the reward limit is measured against (see "Rewards and payouts"); it is not the exact
+number of coins in existence.
 
 ## Wallet RPC (version 1.41)
 

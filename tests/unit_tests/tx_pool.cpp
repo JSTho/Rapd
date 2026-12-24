@@ -292,6 +292,140 @@ namespace
 
 typedef std::unordered_set<crypto::hash> ids;
 
+// A peer drops whoever sends it a transaction that does not hold. So this node must not hand out
+// what somebody has put into a block beside the chain, nor what the chain has spent meanwhile.
+TEST_F(tx_pool, peers_only_get_what_holds)
+{
+  const crypto::hash good = by_itself(1), good_of_block = with_block(2);
+  const crypto::hash bad = made_up(3), spent = by_itself(4), spent_of_block = with_block(5), other_chain = by_itself(6);
+  restart();
+  EXPECT_EQ(complement(), (ids{good, good_of_block, spent, spent_of_block, other_chain}));
+  EXPECT_EQ(relayed(), (ids{good, good_of_block, spent, spent_of_block, other_chain}));
+
+  // the chain has seen the outputs of two of them spent by others
+  m_db->spent = {image(4), image(5)};
+  EXPECT_EQ(complement(), (ids{good, good_of_block, other_chain}));
+  EXPECT_EQ(relayed(), (ids{good, good_of_block, other_chain}));
+
+  // and the block that one refers to has left it
+  m_db->pool.at(other_chain).meta.max_used_block_height = 30;
+  m_db->pool.at(other_chain).meta.max_used_block_id = m_db->chain[30];
+  EXPECT_EQ(complement().count(other_chain), 1);
+  m_db->chain[30] = m_db->chain[31] = crypto::cn_fast_hash("other", 5);
+  EXPECT_EQ(complement(), (ids{good, good_of_block}));
+  EXPECT_EQ(relayed(), (ids{good, good_of_block}));
+  // This says nothing about later: with the next change of the chain it can hold again. (It would not
+  // be looked at any more for a new block as long as the chain has the block at which it failed.)
+  EXPECT_EQ(m_db->pool.at(other_chain).meta.last_failed_id, crypto::null_hash);
+  EXPECT_EQ(m_db->pool.at(other_chain).meta.max_used_block_height, 30);
+  // (the same with one that has never held)
+  EXPECT_EQ(m_db->pool.at(bad).meta.last_failed_id, crypto::null_hash);
+  const crypto::hash changed = m_db->chain[30];
+  m_db->chain[30] = m_db->pool.at(other_chain).meta.max_used_block_id;
+  EXPECT_EQ(complement(), (ids{good, good_of_block, other_chain}));
+  EXPECT_EQ(relayed(), (ids{good, good_of_block, other_chain}));
+  m_db->chain[30] = changed;
+  // none of them is gone
+  EXPECT_EQ(m_db->pool.size(), 6);
+}
+
+// After a change of the chain a transaction can refer to a block that has gone, and hold all the same.
+TEST_F(tx_pool, what_holds_on_the_new_chain_as_well_is_still_handed_out)
+{
+  const uint64_t h = OUTPUTS_HEIGHT;
+  const crypto::hash by_itself = put(make_signed_tx(), false, &h), of_block = put(make_signed_tx(), true, &h);
+  const crypto::hash of_old_chain = put(make_signed_tx(), false, &h);
+  restart();
+  EXPECT_EQ(relayed(), (ids{by_itself, of_block, of_old_chain}));
+  EXPECT_EQ(m_db->outputs_read, 0);
+
+  // the new chain has two of the outputs, in another block
+  m_db->chain[30] = m_db->chain[31] = crypto::cn_fast_hash("other", 5);
+  m_db->outputs.pop_back();
+  EXPECT_EQ(relayed(), (ids{by_itself, of_block}));
+  EXPECT_EQ(m_db->outputs_read, 3);
+  // that was put down
+  EXPECT_EQ(complement(), (ids{by_itself, of_block}));
+  EXPECT_EQ(m_db->outputs_read, 3);
+  EXPECT_EQ(m_db->pool.at(of_block).meta.max_used_block_id, m_db->chain[30]);
+}
+
+// A transaction that did not hold when a block beside the chain brought it may do so later: when the
+// chain has the output that it spends, for example. It must not be kept back for ever.
+TEST_F(tx_pool, what_did_not_hold_when_it_came_is_looked_at_again)
+{
+  const crypto::hash good = put(make_signed_tx(), true, NULL), other = put(make_signed_tx(), true, NULL);
+  const crypto::hash later = put(make_signed_tx(), true, NULL), bad = made_up(1);
+  const crypto::public_key output = m_db->outputs.back();
+  m_db->outputs.pop_back();
+  // (this one was not good enough for the last block that was made)
+  m_db->pool.at(other).meta.last_failed_height = CHAIN_HEIGHT - 1;
+  m_db->pool.at(other).meta.last_failed_id = m_db->chain.back();
+  restart();
+  // it is not looked at for every peer that asks, but when it is time to pass it on again
+  EXPECT_TRUE(complement().empty());
+  EXPECT_EQ(m_db->outputs_read, 0);
+  EXPECT_EQ(relayed(), (ids{good, other}));
+  EXPECT_EQ(complement(), (ids{good, other}));
+  EXPECT_TRUE(m_db->pool.at(good).meta.kept_by_block);
+
+  new_block();
+  m_db->outputs.push_back(output);
+  EXPECT_EQ(relayed(), (ids{good, other, later}));
+  EXPECT_EQ(complement(), (ids{good, other, later}));
+  // that it did not hold before was not put down
+  EXPECT_EQ(m_db->pool.at(later).meta.last_failed_id, crypto::null_hash);
+}
+
+// To check the signatures is most of the work, and there can be very many made-up transactions, all of
+// them at once when a checkpoint becomes final. So there is only little time for them.
+TEST_F(tx_pool, second_looks_do_not_take_long)
+{
+  std::vector<crypto::hash> txs;
+  for (size_t i = 0; i < 8; ++i)
+    txs.push_back(put(make_signed_tx(), true, NULL));
+  restart();
+  m_db->reading_takes = std::chrono::milliseconds(40);
+  std::unordered_set<crypto::hash> good = relayed();
+  EXPECT_GE(good.size(), 1);
+  EXPECT_LE(good.size(), 3);
+  EXPECT_LE(m_db->outputs_read, 3);
+  // each time there are some more of them
+  while (good.size() < txs.size())
+  {
+    const size_t before = good.size();
+    good = relayed();
+    ASSERT_GT(good.size(), before);
+  }
+}
+
+// Nor can made-up ones keep the good one from its turn.
+TEST_F(tx_pool, everyone_gets_a_second_look_in_the_end)
+{
+  for (size_t i = 0; i < 3; ++i)
+    put(make_signed_tx(), true, NULL);
+  // the good one is the last one that the database names
+  crypto::hash good;
+  m_db->for_all_txpool_txes([&good](const crypto::hash &id, const txpool_tx_meta_t&, const blobdata_ref*) { good = id; return true; });
+  for (const auto &tx: m_db->pool)
+    if (tx.first != good)
+    {
+      transaction t;
+      ASSERT_TRUE(parse_and_validate_tx_from_blob(tx.second.blob, t));
+      m_db->outputs[boost::get<txin_to_key>(t.vin[0]).key_offsets[0]] = crypto::public_key{};
+    }
+  restart();
+  m_db->reading_takes = std::chrono::milliseconds(60);
+  // (there is time for two of them, and which ones is a matter of chance)
+  ids res;
+  for (size_t i = 0; i < 40 && res.empty(); ++i)
+  {
+    new_block();
+    res = relayed();
+  }
+  EXPECT_EQ(res, (ids{good}));
+}
+
 // Whoever makes a block can put a transaction with the key image of somebody else's payment into it.
 TEST_F(tx_pool, a_made_up_transaction_keeps_nobody_out)
 {

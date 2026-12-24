@@ -93,6 +93,11 @@ namespace cryptonote
     {
       return !meta.kept_by_block || meta.max_used_block_id != null_hash;
     }
+
+    // How much time is spent at one go on transactions that did not hold when they came. One of them may
+    // hold now that the chain has changed. But its signatures have to be checked for that, which is most of
+    // the work, and whoever makes blocks can have made up very many of them.
+    const std::chrono::milliseconds SECOND_LOOK_TIME(100);
   }
   //---------------------------------------------------------------------------------
   tx_memory_pool::tx_memory_pool(Blockchain& bchs): m_blockchain(bchs), m_txpool_max_weight(DEFAULT_TXPOOL_MAX_WEIGHT), m_txpool_weight(0), m_cookie(0)
@@ -627,7 +632,8 @@ namespace cryptonote
     // Sort so we can do binary search later
     std::sort(hashes.begin(), hashes.end());
 
-    // transactions marked do_not_relay are skipped (include_unrelayed_txes = false)
+    // transactions marked do_not_relay are skipped (include_unrelayed_txes = false), and those that this
+    // node would not take itself: some come with a block, and the peer drops whoever hands them out
     m_blockchain.for_all_txpool_txes([this, &hashes, &txes](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
       // Do binary search for our pool TXID in given list, skip to next if already present
       const auto hash_it = std::lower_bound(hashes.cbegin(), hashes.cend(), txid);
@@ -643,7 +649,8 @@ namespace cryptonote
             MERROR("Failed to get blob for txpool transaction " << txid);
             return true;
           }
-          txes.emplace_back(std::move(bd));
+          if (inputs_still_hold(meta, bd))
+            txes.emplace_back(std::move(bd));
         }
         catch (const std::exception &e)
         {
@@ -733,8 +740,8 @@ namespace cryptonote
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
     const uint64_t now = time(NULL);
-    txs.reserve(m_blockchain.get_txpool_tx_count());
-    m_blockchain.for_all_txpool_txes([this, now, &txs](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref *){
+    std::vector<std::pair<crypto::hash, txpool_tx_meta_t>> due;
+    m_blockchain.for_all_txpool_txes([now, &due](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref *){
       // 0 fee transactions are never relayed
       if(meta.fee > 0 && !meta.do_not_relay && now - meta.last_relayed_time > get_relay_delay(meta.last_relayed_time, meta.receive_time))
       {
@@ -743,21 +750,39 @@ namespace cryptonote
         // flushed txes to be re-added when received from a node which was just about to flush it
         uint64_t max_age = meta.kept_by_block ? CRYPTONOTE_MEMPOOL_TX_FROM_ALT_BLOCK_LIVETIME : CRYPTONOTE_MEMPOOL_TX_LIVETIME;
         if (now - meta.receive_time <= max_age / 2)
-        {
-          try
-          {
-            cryptonote::blobdata bd = m_blockchain.get_txpool_tx_blob(txid);
-            txs.push_back(std::make_pair(txid, bd));
-          }
-          catch (const std::exception &e)
-          {
-            MERROR("Failed to get transaction blob from db");
-            // ignore error
-          }
-        }
+          due.push_back(std::make_pair(txid, meta));
       }
       return true;
     }, false);
+    if (due.empty())
+      return true;
+
+    // Peers drop whoever sends them a transaction that does not hold. The pool has such ones: some
+    // come with a block, and others do not hold any more since the chain has changed. (They are taken in
+    // another order each time: there may not be the time for all that have to be looked at once more.)
+    std::shuffle(due.begin(), due.end(), crypto::random_device{});
+    std::chrono::steady_clock::duration time_left = SECOND_LOOK_TIME;
+    txs.reserve(due.size());
+    LockedTXN lock(m_blockchain.get_db());
+    for (std::pair<crypto::hash, txpool_tx_meta_t> &tx: due)
+    {
+      try
+      {
+        cryptonote::blobdata bd = m_blockchain.get_txpool_tx_blob(tx.first);
+        const txpool_tx_meta_t original_meta = tx.second;
+        if (!inputs_hold(tx.first, tx.second, bd, time_left))
+          continue;       // (this is not put down: it can hold again when the chain has changed once more)
+        if (memcmp(&original_meta, &tx.second, sizeof(original_meta)))
+          m_blockchain.update_txpool_tx(tx.first, tx.second);
+        txs.push_back(std::make_pair(tx.first, std::move(bd)));
+      }
+      catch (const std::exception &e)
+      {
+        MERROR("Failed to look at a transaction that is to be relayed again: " << e.what());
+        // ignore error
+      }
+    }
+    lock.commit();
     return true;
   }
   //---------------------------------------------------------------------------------
@@ -1355,6 +1380,32 @@ namespace cryptonote
 
     //transaction is ok.
     return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::inputs_still_hold(const txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob) const
+  {
+    if (meta.max_used_block_id == null_hash || m_blockchain.get_block_id_by_height(meta.max_used_block_height) != meta.max_used_block_id)
+      return false;
+    transaction tx;
+    return parse_and_validate_tx_base_from_blob(txblob, tx) && !m_blockchain.have_tx_keyimges_as_spent(tx);
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::inputs_hold(const crypto::hash &txid, txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob, std::chrono::steady_clock::duration &time_left) const
+  {
+    transaction tx;
+    if (meta.max_used_block_id != null_hash)
+      return inputs_still_hold(meta, txblob) || is_transaction_ready_to_go(meta, txid, txblob, tx);
+
+    // it has never held
+    if (time_left <= std::chrono::steady_clock::duration::zero())
+      return false;
+    // (Whatever was put down when a block was made. That was for the chain of that time.)
+    meta.last_failed_height = 0;
+    meta.last_failed_id = null_hash;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    const bool holds = is_transaction_ready_to_go(meta, txid, txblob, tx);
+    time_left -= std::chrono::steady_clock::now() - start;
+    return holds;
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::have_key_images(const std::unordered_set<crypto::key_image>& k_images, const transaction_prefix& tx)

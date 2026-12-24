@@ -31,6 +31,7 @@
 #pragma once
 #include "include_base_utils.h"
 
+#include <chrono>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -499,6 +500,35 @@ namespace cryptonote
      * @return true if any spent key images are present in the pool, otherwise false
      */
     bool have_tx_keyimges_as_spent(const transaction_prefix& tx, const crypto::hash &id) const;
+
+    /**
+     * @brief check if the inputs of a transaction in the pool still hold, by what is known of them
+     *
+     * They held when they were checked, the blocks that have the outputs that they refer to are
+     * still on the chain, and nothing on the chain has spent them since. (Signatures are not
+     * checked again. After a change of the chain this can be false for a valid transaction.)
+     *
+     * @param meta what the pool knows about the transaction
+     * @param txblob the transaction
+     *
+     * @return true if they still hold
+     */
+    bool inputs_still_hold(const txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob) const;
+
+    /**
+     * @brief check if the chain that this node has would take a transaction that is in the pool
+     *
+     * As inputs_still_hold(), but if the chain has changed since they were checked, they are checked again.
+     *
+     * @param txid the transaction's hash
+     * @param meta what the pool knows about the transaction: may be changed, for update_txpool_tx()
+     * @param txblob the transaction
+     * @param time_left how long transactions whose inputs have never held may still be checked: is reduced.
+     *        When a checkpoint becomes final there can be very many of them at once, and all may be made up
+     *
+     * @return true if its inputs hold. False if they never have, and there is no time left to look at them again
+     */
+    bool inputs_hold(const crypto::hash &txid, txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob, std::chrono::steady_clock::duration &time_left) const;
 
     /**
      * @brief forget a transaction's spent key images

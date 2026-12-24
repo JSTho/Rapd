@@ -137,6 +137,10 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   also counted together. When that is too much, the blocks that they announce are passed over,
   but no address of the network is blamed for what another one has sent, and the node still
   takes the chain from them.
+- A valid block beside the main chain is passed on before the node has looked at its
+  transactions: that is done when the block joins the main chain. If one of them is bad, the
+  block is thrown away then. It may have come from an honest node that has another head, so
+  the sender is not blamed. The block only counts like one that pushes out another.
 - The transactions of a block get into the transaction pool past most of its checks and past its
   limit, because the block needs them there. So the node looks first at who has made the block
   and at how heavy it is, and it refuses transactions that the block does not name. If the block

@@ -1639,7 +1639,7 @@ namespace
   class surplus_blocks_test_core : public test_core
   {
   public:
-    enum class outcome { taken, failed, transaction_lost, not_now, on_unknown_block } becomes = outcome::taken;
+    enum class outcome { taken, failed, failed_on_the_chain, transaction_lost, not_now, on_unknown_block } becomes = outcome::taken;
     uint64_t becomes_from = 0;      // (for the slots from this one on; blocks for others are taken)
     bool top = false;               // the block becomes the top of the main chain, if it is taken
     uint64_t surplus_below = 0;     // another block of its proposer for its slot had to go: for the slots below this one
@@ -1680,6 +1680,7 @@ namespace
       {
         bvc.m_marked_as_orphaned = becomes == outcome::on_unknown_block;
         bvc.m_verifivation_failed = !bvc.m_marked_as_orphaned && becomes != outcome::not_now;
+        bvc.m_pos_bad_txs = becomes == outcome::failed_on_the_chain;
         bvc.m_missing_txs = becomes == outcome::transaction_lost;
         return false;
       }
@@ -2434,7 +2435,7 @@ TEST(cryptonote_protocol_handler, transactions_of_a_block_that_is_not_taken_leav
   uint64_t slot = 0;
   uint8_t id = 0;
   for (const uint8_t version : {uint8_t(1), uint8_t(HF_VERSION_ETH_POS)})
-    for (const outcome becomes : {outcome::taken, outcome::failed, outcome::transaction_lost, outcome::not_now, outcome::on_unknown_block})
+    for (const outcome becomes : {outcome::taken, outcome::failed, outcome::failed_on_the_chain, outcome::transaction_lost, outcome::not_now, outcome::on_unknown_block})
       for (const char way : {'w', 'f', 'd'})  // the whole block, or one without its transactions, is announced; or it is downloaded
       {
         SCOPED_TRACE(testing::Message() << "version " << (int)version << ", outcome " << (int)becomes << ", way " << way);
@@ -2466,7 +2467,9 @@ TEST(cryptonote_protocol_handler, transactions_of_a_block_that_is_not_taken_leav
         const bool taken = becomes == outcome::taken;
         EXPECT_EQ(hashes_of(core.in_pool), taken ? hashes_of(test.txs) : hashes_of({test.txs[0]}));
         EXPECT_EQ(p2p.passed_on, taken && way != 'd' ? 1u : 0u);
-        const bool blamed = becomes == outcome::failed || (way == 'd' && becomes == outcome::on_unknown_block);
+        // A block that could not join the main chain may have been passed on by an honest node, which
+        // had it beside its own main chain. But no honest node has such a block to download.
+        const bool blamed = becomes == outcome::failed || (way == 'd' && (becomes == outcome::failed_on_the_chain || becomes == outcome::on_unknown_block));
         EXPECT_EQ(p2p.dropped.size(), blamed ? 1u : 0u);
         EXPECT_EQ(p2p.fail_score, blamed ? 1u : 0u);
         if (way != 'd')
@@ -2852,6 +2855,31 @@ TEST(cryptonote_protocol_handler, what_a_block_names_is_not_read_before_the_bloc
       ASSERT_TRUE(read_sent<cryptonote::NOTIFY_NEW_BLOCK>(std::move(p2p.last_passed_on), passed_on));
       EXPECT_EQ(passed_on.b.txs, test.blobs);
     }
+}
+
+// A peer is not blamed for one block that could not join the main chain, but it cannot send such blocks
+// of one proposer for one slot without end.
+TEST(cryptonote_protocol_handler, blocks_that_fail_on_the_chain_are_counted)
+{
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p, true};
+  cryptonote::cryptonote_connection_context peer;
+  set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+  p2p.connections = {&peer};
+  core.becomes = surplus_blocks_test_core::outcome::failed_on_the_chain;
+
+  for (uint64_t slot = 0; slot < 300; ++slot)
+    ASSERT_TRUE(announce(handler, peer, slot % 2, slot));
+  for (size_t i = 0; i < 100; ++i)
+    ASSERT_TRUE(announce(handler, peer, i % 2, i % 7));
+  EXPECT_EQ(core.looked_at, 400u);
+  EXPECT_TRUE(p2p.dropped.empty());
+  EXPECT_EQ(p2p.fail_score, 0u);
+  ASSERT_TRUE(announce(handler, peer, false, 0));
+  EXPECT_EQ(core.looked_at, 400u);
+  EXPECT_EQ(p2p.dropped.size(), 1u);
+  EXPECT_EQ(p2p.fail_score, 1u);
 }
 
 // A proof of stake block is passed on without its transactions, also if it is not on the main chain.

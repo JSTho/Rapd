@@ -724,13 +724,16 @@ namespace cryptonote
       }
     }
 
-    if( bvc.m_verifivation_failed && !bvc.m_missing_txs )
+    if( bvc.m_verifivation_failed && !bvc.m_missing_txs && !bvc.m_pos_bad_txs )
     {
       LOG_PRINT_CCONTEXT_L0("Block verification failed, dropping connection");
       drop_connection(context, true, false);
       return 1;
     }
-    if( bvc.m_pos_surplus )
+    // (That a proof of stake block could not join the main chain is counted as well. The peer may be an
+    // honest node which had it beside its main chain, where nobody looks at its transactions. So it is
+    // not blamed for the first one of a validator for a slot.)
+    if( bvc.m_pos_surplus || bvc.m_pos_bad_txs )
       count_surplus_block(context.m_remote_address, arg.b.block);
     if( bvc.m_added_to_main_chain || bvc.m_pos_side_block )
     {

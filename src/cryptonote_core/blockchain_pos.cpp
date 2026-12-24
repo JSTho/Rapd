@@ -609,6 +609,7 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
   if (dropped != m_pos_dropped.end())
   {
     bvc.m_missing_txs = dropped->second == pos_fail_missing_tx;
+    bvc.m_pos_bad_txs = dropped->second == pos_fail_block;
   }
   return false;
 }

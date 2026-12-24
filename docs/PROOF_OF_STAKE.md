@@ -98,6 +98,9 @@ validator is active, the node proposes the blocks of its slots and votes once pe
 - As a last line of defence a node does not sign a block or a vote if it has already seen a
   different one from the same validator for that slot or epoch. This does not make it safe to
   run a key twice: two nodes that sign at the same moment do not see each other.
+- When the database could not write a change (on a full disk, for example), or blocks were
+  popped, the node has forgotten part of what it has seen. Its validators do nothing for the
+  rest of that slot then, and nothing in the next one either if that is about to start.
 
 ## What a node takes from other nodes
 

@@ -85,6 +85,7 @@ namespace cryptonote
     m_config(pos::mainnet_config()),
     m_started(false),
     m_old_validators(0),
+    m_resets(0),
     m_now_ms(0),
     m_last_tick_slot(0),
     m_last_clean_epoch(0),
@@ -110,6 +111,7 @@ namespace cryptonote
   //------------------------------------------------------------------
   void pos_chain::reset()
   {
+    ++m_resets;
     m_started = false;
     m_anchor = anchor_info();
     m_old_deposits.clear();

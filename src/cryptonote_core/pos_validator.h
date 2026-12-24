@@ -122,6 +122,7 @@ namespace cryptonote
     std::string m_protection_file;
     std::vector<key_entry> m_keys;
     std::vector<protection_record> m_other_records;     // of keys that are not in the key file
+    uint64_t m_resets;                                  // pos_chain::resets() when the duties of the slot were looked at last
     boost::thread m_thread;
     std::atomic<bool> m_stop;
     bool m_running;

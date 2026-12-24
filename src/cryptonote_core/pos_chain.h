@@ -120,6 +120,8 @@ namespace cryptonote
     bool enabled() const { return m_config.enabled(); }
     // forgets everything but the configuration
     void reset();
+    // how often that was done: what is known of blocks beside the main chain and of votes goes with it
+    uint64_t resets() const { return m_resets; }
 
     // ---- the time before proof of stake ----
     // A block of the old kind, at a height from config.deposit_start_height on, has joined the
@@ -328,6 +330,7 @@ namespace cryptonote
     std::shared_ptr<const pos::state> m_replay_state;
     std::deque<replayed_block> m_replay;
 
+    uint64_t m_resets;
     uint64_t m_now_ms;                          // the time that on_tick() was last called with
     uint64_t m_last_tick_slot;
     uint64_t m_last_clean_epoch;

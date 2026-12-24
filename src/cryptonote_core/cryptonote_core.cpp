@@ -1486,13 +1486,14 @@ namespace cryptonote
     prepare_handle_incoming_blocks(blocks);
     m_blockchain_storage.add_new_block(b, bvc);
     const bool force_sync = m_nettype != FAKECHAIN;
-    cleanup_handle_incoming_blocks(force_sync);
+    const bool written = cleanup_handle_incoming_blocks(force_sync);
     //anyway - update miner template
     update_miner_block_template();
     m_miner.resume();
 
 
     CHECK_AND_ASSERT_MES(!bvc.m_verifivation_failed, false, "mined block failed verification");
+    CHECK_AND_ASSERT_MES(written, false, "the database could not take the mined block");
     // (a proof of stake block of this node that is valid but not the chain's top block is passed on as well)
     if(bvc.m_added_to_main_chain || (bvc.m_pos_side_block && !bvc.m_pos_do_not_relay))
     {

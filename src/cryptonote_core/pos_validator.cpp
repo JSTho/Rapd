@@ -173,6 +173,7 @@ namespace cryptonote
   //------------------------------------------------------------------
   pos_validator::pos_validator(core &c):
     m_core(c),
+    m_resets(0),
     m_stop(false),
     m_running(false)
   {
@@ -503,7 +504,9 @@ namespace cryptonote
     MLOG_SET_THREAD_NAME("[validator]");
     uint64_t current_slot = 0, current_genesis_time = 0;
     bool have_slot = false, proposed = true, attested = true;
-    bool said_waiting = false;
+    bool have_resets = false;
+    uint64_t lost_ms = 0;       // what had come of the slots that start up to this time is lost
+    bool said_waiting = false, said_silent = false;
     // Right after the start the peers' heights are not known yet.
     const auto ready_time = std::chrono::steady_clock::now() + std::chrono::seconds(START_GRACE_SECONDS);
     while (!m_stop)
@@ -526,15 +529,17 @@ namespace cryptonote
         }
         said_waiting = false;
 
-        uint64_t genesis_time = 0, seconds_per_slot = 0, attestation_due_bps = 0, head_slot = 0;
+        uint64_t genesis_time = 0, seconds_per_slot = 0, attestation_due_bps = 0, clock_disparity_ms = 0, head_slot = 0, resets = 0;
         const bool ok = bc.with_pos([&](const pos_chain &p) {
           if (!p.started())
             return false;
           genesis_time = p.anchor().timestamp;
           seconds_per_slot = p.config().seconds_per_slot;
           attestation_due_bps = p.config().attestation_due_bps;
+          clock_disparity_ms = p.config().maximum_clock_disparity_ms;
           const pos::fork_choice::node *head = p.fork_choice()->get_node(p.get_head());
           head_slot = head ? head->slot : 0;
+          resets = p.resets();
           return true;
         });
         if (!ok)
@@ -556,6 +561,28 @@ namespace cryptonote
           // without the vote its members would be penalised for the first epoch.
           proposed = slot == 0;
           attested = false;
+          said_silent = false;
+        }
+        const uint64_t slot_ms = (genesis_time + slot * seconds_per_slot) * 1000;
+        if (have_resets && resets != m_resets)
+        {
+          // The database could not take a change, or blocks were popped, and the proof of stake
+          // state was worked out again from the main chain. The votes and the blocks beside the
+          // chain that had come are not known any more, nor is what they told of this node's keys
+          // (see key_is_in_use_elsewhere below). They can have been of this slot, or of the next
+          // one if that is about to start: a block or a vote may come that much early.
+          lost_ms = std::max(lost_ms, now + clock_disparity_ms);
+        }
+        m_resets = resets;
+        have_resets = true;
+        // This goes for a slot that comes once more too, because the clock was set back: like the
+        // record of what was signed, it would rather have a validator miss a slot than be slashed.
+        if (slot_ms <= lost_ms)
+        {
+          if (!said_silent)
+            MWARNING("Validator duties: slot " << slot << " passes without duties. The proof of stake state was worked out again from the database, and what had come of this slot is lost");
+          said_silent = true;
+          continue;
         }
         if (!proposed)
         {
@@ -566,7 +593,7 @@ namespace cryptonote
         if (!attested)
         {
           // vote when the slot's block has come, or when a third of the slot has passed without one
-          const uint64_t due = (genesis_time + slot * seconds_per_slot) * 1000 + seconds_per_slot * attestation_due_bps / 10;
+          const uint64_t due = slot_ms + seconds_per_slot * attestation_due_bps / 10;
           if (now >= due || head_slot == slot)
           {
             attested = true;
@@ -589,6 +616,8 @@ namespace cryptonote
     pos::bls_public_key proposer;
     bool other_block = false;
     const bool known = bc.with_pos([&](const pos_chain &p) {
+      if (p.resets() != m_resets)
+        return false;     // (run() says so)
       std::string err;
       const std::shared_ptr<const pos::state> s = p.started() ? p.get_state_at_slot(p.get_head(), slot, err) : std::shared_ptr<const pos::state>();
       if (!s)
@@ -639,11 +668,14 @@ namespace cryptonote
     const crypto::hash id = get_block_hash(b);
     // the same once more, for a block that came while this one was made
     const uint64_t proposer_index = b.pos_proposer_index;
-    if (bc.with_pos([&](const pos_chain &p) { return p.has_other_proposal(slot, proposer_index, id); }))
+    bool lost = false;
+    if (bc.with_pos([&](const pos_chain &p) { lost = p.resets() != m_resets; return p.has_other_proposal(slot, proposer_index, id); }))
     {
       key_is_in_use_elsewhere();
       return;
     }
+    if (lost)
+      return;
     // the record first, then the signature
     const bool was_proposed = key->proposed;
     const uint64_t was_slot = key->last_proposal_slot;
@@ -684,6 +716,8 @@ namespace cryptonote
     crypto::hash signing_root = crypto::null_hash;
     std::string err;
     const bool ok = bc.with_pos([&](const pos_chain &p) {
+      if (p.resets() != m_resets)
+        return false;     // (run() says so)
       if (!p.started() || !p.make_attestation_data(slot, data, err))
         return false;
       const std::shared_ptr<const pos::state> s = p.get_state_at_slot(data.beacon_block_root, slot, err);

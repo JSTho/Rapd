@@ -104,17 +104,33 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   LOG_PRINT_L3("Blockchain::" << __func__);
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   bad_height = std::numeric_limits<uint64_t>::max();
-  m_pos_rebuild_needed = true;  // until it has worked: if it fails, it is tried again with the next block
-  if (m_pos.started())
+  const auto forget = [this]()
+  {
+    m_pos.reset();
+    m_pos_started = false;
+  };
+  // The fork table keeps the version of proof of stake until it is known that it starts at another
+  // height, or not at all. While the state cannot be worked out this node still tells its peers the
+  // version of its top block, and they do not stay with a node that names a wrong one.
+  constexpr uint64_t no_height = std::numeric_limits<uint64_t>::max();
+  const auto set_fork_height = [this](uint64_t height)
+  {
+    if (m_hardfork->get_earliest_ideal_height_for_version(HF_VERSION_ETH_POS) == height)
+      return true;
     m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
-  m_pos.reset();
-  m_pos_started = false;
+    return height == no_height || m_hardfork->add_chain_fork(HF_VERSION_ETH_POS, height);
+  };
+  forget();
+  m_pos_rebuild_needed = true;  // until it has worked: if it fails, it is tried again, see retry_reload()
+  // (and a state that was worked out in part is none)
+  const epee::scope_guard forget_after_failure([&]() { if (m_pos_rebuild_needed) forget(); });
   m_pos_pruned_checkpoint = pos::checkpoint();
   m_pos_before_final.clear();
   // the fork choice starts again from the main chain alone
   drop_pos_side_blocks();
   if (!m_pos.enabled())
   {
+    set_fork_height(no_height);
     m_pos_rebuild_needed = false;
     return true;
   }
@@ -135,6 +151,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
       {
         MERROR("The block at height " << h << " is a proof of stake block, and proof of stake has not started at that height");
         bad_height = h;
+        set_fork_height(no_height);
         m_pos_rebuild_needed = false;
         return true;
       }
@@ -155,7 +172,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
       get_pos_deposits(txs, deposits);
       if (m_pos.on_old_block_added(h, m_db->get_block_hash_from_height(h), b.timestamp, m_db->get_block_already_generated_coins(h), deposits, now_ms))
       {
-        if (!m_hardfork->add_chain_fork(HF_VERSION_ETH_POS, h + 1))
+        if (!set_fork_height(h + 1))
         {
           MERROR("Proof of stake starts with block " << h << ", and its block version could not be added to the fork table");
           return false;
@@ -196,6 +213,8 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
     MERROR("Failed to work out the proof of stake state: " << e.what());
     return false;
   }
+  if (!m_pos.started())
+    set_fork_height(no_height);
   m_pos_rebuild_needed = false;
   m_pos_started = m_pos.started();
   if (m_pos.started())
@@ -212,43 +231,74 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   return true;
 }
 //------------------------------------------------------------------
-void Blockchain::retry_pos_rebuild()
+bool Blockchain::needs_reload() const
+{
+  return state_is_lost() || m_tx_pool.needs_reload();
+}
+//------------------------------------------------------------------
+bool Blockchain::can_judge_blocks(const crypto::hash &id, block_verification_context &bvc) const
+{
+  if (!state_is_lost())
+    return true;
+  // Which version the next block has, how much it can weigh, whether proof of stake has started and who
+  // its validators are: some of it is not known, see retry_reload(). (And no block of the old kind may
+  // join a chain on which proof of stake has started.)
+  MERROR_VER("Block with id: " << id << " is not taken now: the state of the chain's end could not be worked out");
+  bvc.m_node_failed = true;
+  bvc.m_state_lost = true;
+  return false;
+}
+//------------------------------------------------------------------
+void Blockchain::retry_reload()
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
-  CRITICAL_REGION_LOCAL(m_blockchain_lock);
-  if (!m_pos_rebuild_needed)
+  if (!needs_reload())
     return;
   // All blocks since the start of proof of stake are gone through, and this is called for every
   // block that comes. While the database keeps failing that must not be all that this node does.
   const auto started = std::chrono::steady_clock::now();
-  if (started < m_pos_next_rebuild)
+  if (started < m_next_reload)
     return;
-  try
+  if (m_reload_needed)
+    reload_after_lost_batch();
+  else
   {
-    uint64_t bad_height;
-    if (!rebuild_pos(bad_height))
-      MERROR("Failed to work out the proof of stake state again");
-    m_hardfork->reorganize_from_chain_height(m_db->height());
+    if (m_tx_pool.needs_reload())
+      m_tx_pool.reload();
+    if (m_pos_rebuild_needed)
+    {
+      // (what goes by the state as well: the block version, and by that the weight limit)
+      m_reload_needed = true;
+      try
+      {
+        uint64_t bad_height;
+        if (!rebuild_pos(bad_height))
+          MERROR("Failed to work out the proof of stake state again");
+        m_hardfork->reorganize_from_chain_height(m_db->height());
+        update_next_cumulative_weight_limit();
+        m_reload_needed = false;
+      }
+      catch (const std::exception &e)
+      {
+        MERROR("Exception while working out the proof of stake state again: " << e.what());
+      }
+    }
   }
-  catch (const std::exception &e)
-  {
-    MERROR("Exception while working out the proof of stake state again: " << e.what());
-  }
-  if (m_pos_rebuild_needed)
+  if (needs_reload())
   {
     const auto now = std::chrono::steady_clock::now();
-    m_pos_next_rebuild = now + std::max<std::chrono::steady_clock::duration>(now - started, std::chrono::seconds(POS_REBUILD_PAUSE_SECONDS));
+    m_next_reload = now + std::max<std::chrono::steady_clock::duration>(now - started, std::chrono::seconds(RELOAD_PAUSE_SECONDS));
   }
 }
 //------------------------------------------------------------------
-void Blockchain::restore_pos_state()
+void Blockchain::restore_state()
 {
-  if (!m_pos_rebuild_needed)
+  if (!needs_reload())
     return;
   // (the pool's lock as well: without it another thread could be in the middle of adding blocks)
   CRITICAL_REGION_LOCAL(m_tx_pool);
   CRITICAL_REGION_LOCAL1(m_blockchain_lock);
-  retry_pos_rebuild();
+  retry_reload();
 }
 //------------------------------------------------------------------
 bool Blockchain::pos_top_is_recent() const
@@ -265,9 +315,7 @@ bool Blockchain::pos_top_is_recent() const
 //------------------------------------------------------------------
 bool Blockchain::is_for_pos(const block &bl) const
 {
-  // (while the state is lost nobody knows whether proof of stake has started: no block of the old
-  // kind may join a chain on which it has)
-  return m_pos.enabled() && (m_pos.started() || m_pos_rebuild_needed || bl.major_version >= HF_VERSION_ETH_POS);
+  return m_pos.enabled() && (m_pos.started() || bl.major_version >= HF_VERSION_ETH_POS);
 }
 //------------------------------------------------------------------
 void Blockchain::drop_pos_side_blocks()
@@ -305,8 +353,10 @@ bool Blockchain::check_block_maker(const block &bl, const crypto::hash &id, cons
   // (the pool's lock as well: without it another thread could be in the middle of adding blocks)
   CRITICAL_REGION_LOCAL(m_tx_pool);
   CRITICAL_REGION_LOCAL1(m_blockchain_lock);
-  // (as before every other block: without the proof of stake state nothing can be said about this one)
-  retry_pos_rebuild();
+  // (as before every other block: without the state of the chain's end nothing can be said about this one)
+  retry_reload();
+  if (!can_judge_blocks(id, bvc))
+    return false;
   // (the blocks that add_new_block() hands to handle_pos_block())
   if (!is_for_pos(bl) || have_block(id))
     return true;
@@ -421,7 +471,7 @@ bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, c
     case pos_chain::block_result::future:
       // nothing is held against the block or its sender: it can come again when its slot has started
       MERROR_VER("Block with id: " << id << " is not taken now: " << err);
-      bvc.m_pos_not_now = true;
+      bvc.m_not_now = true;
       return false;
     case pos_chain::block_result::bad_signature:
       // the id does not cover the signature: the same block may still come with the right one
@@ -431,11 +481,13 @@ bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, c
     case pos_chain::block_result::before_final:
       // The sender may be an honest node that was cut off with this block as its top, and missed that
       // the others went on without it. The block is remembered: it is not asked for again when such a
-      // node comes back, and its signature is not checked again for everybody who sends it.
+      // node comes back, and its signature is not checked again for everybody who sends it. (But the
+      // validator of the slot can sign more of them: whoever sends one after the other is counted.)
       MERROR_VER("Block with id: " << id << " is not taken: " << err);
       if (m_pos_before_final.size() < MAX_REFUSED_BLOCKS)
         m_pos_before_final.insert(id);
       bvc.m_pos_conflicts_with_final = true;
+      bvc.m_pos_surplus = true;
       return false;
     case pos_chain::block_result::invalid:
       MERROR_VER("Block with id: " << id << " is invalid: " << err);
@@ -446,20 +498,13 @@ bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, c
       return false;
     default:
       MERROR("Block with id: " << id << " could not be checked: " << err);
-      bvc.m_verifivation_failed = true;
+      bvc.m_node_failed = true;
       return false;
   }
 }
 //------------------------------------------------------------------
 bool Blockchain::check_pos_block_maker(const block &bl, const crypto::hash &id, block_verification_context &bvc)
 {
-  if (m_pos_rebuild_needed)
-  {
-    // whether proof of stake has started on this chain, and who its validators are, is not known: see retry_pos_rebuild()
-    MERROR_VER("Block with id: " << id << " is not taken now: the proof of stake state could not be worked out");
-    bvc.m_pos_not_now = true;
-    return false;
-  }
   if (!m_pos.started())
   {
     // this chain has not got to the start of proof of stake: the block belongs further on
@@ -473,6 +518,7 @@ bool Blockchain::check_pos_block_maker(const block &bl, const crypto::hash &id, 
     // transaction is given up when it ends, and the proof of stake state is worked out again
     // from the database then. Nothing is held against the block or its sender.
     MERROR_VER("Block with id: " << id << " is not taken now: the database transaction that it arrives in has failed");
+    bvc.m_node_failed = true;
     return false;
   }
 
@@ -546,6 +592,7 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
     if (!m_db->get_tx_blob(tx_id, tx_blob) || !parse_and_validate_tx_from_blob(tx_blob, tx))
     {
       MERROR("Block with id: " << id << " could not be checked: transaction " << tx_id << " cannot be read from the chain");
+      bvc.m_node_failed = true;
       return false;
     }
     weight += get_transaction_weight(tx, tx_blob.size());
@@ -596,7 +643,7 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
   {
     MERROR("Block with id: " << id << ": the fork choice knows its parent " << bl.prev_id << ", the chain does not");
     m_pos.discard_block(id);
-    bvc.m_marked_as_orphaned = true;
+    bvc.m_node_failed = true;
     return false;
   }
   // the miner transaction names the block's height, and the id covers the miner transaction
@@ -640,6 +687,7 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
   {
     // A write failed (see above). Whoever opened the database transaction gives it up; nothing
     // is held against the block or its sender.
+    bvc.m_node_failed = true;
     return false;
   }
 

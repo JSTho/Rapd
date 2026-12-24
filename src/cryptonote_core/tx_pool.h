@@ -232,9 +232,19 @@ namespace cryptonote
      * @brief reads the pool's lists in memory again from the database
      *
      * For when a change of the pool did not last because the database could not write it: the
-     * lists went by it already. Does not throw.
+     * lists went by it already. Does not throw. If the database cannot be read either, the lists
+     * are not complete, and it is to be tried again: see needs_reload().
      */
     void reload();
+
+    /**
+     * @brief whether the lists are not complete, because the last reload() has failed
+     *
+     * Until another one has worked the pool takes no transaction but those of blocks. It cannot
+     * tell whether one spends what another one spends already, and with two of them in the
+     * database the pool could not be read any more, not even at the next start.
+     */
+    bool needs_reload() const { return m_needs_reload; }
 
     /**
      * @brief attempts to save the transaction pool state to disk
@@ -711,6 +721,7 @@ private:
 
     size_t m_txpool_max_weight;
     size_t m_txpool_weight;
+    std::atomic<bool> m_needs_reload;
 
     mutable std::unordered_map<crypto::hash, std::tuple<bool, tx_verification_context, uint64_t, crypto::hash>> m_input_cache;
 

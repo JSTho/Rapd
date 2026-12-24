@@ -824,13 +824,20 @@ namespace cryptonote
     uint64_t pos_seconds_per_slot() const { return m_pos.config().seconds_per_slot; }
 
     /**
-     * @brief works out the proof of stake state again if that has failed when it was needed
+     * @brief works out again what is held in memory about the chain's end, if that has failed when it was needed
      *
-     * Blocks that come do that as well. But while a node lacks the state its validators make
-     * none, and other nodes may be waiting for them. To be called regularly. (After a failure
-     * there is a pause until the next try.)
+     * Blocks that come do that as well. But while a node lacks the proof of stake state its
+     * validators make none, and other nodes may be waiting for them. To be called regularly.
+     * (After a failure there is a pause until the next try.)
      */
-    void restore_pos_state();
+    void restore_state();
+
+    /**
+     * @brief whether this node does not know the state of its chain's end, and can judge no block
+     *
+     * That is so after an error of its database, until restore_state() has worked.
+     */
+    bool state_is_lost() const { return m_reload_needed || m_pos_rebuild_needed; }
 
     /**
      * @brief checks what a new block has to pass before anything is done with its transactions
@@ -1207,8 +1214,9 @@ namespace cryptonote
     std::atomic<bool> m_pos_started;        // m_pos.started(), readable without the lock
     bool m_pos_switching;                   // update_pos_head() is moving the chain
     std::atomic<bool> m_pos_rebuild_needed; // proof of stake blocks left the chain behind the fork choice's back, or the state could not be worked out
-    std::chrono::steady_clock::time_point m_pos_next_rebuild; // retry_pos_rebuild() does nothing before
-    static constexpr int POS_REBUILD_PAUSE_SECONDS = 10; // the least time between two of its tries
+    std::atomic<bool> m_reload_needed;      // reload_after_lost_batch() was not finished
+    std::chrono::steady_clock::time_point m_next_reload; // retry_reload() does nothing before
+    static constexpr int RELOAD_PAUSE_SECONDS = 10; // the least time between two of its tries
     bool m_pos_in_batch;                    // a database batch is open whose outcome m_batch_success tells
     struct pos_reorg { uint64_t split_height; uint64_t height; uint64_t discarded; };
     std::vector<pos_reorg> m_pos_reorgs;    // changes of branch that the operator's program is yet to be told of
@@ -1544,12 +1552,19 @@ namespace cryptonote
      *
      * @param bad_height the height of the first block that does not follow the rules, UINT64_MAX if there is none
      *
-     * @return false on an error that leaves the proof of stake part unusable
+     * @return false on an error. Nothing about proof of stake is known then, not even whether it
+     * has started, until it works: see retry_reload()
      */
     bool rebuild_pos(uint64_t &bad_height);
 
-    // tries rebuild_pos() again if it has failed the last time (nothing about proof of stake is known until it works)
-    void retry_pos_rebuild();
+    // whether anything that is held in memory about the chain's end is not what the database has, because reading it again has failed
+    bool needs_reload() const;
+
+    // tries that again. To be called with the pool's and the chain's lock held
+    void retry_reload();
+
+    // false while the state of the chain's end is lost: nothing can be said about any block then, and that is what bvc says
+    bool can_judge_blocks(const crypto::hash &id, block_verification_context &bvc) const;
 
     // whether the block is one for handle_pos_block()
     bool is_for_pos(const block &bl) const;

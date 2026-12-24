@@ -73,7 +73,18 @@ namespace
       for (uint64_t h = 0; h < CHAIN_HEIGHT; ++h)
         chain.push_back(crypto::cn_fast_hash(&h, sizeof(h)));
     }
-    virtual uint64_t height() const override { return chain.size(); }
+    virtual uint64_t height() const override
+    {
+      if (!chain_can_be_read)
+        throw DB_ERROR_TXN_START("no reader slots left");
+      return chain.size();
+    }
+    virtual bool block_exists(const crypto::hash &h, uint64_t *height) const override
+    {
+      if (!chain_can_be_read)
+        throw DB_ERROR_TXN_START("no reader slots left");
+      return false;
+    }
     virtual crypto::hash top_block_hash() const override { return chain.back(); }
     virtual crypto::hash get_block_hash_from_height(const uint64_t &height) const override
     {
@@ -127,6 +138,8 @@ namespace
     virtual blobdata get_txpool_tx_blob(const crypto::hash &txid) const override { return pool.at(txid).blob; }
     virtual bool for_all_txpool_txes(std::function<bool(const crypto::hash&, const txpool_tx_meta_t&, const blobdata_ref*)> f, bool include_blob = false, bool include_unrelayed_txes = false) const override
     {
+      if (!pool_can_be_read)
+        throw DB_ERROR_TXN_START("no reader slots left");
       for (const auto &tx: pool)
       {
         const blobdata_ref blob(tx.second.blob.data(), tx.second.blob.size());
@@ -607,6 +620,127 @@ TEST_F(tx_pool, nobody_is_blamed_when_the_database_cannot_be_read)
   EXPECT_TRUE(add(second, true).m_added_to_pool);
   EXPECT_EQ(m_db->pool.size(), 2);
   EXPECT_TRUE(m_db->pool.at(get_transaction_hash(second)).meta.double_spend_seen);
+}
+
+// After a write that failed the pool reads itself again. If that fails as well, it does not know what its transactions
+// spend: another one that spends the same could get in beside them, and then a restarted node could not read its pool.
+TEST_F(tx_pool, a_pool_that_could_not_be_read_takes_only_what_comes_with_blocks)
+{
+  const transaction first = make_signed_tx(), other = make_signed_tx();
+  transaction second = first;
+  second.unlock_time = 1;
+  second.invalidate_hashes();
+  ASSERT_TRUE(add(first).m_added_to_pool);
+  const crypto::hash of_block = with_block(2);
+  restart();
+
+  m_db->pool_can_be_read = false;
+  m_node.tx_pool.reload();
+  m_db->pool_can_be_read = true;
+  ASSERT_TRUE(m_node.tx_pool.needs_reload());
+  // it is not the sender's fault, whatever it sends
+  for (const transaction &tx: {second, other})
+  {
+    const tx_verification_context tvc = add(tx);
+    EXPECT_TRUE(tvc.m_verifivation_failed);
+    EXPECT_TRUE(tvc.m_no_drop_offense);
+    EXPECT_FALSE(tvc.m_double_spend);
+  }
+  EXPECT_EQ(m_db->pool.size(), 2);
+  // a block can bring what it needs. When no block needs one any more it stays as it is
+  const transaction brought = make_signed_tx();
+  EXPECT_TRUE(add(brought, true).m_added_to_pool);
+  m_node.tx_pool.release_block_txs({of_block, get_transaction_hash(brought)});
+  EXPECT_EQ(m_db->pool.size(), 3);
+  EXPECT_TRUE(m_db->pool.at(of_block).meta.kept_by_block);
+  EXPECT_TRUE(m_db->pool.at(get_transaction_hash(brought)).meta.kept_by_block);
+
+  // the node tries it again in its regular work
+  m_node.blockchain.restore_state();
+  EXPECT_FALSE(m_node.tx_pool.needs_reload());
+  EXPECT_TRUE(add(second).m_double_spend);
+  EXPECT_TRUE(add(other).m_added_to_pool);
+  m_node.tx_pool.release_block_txs({of_block});
+  EXPECT_FALSE(m_db->pool.at(of_block).meta.kept_by_block);
+  EXPECT_EQ(m_db->pool.size(), 4);
+  restart();
+}
+
+// What the node knows about its chain's end is worked out again as well: which version the next block has, how much it can weigh.
+// Until that has worked nothing can be said about any block.
+TEST_F(tx_pool, no_block_is_judged_while_the_state_of_the_chains_end_is_lost)
+{
+  block bad{};
+  bad.major_version = 1;
+  bad.prev_id = m_db->chain.back();
+  bad.timestamp = uint64_t(1) << 40;    // (it is from the far future)
+  const crypto::hash id = get_block_hash(bad);
+  // (a write has failed, and what the database has cannot be read)
+  const auto lose_state = [&]()
+  {
+    m_db->chain_can_be_read = false;
+    m_node.blockchain.pop_blocks(1, true);
+    ASSERT_TRUE(m_node.blockchain.state_is_lost());
+    ASSERT_EQ(m_db->chain.size(), CHAIN_HEIGHT);
+  };
+  const auto look = [&](bool first, bool is_judged)     // the first look at a block, or the whole one
+  {
+    SCOPED_TRACE(testing::Message() << "first: " << first << ", is judged: " << is_judged);
+    block_verification_context bvc{};
+    EXPECT_EQ(first ? m_node.blockchain.check_block_maker(bad, id, {}, bvc) : m_node.blockchain.add_new_block(bad, bvc), first && is_judged);
+    EXPECT_EQ(bvc.m_verifivation_failed, !first && is_judged);
+    EXPECT_EQ(bvc.m_node_failed, !is_judged);
+    EXPECT_EQ(bvc.m_state_lost, !is_judged);
+    EXPECT_FALSE(bvc.m_marked_as_orphaned || bvc.m_added_to_main_chain);
+  };
+  look(true, true);
+  look(false, true);
+  ASSERT_NO_FATAL_FAILURE(lose_state());
+  m_db->chain_can_be_read = true;
+  look(false, false);
+  // the node works it out in its regular work, or when it takes the first look at a block
+  m_node.blockchain.restore_state();
+  EXPECT_FALSE(m_node.blockchain.state_is_lost());
+  look(false, true);
+  ASSERT_NO_FATAL_FAILURE(lose_state());
+  m_db->chain_can_be_read = true;
+  look(true, true);
+  EXPECT_FALSE(m_node.blockchain.state_is_lost());
+  look(false, true);
+  // if the database can still not be read, nobody gets blamed there either
+  ASSERT_NO_FATAL_FAILURE(lose_state());
+  look(true, false);
+}
+
+// The core says the same when an error of the database ends the look at a block
+TEST_F(tx_pool, an_error_while_a_block_is_judged_says_nothing_about_it)
+{
+  core node(nullptr);
+  Blockchain &chain = node.get_blockchain_storage();
+  pool_db *db = new pool_db();    // (the chain owns it)
+  ASSERT_TRUE(chain.init(db, FAKECHAIN, true, &m_options.test_options, 0, NULL));
+  block bad{};
+  bad.major_version = 1;
+  bad.prev_id = db->chain.back();
+  bad.timestamp = uint64_t(1) << 40;    // (it is from the far future)
+  const auto look = [&](bool node_failed, bool state_lost)
+  {
+    SCOPED_TRACE(testing::Message() << "node failed: " << node_failed << ", state lost: " << state_lost);
+    block_verification_context bvc{};
+    EXPECT_EQ(node.handle_incoming_block(block_to_blob(bad), bvc, false), !node_failed);
+    EXPECT_EQ(bvc.m_verifivation_failed, !node_failed);
+    EXPECT_EQ(bvc.m_node_failed, node_failed);
+    EXPECT_EQ(bvc.m_state_lost, state_lost);
+  };
+  look(false, false);
+  db->chain_can_be_read = false;
+  look(true, false);
+  chain.pop_blocks(1, true);
+  ASSERT_TRUE(node.state_is_lost());
+  look(true, true);
+  db->chain_can_be_read = true;
+  chain.restore_state();
+  look(false, false);
 }
 
 // A transaction that its owner has not passed on yet is nobody else's business.

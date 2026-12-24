@@ -181,7 +181,7 @@ int check_flush(cryptonote::core &core, std::vector<block_complete_entry> &block
 
     block_verification_context bvc = {};
 
-    core.handle_incoming_block(block_entry.block, bvc, false); // <--- process block
+    const bool handled = core.handle_incoming_block(block_entry.block, bvc, false); // <--- process block
 
     if(bvc.m_verifivation_failed)
     {
@@ -196,6 +196,12 @@ int check_flush(cryptonote::core &core, std::vector<block_complete_entry> &block
     if(bvc.m_marked_as_orphaned)
     {
       MERROR("Block received at sync phase was marked as orphaned");
+      core.cleanup_handle_incoming_blocks();
+      return 1;
+    }
+    if(!handled || bvc.m_node_failed || bvc.m_not_now || bvc.m_pos_conflicts_with_final)
+    {
+      MERROR("Block could not be added");
       core.cleanup_handle_incoming_blocks();
       return 1;
     }

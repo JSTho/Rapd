@@ -309,6 +309,13 @@ namespace cryptonote
      bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const { return m_blockchain_storage.pos_cannot_take(id, prev_id); }
 
      /**
+      * @copydoc Blockchain::state_is_lost
+      *
+      * @note see Blockchain::state_is_lost
+      */
+     bool state_is_lost() const { return m_blockchain_storage.state_is_lost(); }
+
+     /**
       * @copydoc Blockchain::pos_top_is_recent
       *
       * @note see Blockchain::pos_top_is_recent

@@ -87,7 +87,10 @@ Start the daemon with `--pos-validator-keys <key_file>`. For every key in the fi
 validator is active, the node proposes the blocks of its slots and votes once per epoch.
 
 - The node must be online and synchronized. A validator that misses votes loses about what it
-  would have earned.
+  would have earned. After a start the validators begin when no peer has a block that the node
+  lacks, or when its top block is of the current slot or the one before. If there is no such
+  block anywhere, because all nodes have stopped for a while, they begin when the node has had
+  peers for two slots and no block has come.
 - **A key must never be used by two nodes at once.** Two blocks for one slot or two different
   votes for one epoch are offences that anybody can prove, and the validator is slashed for them.
 - Next to the key file the node keeps `<key_file>.protection`, the record of what each key has
@@ -105,7 +108,11 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   run a key twice: two nodes that sign at the same moment do not see each other.
 - When the database could not write a change (on a full disk, for example), or blocks were
   popped, the node has forgotten part of what it has seen. Its validators do nothing for the
-  rest of that slot then, and nothing in the next one either if that is about to start.
+  rest of that slot then, and nothing in the next one either if that is about to start. After a
+  failed write the node takes no blocks from other nodes for five seconds, or for as long as the
+  failed try took. If it cannot read its own state from the database again either, it tries that
+  every ten seconds, or less often if one try takes longer. Until then it takes no block, and its
+  validators do nothing. No other node is blamed for any of this.
 
 ## What a node takes from other nodes
 
@@ -114,12 +121,15 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   it, as an invalid block always has. An address with more than ten such points is blocked for
   a day.
 - What a node cannot take only as it sees the chain at that moment is held against nobody: a
-  block whose parent it does not have, a vote for a block that it has not got yet, a request to
-  leave that is not due.
-- A vote that comes before its block waits for the block. It is checked, counted and passed on
-  when the block has come. Votes that could not be checked yet wait apart from the votes that
-  are checked and only wait for their slot to end: no number of the first kind, which anybody
-  can make up, takes the room of the second.
+  block whose parent it does not have, one whose slot has not started by its own clock, one that
+  the validator of its slot has signed but that does not build on the final checkpoint, a vote
+  for a block that it has not got yet, a request to leave that is not due.
+- A vote that comes before its block waits for the block. Its signature is checked at once, with
+  the keys that the validators have at the final checkpoint: only a validator can make a vote
+  wait, and of each one a single vote waits for each epoch. It is counted and passed on when the
+  block has come. Such votes wait apart from those that only wait for their slot to end: no
+  number of the first kind takes the room of the second. The vote of a validator that the final
+  checkpoint does not know yet does not wait. Like all votes it comes with one of the next blocks.
 - A vote names its validator, and its signature is checked before any other work is done for
   it. So only a validator that has not left can make a node work out the committees of an
   epoch. That is needed where the block that the vote names as the head of the chain is older

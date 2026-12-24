@@ -200,6 +200,7 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_pos_started = false;
   m_pos_switching = false;
   m_pos_rebuild_needed = false;
+  m_reload_needed = false;
   m_pos_in_batch = false;
   m_pos_fail_reason = pos_fail_block;
   m_pos_block_time = 0;
@@ -724,6 +725,8 @@ void Blockchain::reload_after_lost_batch()
   MWARNING("A database transaction did not last. What is held in memory about the chain's end is worked out again from the database");
   m_timestamps_and_difficulties_height = 0;
   invalidate_block_template_cache();
+  // (until it has worked, see retry_reload())
+  m_reload_needed = true;
   m_pos_rebuild_needed = m_pos.enabled();
   try
   {
@@ -734,6 +737,7 @@ void Blockchain::reload_after_lost_batch()
     m_hardfork->reorganize_from_chain_height(m_db->height());
     // after the hard fork state: the weight limit goes by the version
     update_next_cumulative_weight_limit();
+    m_reload_needed = false;
   }
   catch (const std::exception &e)
   {
@@ -840,11 +844,11 @@ bool Blockchain::reset_and_set_genesis_block(const block& b)
   m_alternative_chains.clear();
   invalidate_block_template_cache();
   m_db->reset();
-  if (m_pos.started())
-    m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
+  m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
   m_pos.reset();
   m_pos_started = false;
   m_pos_rebuild_needed = false;
+  m_reload_needed = false;
   m_pos_before_final.clear();
   m_hardfork->init();
 
@@ -4177,6 +4181,13 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
     return false;
   }
 
+  if (!can_judge_blocks(id, bvc))
+  {
+    rtxn_guard.stop();
+    m_blocks_txs_check.clear();
+    return false;
+  }
+
   // Once proof of stake has started the fork choice says which blocks make the chain; a proof
   // of stake block before that is a block from further on than this chain has got.
   if (is_for_pos(bl))
@@ -4366,6 +4377,8 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
   bool lasting = false;
 
   MTRACE("Blockchain::" << __func__);
+  // (taken in prepare_handle_incoming_blocks(). Given back last, whatever the database still throws)
+  const epee::scope_guard unlock_pool([this]() { m_tx_pool.unlock(); });
   CRITICAL_REGION_BEGIN(m_blockchain_lock);
   TIME_MEASURE_START(t1);
 
@@ -4409,7 +4422,7 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
     reload_after_lost_batch();
   }
   else
-    retry_pos_rebuild();
+    retry_reload();
 
   if (success && m_sync_counter > 0)
   {
@@ -4454,7 +4467,6 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
   }
 
   CRITICAL_REGION_END();
-  m_tx_pool.unlock();
 
   return success;
 }
@@ -4610,7 +4622,7 @@ bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete
     return false;
 
   // (without it none of the blocks could be taken, and it would look as if their sender was to blame)
-  retry_pos_rebuild();
+  retry_reload();
 
   for (const auto &entry : blocks_entry)
   {

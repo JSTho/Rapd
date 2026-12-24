@@ -141,6 +141,14 @@ namespace cryptonote
     crypto::hash m_last_known_hash;
     bool m_refresh_for_next_span = false;
     bool m_chain_entry_from_requested_hash = false;
+    // the peer's chain does not build on this node's final checkpoint (proof of stake): its validators may be other ones,
+    // and what it passes on from them is of no use here. (The thread of another connection can find that out)
+    copyable_atomic m_pos_apart = 0;
+    // The peer has announced this block (null_hash: more than one) while none could be added here, which had nothing to do
+    // with the peer. If the block is not here by then, it is asked for its chain as soon as blocks can be added again. (Else
+    // that would take until the next block, or until it tells its height again.) Only the flag is read by other threads
+    crypto::hash m_later_id{};
+    copyable_atomic m_fetch_later = 0;
     uint16_t m_rpc_port;
     bool m_anchor;
     int32_t m_score;

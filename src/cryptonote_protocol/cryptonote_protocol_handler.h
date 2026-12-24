@@ -166,9 +166,9 @@ namespace cryptonote
     void send_chain_request(cryptonote_connection_context& context, NOTIFY_REQUEST_CHAIN::request& request);
     bool request_missing_objects(cryptonote_connection_context& context, bool check_having_blocks, bool force_next_span = false);
     bool on_connection_synchronized();
-    // makes this node count as synchronized if its chain itself shows that it is not behind; part of the regular work
+    // finds out from this node's chain itself whether it is behind, when that is not known otherwise; part of the regular work
     void see_if_synchronized();
-    // no connection is in a state of fetching its peer's chain
+    // no connection is in a state of fetching its peer's chain, and no blocks that came that way wait to be added
     bool no_peer_ahead() const;
     bool should_download_next_span(cryptonote_connection_context& context) const;
     void drop_connection(cryptonote_connection_context &context, bool add_fail, bool flush_all_spans);
@@ -199,6 +199,17 @@ namespace cryptonote
     bool check_standby_peers();
     bool update_sync_search();
     int try_add_next_blocks(cryptonote_connection_context &context);
+    // The database could not write blocks (a full disk, for example). Every try costs as much as adding
+    // them, and all that is held in memory about the chain's end is worked out again after it. So no
+    // blocks from peers are added for a while: for as long as the try took that began at `started`, or longer.
+    void pause_adding_blocks(uint64_t started);
+    // that is so, or this node does not know the state of its chain's end and can judge no block
+    bool adding_blocks_pauses() const;
+    // the same, or it is only those of the queue that wait
+    bool queue_pauses() const;
+    // A thread has something to do for the blocks that the queue has next: they can be added, or they have to
+    // go, unless their parent is still to come from a peer. Also gives the connection that they came from.
+    bool next_blocks_are_due(boost::uuids::uuid &connection_id) const;
     bool request_txpool_complement(cryptonote_connection_context &context);
 
     t_core& m_core;
@@ -224,9 +235,13 @@ namespace cryptonote
     std::unordered_map<std::string, surplus_sender> m_surplus_senders;   // by address, and by /64 network; see count_surplus_block
     uint64_t m_surplus_senders_since{0};                   // when the count began (misc_utils::get_tick_count())
     boost::mutex m_surplus_senders_mutex;
-    std::atomic<uint64_t> m_add_blocks_pause_end{0};  // set while blocks wait that the database could not write: they are not tried again before this moment (misc_utils::get_tick_count())
-    crypto::hash m_still_top_id{};          // see_if_synchronized(): the chain's top block,
-    uint64_t m_still_since{0};              // and since when it is that while there are peers (misc_utils::get_tick_count())
+    std::atomic<uint64_t> m_failed_write_pause_end{0};  // see pause_adding_blocks() (misc_utils::get_tick_count())
+    std::atomic<uint64_t> m_queue_pause_end{0};  // blocks of the queue wait that could not be added: they are not tried again before this moment
+    boost::mutex m_announced_block_mutex;   // held while an announced block is added
+    uint64_t m_last_look{0};                // see_if_synchronized(): when it was called last (misc_utils::get_tick_count()),
+    crypto::hash m_still_top_id{};          // the chain's top block then,
+    uint64_t m_still_for{0};                // for how many milliseconds it had been that while there were peers,
+    std::atomic<bool> m_stands_still{false};  // and whether that was long enough to say that no peer has more
     epee::math_helper::once_a_time_seconds<8> m_idle_peer_kicker;
     epee::math_helper::once_a_time_milliseconds<100> m_standby_checker;
     epee::math_helper::once_a_time_seconds<101> m_sync_search_checker;

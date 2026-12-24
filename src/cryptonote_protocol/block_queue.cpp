@@ -28,6 +28,7 @@
 // 
 // Parts of this file are originally copyright (c) 2012-2013 The Cryptonote developers
 
+#include <algorithm>
 #include <vector>
 #include <unordered_map>
 #include <boost/uuid/nil_generator.hpp>
@@ -343,6 +344,17 @@ bool block_queue::get_next_span(uint64_t &height, std::vector<cryptonote::block_
     }
   }
   return false;
+}
+
+bool block_queue::get_next_block(cryptonote::blobdata &blob, boost::uuids::uuid &connection_id) const
+{
+  boost::unique_lock<boost::recursive_mutex> lock(mutex);
+  const auto i = std::find_if(blocks.begin(), blocks.end(), [](const span &s) { return !s.blocks.empty(); });
+  if (i == blocks.end())
+    return false;
+  blob = i->blocks.front().block;
+  connection_id = i->connection_id;
+  return true;
 }
 
 bool block_queue::has_next_span(const boost::uuids::uuid &connection_id, bool &filled) const

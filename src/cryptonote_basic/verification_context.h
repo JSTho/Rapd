@@ -61,8 +61,10 @@ namespace cryptonote
     bool m_missing_txs;         // set together with m_verifivation_failed: a transaction of the block is not in the pool. Says nothing about the block
     bool m_pos_side_block;      // a valid proof of stake block that is not on the main chain (now): to be passed on like one that is
     bool m_pos_conflicts_with_final; // a proof of stake block that does not build on this node's final checkpoint: never taken, and no offence of its sender
-    bool m_pos_not_now;         // a block that this node cannot judge now: its slot has not started by this node's clock, or the node lacks the proof of stake state. It can come again, and it is no offence of its sender
+    bool m_not_now;             // a block that this node cannot take now: its slot has not started by this node's clock. It can come again, and it is no offence of its sender
+    bool m_node_failed;         // this node could not judge the block, because of an error of its own: its database has failed, or it does not know the state of its chain's end. Says nothing about the block
+    bool m_state_lost;          // set together with m_node_failed: it was the state of its chain's end, see Blockchain::state_is_lost(). The block can come again as soon as that is known
     bool m_pos_bad_txs;         // set together with m_verifivation_failed: a proof of stake block that was dropped when it should join the main chain, because of what its transactions (or those of a block below it) or its miner transaction do. An honest node may have passed it on: they are not looked at while it is beside the main chain
-    bool m_pos_surplus;         // a proof of stake block that was taken, but for which another block of its proposer for its slot had to go: the node keeps only a few of them
+    bool m_pos_surplus;         // a proof of stake block that was taken, but for which another block of its proposer for its slot had to go: the node keeps only a few of them. Or one that its proposer has signed and that can never be taken here (set together with m_pos_conflicts_with_final then). A proposer can make any number of them
   };
 }

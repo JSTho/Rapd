@@ -38,6 +38,7 @@
 #include <boost/optional/optional.hpp>
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_generators.hpp>
+#include <exception>
 #include <list>
 #include <sstream>
 #include <ctime>
@@ -77,6 +78,7 @@
 #define NON_RESPONSIVE_PEER_KICK_TIME (20 * 1000000) // microseconds
 #define ADD_BLOCKS_RETRY_TIME (5 * 1000) // milliseconds; how long downloaded blocks that the database could not write wait at least
 #define PASSIVE_PEER_KICK_TIME (60 * 1000000) // microseconds
+#define REGULAR_WORK_LATE_TIME (5 * 1000) // milliseconds; if the regular work (once a second) comes so late, the node was busy with something else
 #define PASSED_ON_BLOCKS_SLOTS 1024 // for how many slots a node remembers whose blocks it has passed on
 #define SURPLUS_BLOCKS_TIME (10 * 60 * 1000) // milliseconds; after this time count_surplus_block begins from zero
 #define SURPLUS_BLOCKS_PER_HOST 100 // how many are taken from one address in this time, not counting the first one of each proposer for each slot
@@ -132,6 +134,21 @@ namespace cryptonote
     CHECK_AND_ASSERT_MES_CC( context.m_callback_request_count > 0, false, "false callback fired, but context.m_callback_request_count=" << context.m_callback_request_count);
     --context.m_callback_request_count;
 
+    // An error of this node's own can end the work below: its database cannot be read, for example. The
+    // connection must not be left waiting then for an answer to a request that was never sent, since
+    // nothing would call it again. So it starts anew: it is called in standby, and nothing counts of what
+    // is known about its peer's chain.
+    const int exceptions = std::uncaught_exceptions();
+    const epee::scope_guard start_anew_after_error([&]() {
+      if(std::uncaught_exceptions() > exceptions && context.m_state == cryptonote_connection_context::state_synchronizing && context.m_last_request_time.is_not_a_date_time())
+      {
+        context.m_needed_objects.clear();
+        context.m_last_response_height = 0;
+        context.m_last_known_hash = crypto::null_hash;
+        context.m_state = cryptonote_connection_context::state_standby;
+      }
+    });
+
     uint32_t notified = true;
     if (context.m_idle_peer_notification.compare_exchange_strong(notified, not notified))
     {
@@ -179,6 +196,28 @@ namespace cryptonote
     {
       context.m_state = cryptonote_connection_context::state_synchronizing;
       try_add_next_blocks(context);
+    }
+    else if(context.m_state == cryptonote_connection_context::state_normal && !queue_pauses())
+    {
+      // see check_standby_peers()
+      boost::uuids::uuid came_from;
+      if(next_blocks_are_due(came_from))
+      {
+        // there is nothing to ask this peer for
+        context.m_state = cryptonote_connection_context::state_synchronizing;
+        context.m_last_response_height = std::max<uint64_t>(context.m_remote_blockchain_height, 1) - 1;
+        try_add_next_blocks(context);
+      }
+      else if(context.m_fetch_later)
+      {
+        // (another peer can have brought it meanwhile)
+        if(context.m_later_id == crypto::null_hash || !m_core.have_block(context.m_later_id))
+        {
+          context.m_state = cryptonote_connection_context::state_synchronizing;
+          send_initial_chain_request(context);
+        }
+        context.m_fetch_later = false;
+      }
     }
 
     return true;
@@ -399,6 +438,7 @@ namespace cryptonote
     }
     if (have_top)
     {
+      context.m_pos_apart = false;
       context.set_state_normal();
       if (is_inital)
       {
@@ -595,6 +635,19 @@ namespace cryptonote
       return 1;
     }
     const crypto::hash new_block_id = get_block_hash(new_block);
+    const auto fetch_later = [&]() {
+      // (if the peer announces more than one meanwhile, any of them can be the one that is missing)
+      const bool another = context.m_fetch_later && context.m_later_id != new_block_id;
+      context.m_later_id = another ? crypto::null_hash : new_block_id;
+      context.m_fetch_later = true;
+    };
+    if(adding_blocks_pauses())
+    {
+      // (it may be here already. That is looked at later: maybe the database cannot be read now)
+      LOG_DEBUG_CC(context, "Received new block while none can be added");
+      fetch_later();
+      return 1;
+    }
     if(m_core.have_block(new_block_id))
       return 1;
 
@@ -709,17 +762,31 @@ namespace cryptonote
         {
           // the database could not take one (a full disk, for example): nothing is wrong with what the peer sent
           LOG_PRINT_CCONTEXT_L1("A transaction of the new block could not be added to the pool. The block is not taken");
+          pause_adding_blocks(epee::misc_utils::get_tick_count());
+          fetch_later();
           return 1;
         }
       }
 
+      // One announced block after the other: if the database cannot write the first of them, those that
+      // have waited meanwhile are not tried.
+      const boost::unique_lock<boost::mutex> announced_block_lock{m_announced_block_mutex};
+      if (adding_blocks_pauses())
+      {
+        LOG_DEBUG_CC(context, "The new block cannot be added now");
+        fetch_later();
+        return 1;
+      }
       std::vector<block_complete_entry> blocks;
       blocks.push_back(arg.b);
+      const uint64_t started = epee::misc_utils::get_tick_count();
       m_core.prepare_handle_incoming_blocks(blocks);
       m_core.handle_incoming_block(arg.b.block, bvc); // got block from handle_notify_new_block
       if (!m_core.cleanup_handle_incoming_blocks(true))
       {
         LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
+        pause_adding_blocks(started);
+        fetch_later();
         return 1;
       }
     }
@@ -730,6 +797,11 @@ namespace cryptonote
       drop_connection(context, true, false);
       return 1;
     }
+    // The state of the chain's end was not known, or is not any more. (After any other error of the node's own
+    // the block comes with another peer, or within a minute, when one tells its height again. It is not asked
+    // for sooner: if it is this block that causes the error, each peer that sends it loses its connection.)
+    if( bvc.m_state_lost || (bvc.m_node_failed && adding_blocks_pauses()) )
+      fetch_later();
     // (That a proof of stake block could not join the main chain is counted as well. The peer may be an
     // honest node which had it beside its main chain, where nobody looks at its transactions. So it is
     // not blamed for the first one of a validator for a slot.)
@@ -1302,6 +1374,37 @@ skip:
   }
 
   template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::pause_adding_blocks(uint64_t started)
+  {
+    const uint64_t now = epee::misc_utils::get_tick_count();
+    m_failed_write_pause_end = now + std::max<uint64_t>(now - started, ADD_BLOCKS_RETRY_TIME);
+  }
+
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::adding_blocks_pauses() const
+  {
+    return m_core.state_is_lost() || epee::misc_utils::get_tick_count() < m_failed_write_pause_end;
+  }
+
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::queue_pauses() const
+  {
+    return adding_blocks_pauses() || epee::misc_utils::get_tick_count() < m_queue_pause_end;
+  }
+
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::next_blocks_are_due(boost::uuids::uuid &connection_id) const
+  {
+    blobdata blob;
+    if (!m_block_queue.get_next_block(blob, connection_id))
+      return false;
+    // (a parent that is in the queue as well comes after them there, or they would not be the next: so they are bad)
+    block b;
+    return !parse_and_validate_block_from_blob(blob, b) || m_core.have_block(b.prev_id)
+        || !m_block_queue.requested(b.prev_id) || m_block_queue.have_height(b.prev_id) != std::numeric_limits<uint64_t>::max();
+  }
+
+  template<class t_core>
   int t_cryptonote_protocol_handler<t_core>::try_add_next_blocks(cryptonote_connection_context& context)
   {
     bool force_next_span = false;
@@ -1317,15 +1420,15 @@ skip:
         context.m_state = cryptonote_connection_context::state_standby;
       return 1;
     };
-    // The database could not write the blocks (a full disk, for example). They stay in the queue and
-    // are tried again, but not at once: every try costs as much as adding them.
-    const auto leave_after_failure = [this, &leave](uint64_t started)
+    // For blocks that could not be added, and it was not their fault: they are tried again if they stay in
+    // the queue, or their download starts again. But not at once.
+    const auto leave_after_failure = [this, &leave](uint64_t started, const boost::uuids::uuid &dropped = boost::uuids::nil_uuid())
     {
       const uint64_t now = epee::misc_utils::get_tick_count();
-      m_add_blocks_pause_end = now + std::max<uint64_t>(now - started, ADD_BLOCKS_RETRY_TIME);
-      return leave(boost::uuids::nil_uuid());
+      m_queue_pause_end = now + std::max<uint64_t>(now - started, ADD_BLOCKS_RETRY_TIME);
+      return leave(dropped);
     };
-    if (epee::misc_utils::get_tick_count() < m_add_blocks_pause_end)
+    if (queue_pauses())
       return leave(boost::uuids::nil_uuid());
 
     {
@@ -1405,6 +1508,8 @@ skip:
               m_block_queue.remove_spans(span_connection_id, start_height);
               context.m_needed_objects.clear();
               context.m_last_response_height = 0;
+              // (what is missing comes before the last known block of this peer, and that one may just have gone)
+              context.m_last_known_hash = crypto::null_hash;
               goto skip;
             }
 
@@ -1439,14 +1544,14 @@ skip:
             if (!m_core.cleanup_handle_incoming_blocks())
             {
               LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
+              pause_adding_blocks(started);
               return false;
             }
-            m_add_blocks_pause_end = 0;
             return true;
           };
-          // The span's blocks for which others of their proposers for their slots had to go. They are
-          // counted when the database has taken the blocks: if it cannot, the same ones come again
-          // from the queue.
+          // The span's blocks for which others of their proposers for their slots had to go, or that
+          // can never be taken. They are counted when the database has taken the blocks: if it cannot,
+          // the same ones come again from the queue.
           std::vector<const blobdata*> surplus_blocks;
           const auto count_surplus_blocks = [&]()
           {
@@ -1512,7 +1617,7 @@ skip:
                   LOG_ERROR_CCONTEXT("Internal error: tvc.size() != block_entry.txs.size()");
                   m_core.settle_block_txs(block_id, txs_brought);
                   const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
-                  m_core.cleanup_handle_incoming_blocks();
+                  end_of_span();
                   return leave_after_failure(started);
                 }
               }
@@ -1541,6 +1646,9 @@ skip:
                   // the peer is gone: flush its other spans too, so they are not tried again
                   m_block_queue.flush_spans(span_connection_id, true);
                 }
+                // the database could not take it, and what this node cannot take now would soon cost it all its peers
+                if (!blamed)
+                  pause_adding_blocks(started);
                 return leave(span_connection_id);
               }
             }
@@ -1555,19 +1663,40 @@ skip:
               m_core.handle_incoming_block(block_entry.block, bvc, false); // <--- process block
             m_core.settle_block_txs(block_id, txs_brought);
 
-            if (bvc.m_missing_txs)
+            if (bvc.m_missing_txs || bvc.m_node_failed)
             {
-              // All of the block's transactions have come with it, so it is this node that has lost one, of
-              // this block or of one below it. The span stays in the queue for another try.
-              LOG_PRINT_CCONTEXT_L1("A transaction of a block that was received at sync phase is missing. It is tried again");
-              bool written = false;
+              // Nothing is wrong with what the peer sent. All of the block's transactions have come with
+              // it, so if one is missing it is this node that has lost it, of this block or of one below it.
+              // And the other case is an error of this node's own. The span stays in the queue for another
+              // try if a transaction is missing, or if this node did not know the state of its chain's end
+              // or does not now, when the batch has ended: until it does it can judge no block.
+              LOG_PRINT_CCONTEXT_L1((bvc.m_missing_txs ? "A transaction of a block that was received at sync phase is missing" : "Block received at sync phase could not be judged"));
+              bool written = false, stays = false;
               {
                 const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
                 written = end_of_span();
+                stays = !written || bvc.m_missing_txs || bvc.m_state_lost || m_core.state_is_lost();
+                if (!stays)
+                  m_block_queue.remove_spans(span_connection_id, start_height);
               }
-              if (written)
+              // (after an error of this node's own the database may have none of the blocks)
+              if (written && !bvc.m_node_failed)
                 count_surplus_blocks();
-              return leave_after_failure(started);
+              if (stays)
+                return leave_after_failure(started);
+              // Any other error can come again each time. What comes after the block cannot be taken
+              // without it, and this node is not where its peer is. So the download has to start again,
+              // with a new connection (but not at once, or this node would soon have no peers left).
+              if (!m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
+                LOG_PRINT_CCONTEXT_L0("Block received at sync phase could not be judged because of an error of this node, closing connection");
+                drop_connection(context, false, true);
+                return 1;
+              }))
+              {
+                // the peer is gone: flush its other spans too, so they are not tried again
+                m_block_queue.flush_spans(span_connection_id, true);
+              }
+              return leave_after_failure(started, span_connection_id);
             }
             if(bvc.m_verifivation_failed)
             {
@@ -1585,7 +1714,7 @@ skip:
               }
               return leave(span_connection_id);
             }
-            if(bvc.m_pos_conflicts_with_final || bvc.m_pos_not_now)
+            if(bvc.m_pos_conflicts_with_final || bvc.m_not_now)
             {
               // A block that does not build on this node's final checkpoint can come from an honest
               // node that stood on the losing side of a split. And that a block's slot has not started
@@ -1593,12 +1722,19 @@ skip:
               // taken now, so the download from it ends. But nothing is held against it, and it stays
               // connected: it can fetch this node's chain, and it is asked again when it names a block
               // that this node lacks.
-              LOG_PRINT_CCONTEXT_L1("Block received at sync phase " << (bvc.m_pos_not_now ? "cannot be judged now" : "does not build on the final checkpoint") << ", the download from its sender ends");
+              LOG_PRINT_CCONTEXT_L1("Block received at sync phase " << (bvc.m_not_now ? "cannot be taken now" : "does not build on the final checkpoint") << ", the download from its sender ends");
+              if (bvc.m_pos_surplus)
+                surplus_blocks.push_back(&block_entry.block);
               if (!end_of_bad_span())
                 return leave_after_failure(started);
               m_block_queue.flush_spans(span_connection_id, true);
+              if (bvc.m_pos_conflicts_with_final)
+                m_p2p->for_connection(span_connection_id, [](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
+                  context.m_pos_apart = true;
+                  return true;
+                });
               if (span_connection_id != context.m_connection_id)
-                return leave(boost::uuids::nil_uuid()); // (the other connection finds that out when it goes on)
+                return leave(boost::uuids::nil_uuid()); // (the other connection finds the rest out when it goes on)
               // as if all that the peer has were here
               context.m_needed_objects.clear();
               context.m_last_response_height = context.m_remote_blockchain_height - 1;
@@ -1812,14 +1948,56 @@ skip:
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::check_standby_peers()
   {
+    // A connection that has nothing to do can be called as well. (But a chain is never fetched over a hidden network)
+    const auto is_free = [](const cryptonote_connection_context& context)
+    {
+      return context.m_state == cryptonote_connection_context::state_normal && context.m_callback_request_count == 0
+          && context.m_remote_address.get_zone() == epee::net_utils::zone::public_;
+    };
+    const bool pauses = queue_pauses();
+    bool any = false, fetches = false;
     m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
     {
-      if (context.m_state == cryptonote_connection_context::state_standby)
+      // (One after the other of those that have announced a block meanwhile: the first one is likely to bring it, and
+      // what the others send counts while they are not asked for anything)
+      const bool fetch = !pauses && !fetches && context.m_fetch_later && is_free(context);
+      if (context.m_state == cryptonote_connection_context::state_standby || fetch)
       {
+        any = true;
+        fetches |= fetch;
         LOG_PRINT_CCONTEXT_L2("requesting callback");
         ++context.m_callback_request_count;
         m_p2p->request_callback(context);
       }
+      return true;
+    });
+    if (any || pauses)
+      return true;
+
+    // Blocks can be left in the queue: their peer was done when it had brought them, but their parent
+    // was not here yet, or the database could not write them. And the thread that has added the parent
+    // has found a bad block after it and has left, or nobody sends the parent any more. One of the
+    // connections that are done has to come back for them, if possible the one that has brought them.
+    {
+      // (a thread that is adding blocks now goes on with them by itself)
+      const boost::unique_lock<boost::mutex> sync{m_sync_lock, boost::try_to_lock};
+      if (!sync.owns_lock())
+        return true;
+    }
+    boost::uuids::uuid came_from = boost::uuids::nil_uuid(), called = boost::uuids::nil_uuid();
+    if (!next_blocks_are_due(came_from))
+      return true;
+    m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+    {
+      if (is_free(context) && (called.is_nil() || context.m_connection_id == came_from))
+        called = context.m_connection_id;
+      return true;
+    });
+    m_p2p->for_connection(called, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+    {
+      LOG_PRINT_CCONTEXT_L2("requesting callback, blocks wait in the queue");
+      ++context.m_callback_request_count;
+      m_p2p->request_callback(context);
       return true;
     });
     return true;
@@ -2044,19 +2222,6 @@ skip:
         && !holds_span();
     };
 
-    // There is nothing more to ask this peer for. That is the end of the download on this
-    // connection, unless blocks wait in the queue that the database could not write: then it goes
-    // to standby, from where it is called again to add them. Nobody else might.
-    const auto end_download = [this, &context]() {
-      if (m_add_blocks_pause_end != 0 && m_block_queue.get_num_filled_spans() > 0)
-      {
-        context.m_state = cryptonote_connection_context::state_standby;
-        return false;
-      }
-      context.set_state_normal();
-      return true;
-    };
-
     // if we don't need to get next span, and the block queue is full enough, wait a bit
     bool start_from_current_chain = false;
     if (!force_next_span)
@@ -2217,8 +2382,7 @@ skip:
           }
           check_span_lock.unlock();
           MDEBUG(context << " nothing to get from this peer, and it is not ahead of us, all done");
-          if (!end_download())
-            return true;
+          context.set_state_normal();
           if (m_core.pos_started() ? no_peer_ahead() : m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
             on_connection_synchronized();
           return true;
@@ -2316,8 +2480,7 @@ skip:
                            << "\r\nm_requested_objects.size()=" << context.m_requested_objects.size()
                            << "\r\non connection [" << epee::net_utils::print_connection_context_short(context)<< "]");
 
-      if (!end_download())
-        return true;
+      context.set_state_normal();
       if (m_core.pos_started())
       {
         // Everything that this peer has is here. Whether this node's chain is as high as the
@@ -2341,7 +2504,7 @@ skip:
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::is_chain_synchronized() const
   {
-    return m_synchronized || no_peer_ahead();
+    return m_synchronized || m_stands_still || no_peer_ahead();
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
@@ -2350,33 +2513,47 @@ skip:
     // Under the validators' proof of stake a node finds out by itself that it is not behind. As long as a
     // peer names blocks that this node lacks, and does not send them, nothing else would say so: the
     // node's validators would be silent, and no announced block and no vote would be taken.
-    if (m_synchronized || !m_core.pos_started())
-      return;
-    bool synchronized = m_core.pos_top_is_recent();
-    if (!synchronized)
+    const uint64_t now = epee::misc_utils::get_tick_count();
+    const uint64_t passed = m_last_look == 0 ? 0 : now - m_last_look;
+    m_last_look = now;
+    if (m_synchronized || !m_core.pos_started() || m_core.state_is_lost())
     {
-      // There may be no recent block anywhere, when all nodes have stopped for a while. Then it is
-      // enough that this node has peers and its chain stands still: one that has more blocks would
-      // have sent some within two slots.
-      uint64_t top_height = 0;
-      crypto::hash top_id = crypto::null_hash;
-      m_core.get_blockchain_top(top_height, top_id);
-      bool has_peer = false;
-      m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool{
-        has_peer = context.m_state != cryptonote_connection_context::state_before_handshake;
-        return !has_peer;
-      });
-      const uint64_t now = epee::misc_utils::get_tick_count();
-      if (!has_peer || m_still_since == 0 || top_id != m_still_top_id)
-      {
-        m_still_top_id = top_id;
-        m_still_since = now;
-      }
-      else
-        synchronized = now - m_still_since >= 2000 * m_core.pos_seconds_per_slot();
+      m_stands_still = false;
+      m_still_for -= std::min(m_still_for, passed);
+      return;
     }
-    if (synchronized)
+    if (m_core.pos_top_is_recent())
+    {
       on_connection_synchronized();
+      return;
+    }
+    // There may be no recent block anywhere, when all nodes have stopped for a while. Then it is
+    // enough for this node's validators that it has peers and its chain stands still: a peer that
+    // has more blocks would have sent some within two slots. (If the blocks come after all, the
+    // validators are silent again until they are all here. If this node's database could not write
+    // blocks, there are some. And the time in which it did not know the state of its chain's end is
+    // taken off: a moment does not matter, but after a long time it has to wait for two slots again.
+    // So is the time since the last look if that was long ago: this thread can have worked out the
+    // state in the meantime, and no block could be taken.)
+    uint64_t top_height = 0;
+    crypto::hash top_id = crypto::null_hash;
+    m_core.get_blockchain_top(top_height, top_id);
+    bool has_peer = false;
+    m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool{
+      has_peer = context.m_state != cryptonote_connection_context::state_before_handshake;
+      return !has_peer;
+    });
+    const uint64_t two_slots = 2000 * m_core.pos_seconds_per_slot();
+    if (!has_peer || top_id != m_still_top_id || adding_blocks_pauses())
+    {
+      m_still_top_id = top_id;
+      m_still_for = 0;
+    }
+    else if (passed < REGULAR_WORK_LATE_TIME)
+      m_still_for = std::min(m_still_for + passed, two_slots);
+    else
+      m_still_for -= std::min(m_still_for, passed);
+    m_stands_still = m_still_for >= two_slots;
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
@@ -2390,7 +2567,9 @@ skip:
         behind = true;
       return !behind;
     });
-    return !behind;
+    // (It is as well when its blocks are here but wait in the queue, for a parent that another peer has
+    // yet to send for example. They are in the queue before the state changes, so that is looked at last.)
+    return !behind && m_block_queue.get_num_filled_spans() == 0;
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
@@ -2560,6 +2739,7 @@ skip:
         // stays connected and can fetch this node's chain, and nothing is asked of it.
         LOG_PRINT_CCONTEXT_L1("The peer's chain leaves this node's chain at height " << (arg.start_height + i - 1)
             << ", before the final checkpoint: nothing is fetched from it");
+        context.m_pos_apart = true;
         context.set_state_normal();
         if (no_peer_ahead())
           on_connection_synchronized();
@@ -2570,7 +2750,16 @@ skip:
       {
         // the first hash is one we sent: either in our chain, or the last block we downloaded from this peer,
         // which may still be queued (our outgoing chainlist only has proven blocks, i.e. downloaded)
-        if (!have_block && m_block_queue.have_height(arg.m_block_ids[i]) != arg.start_height)
+        const uint64_t queued_height = have_block ? 0 : m_block_queue.have_height(arg.m_block_ids[i]);
+        if (!have_block && queued_height == std::numeric_limits<uint64_t>::max() && arg.m_block_ids[i] == context.m_last_known_hash)
+        {
+          // It is, but it has left the queue since: nobody has sent the blocks before it. This peer is
+          // asked for those as well.
+          MDEBUG(context << " our last known block from this peer is gone, asking for the chain from our own");
+          send_initial_chain_request(context);
+          return 1;
+        }
+        if (!have_block && queued_height != arg.start_height)
         {
           LOG_ERROR_CCONTEXT("First block hash is unknown, dropping connection");
           drop_connection_with_score(context, 5, false);
@@ -2625,6 +2814,7 @@ skip:
         break;
     }
     context.m_last_response_height -= arg.m_block_ids.size() - n_use_blocks;
+    context.m_pos_apart = false;
 
     bool force_next_span = false;
     if (refresh_for_next_span && should_download_next_span(context))
@@ -2774,6 +2964,12 @@ skip:
     if(!is_synchronized() || m_no_sync)
     {
       LOG_DEBUG_CC(context, "Received proof of stake messages while syncing, ignored");
+      return 1;
+    }
+
+    if(context.m_pos_apart)
+    {
+      LOG_DEBUG_CC(context, "Received proof of stake messages of another chain, ignored");
       return 1;
     }
 

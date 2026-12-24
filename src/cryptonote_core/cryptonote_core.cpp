@@ -989,7 +989,17 @@ namespace cryptonote
   bool core::check_block_maker(const block &b, const crypto::hash &id, const std::vector<blobdata> &txs, block_verification_context &bvc)
   {
     TRY_ENTRY();
-    return m_blockchain_storage.check_block_maker(b, id, txs, bvc);
+    try
+    {
+      return m_blockchain_storage.check_block_maker(b, id, txs, bvc);
+    }
+    catch (...)
+    {
+      bvc = {};
+      bvc.m_node_failed = true;
+      bvc.m_state_lost = m_blockchain_storage.state_is_lost();
+      throw;
+    }
     CATCH_ENTRY_L0("core::check_block_maker()", false);
   }
   //-----------------------------------------------------------------------------------------------
@@ -1729,7 +1739,7 @@ namespace cryptonote
   {
     try
     {
-      m_blockchain_storage.restore_pos_state();
+      m_blockchain_storage.restore_state();
       if (!m_blockchain_storage.pos_started())
         return true;
       m_blockchain_storage.pos_tick();
@@ -1828,9 +1838,11 @@ namespace cryptonote
 
     // load json & DNS checkpoints every 10min/hour respectively,
     // and verify them with respect to what blocks we already have
-    CHECK_AND_ASSERT_MES(update_checkpoints(), false, "One or more checkpoints loaded from json or dns conflicted with existing checkpoints.");
-
     bvc = {};
+    bvc.m_node_failed = true; // (what goes wrong until then has nothing to do with the block)
+    CHECK_AND_ASSERT_MES(update_checkpoints(), false, "One or more checkpoints loaded from json or dns conflicted with existing checkpoints.");
+    bvc.m_node_failed = false;
+
     if(block_blob.size() > get_max_block_size())
     {
       LOG_PRINT_L1("WRONG BLOCK BLOB, too big size " << block_blob.size() << ", rejected");
@@ -1845,7 +1857,17 @@ namespace cryptonote
       bvc.m_verifivation_failed = true;
       return false;
     }
-    add_new_block(b, bvc);
+    try
+    {
+      add_new_block(b, bvc);
+    }
+    catch (...)
+    {
+      bvc = {};
+      bvc.m_node_failed = true;
+      bvc.m_state_lost = m_blockchain_storage.state_is_lost();
+      throw;
+    }
     if(update_miner_blocktemplate && bvc.m_added_to_main_chain)
        update_miner_block_template();
     return true;

@@ -100,7 +100,7 @@ namespace cryptonote
     const std::chrono::milliseconds SECOND_LOOK_TIME(100);
   }
   //---------------------------------------------------------------------------------
-  tx_memory_pool::tx_memory_pool(Blockchain& bchs): m_blockchain(bchs), m_txpool_max_weight(DEFAULT_TXPOOL_MAX_WEIGHT), m_txpool_weight(0), m_cookie(0)
+  tx_memory_pool::tx_memory_pool(Blockchain& bchs): m_blockchain(bchs), m_txpool_max_weight(DEFAULT_TXPOOL_MAX_WEIGHT), m_txpool_weight(0), m_needs_reload(false), m_cookie(0)
   {
     m_added_txs_start_time = (time_t)0;
     m_removed_txs_start_time = (time_t)0;
@@ -198,6 +198,14 @@ namespace cryptonote
     // TODO: Investigate why not?
     if(!kept_by_block)
     {
+      if (m_needs_reload)
+      {
+        // nobody can tell now whether one that is in the pool spends the same, see needs_reload()
+        LOG_PRINT_L1("Transaction with id= " << id << " is not taken now: the pool could not be read from the database");
+        tvc.m_verifivation_failed = true;
+        tvc.m_no_drop_offense = true;
+        return false;
+      }
       if(have_tx_keyimges_as_spent(tx, id))
       {
         mark_double_spend(tx);
@@ -603,6 +611,11 @@ namespace cryptonote
   {
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
+    if (m_needs_reload)
+    {
+      // nobody can tell which of them the pool would take: they stay what they are, until they are too old
+      return;
+    }
     {
       std::chrono::steady_clock::duration time_left = SECOND_LOOK_TIME;
       // (one write for all of them)
@@ -1989,9 +2002,12 @@ namespace cryptonote
     m_input_cache.clear();
     m_parsed_tx_cache.clear();
     const uint64_t cookie = m_cookie;
+    m_needs_reload = true;
     try
     {
-      if (!init(m_txpool_max_weight))
+      if (init(m_txpool_max_weight))
+        m_needs_reload = false;
+      else
         MERROR("Failed to read the transaction pool from the database");
     }
     catch (const std::exception &e)

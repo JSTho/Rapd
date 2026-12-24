@@ -157,3 +157,45 @@ TEST(block_queue, reserve_does_not_overlap_later_span)
   // overlapping the span which is already reserved at height 57.
   ASSERT_EQ(bq.reserve_span(1, 100, 36, uuid2(), hashes), std::make_pair(uint64_t{29}, uint64_t{28}));
 }
+
+TEST(block_queue, next_block_is_the_first_one_that_is_here)
+{
+  cryptonote::block_queue bq;
+  cryptonote::blobdata blob;
+  boost::uuids::uuid from{};
+  ASSERT_FALSE(bq.get_next_block(blob, from));
+  // asked for, and not here yet
+  bq.add_blocks(100, 2, uuid1());
+  ASSERT_FALSE(bq.get_next_block(blob, from));
+
+  const auto add = [&bq](uint64_t height, const char *first, const char *second, const boost::uuids::uuid &connection_id)
+  {
+    std::vector<cryptonote::block_complete_entry> blocks(2);
+    blocks[0].block = first;
+    blocks[1].block = second;
+    bq.add_blocks(height, std::move(blocks), connection_id, epee::net_utils::network_address{}, 1.f, 10);
+  };
+  add(104, "104", "105", uuid1());
+  ASSERT_TRUE(bq.get_next_block(blob, from));
+  ASSERT_EQ(blob, "104");
+  ASSERT_EQ(from, uuid1());
+  add(102, "102", "103", uuid2());
+  ASSERT_TRUE(bq.get_next_block(blob, from));
+  ASSERT_EQ(blob, "102");
+  ASSERT_EQ(from, uuid2());
+
+  // the same one as get_next_span() gives
+  uint64_t height = 0;
+  std::vector<cryptonote::block_complete_entry> blocks;
+  boost::uuids::uuid owner;
+  epee::net_utils::network_address address;
+  ASSERT_TRUE(bq.get_next_span(height, blocks, owner, address));
+  ASSERT_EQ(height, 102u);
+  ASSERT_EQ(owner, from);
+  ASSERT_EQ(blocks.size(), 2u);
+  ASSERT_EQ(blocks[0].block, blob);
+  bq.remove_spans(uuid2(), 102);
+  ASSERT_TRUE(bq.get_next_block(blob, from));
+  ASSERT_EQ(blob, "104");
+  ASSERT_EQ(from, uuid1());
+}

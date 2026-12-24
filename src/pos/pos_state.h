@@ -29,6 +29,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,7 +64,9 @@ namespace pos
   {
     uint64_t genesis_time;
     crypto::hash genesis_root;            // id of the last block before proof of stake: slot 0, part of every signature domain
-    uint64_t genesis_supply;              // coins in existence at that block
+    uint64_t genesis_supply;              // the chain's count of the coins issued up to that block (the figure that
+                                          // block subsidies were worked out from; it stops at MONEY_SUPPLY, so what
+                                          // the tail emission issued after that is not in it)
     uint64_t slot;
     crypto::hash latest_block_root;
     uint64_t latest_block_slot;
@@ -83,9 +86,10 @@ namespace pos
     uint64_t deposit_balance_to_consume;
     uint64_t exit_balance_to_consume;
     uint64_t earliest_exit_epoch;
-    std::vector<pending_deposit> pending_deposits;
+    shared_queue<pending_deposit> pending_deposits;     // shared between the copies of a state
     std::vector<uint64_t> proposer_lookahead;     // the proposers of the slots of this epoch and the next
-    uint64_t rewards_paid;                        // all rewards ever credited; genesis_supply + rewards_paid <= max_supply
+    uint64_t rewards_paid;                        // all rewards ever credited (what penalties took is not taken off);
+                                                  // genesis_supply + rewards_paid <= max_supply
 
     state_core(): genesis_time(0), genesis_root(crypto::null_hash), genesis_supply(0), slot(0), latest_block_root(crypto::null_hash), latest_block_slot(0),
       justification_bits(0), next_withdrawal_index(0), next_withdrawal_validator_index(0), deposit_balance_to_consume(0), exit_balance_to_consume(0),
@@ -152,7 +156,7 @@ namespace pos
     std::shared_ptr<const epoch_committees> committees(uint64_t epoch, const config &c) const;
 
   private:
-    friend void process_epoch(state &s, const config &c);
+    friend void process_epoch(state &s, const config &c, bool draw_proposers);
     cow_vector<validator> m_validators;
     mutable bool m_validators_hash_valid;
     mutable crypto::hash m_validators_hash;
@@ -207,8 +211,20 @@ namespace pos
   std::vector<uint64_t> get_beacon_proposer_indices(const state &s, uint64_t epoch, const config &c);
   // the committee of a slot of the previous, current or next epoch
   bool get_beacon_committee(const state &s, uint64_t slot, const config &c, std::vector<uint64_t> &committee);
+  // The committees of a later epoch as the chain that ends with this state has them if no block
+  // comes before the epoch starts: those of the state that process_slots() gives for its first
+  // slot, for a small part of the work. Null if that state cannot be reached.
+  std::shared_ptr<const epoch_committees> get_committees_without_blocks(const state &s, uint64_t epoch, const config &c);
+  // Whether a validator that a state does not hold may be active in a later epoch although no
+  // block comes before that. It takes a deposit that waits in the state, some epochs, and a chain
+  // that loses all its validators: epochs get final by themselves there.
+  bool can_join_without_blocks(const state &s, uint64_t epoch, const config &c);
+  // The keys of these validators, by their numbers: of all whose turn is set by the start of the
+  // epoch, be it a turn that comes later.
+  std::map<uint64_t, bls_public_key> get_joined_without_blocks(const state &s, uint64_t epoch, const config &c);
   // the validators that an attestation's bits name, in rising order
   bool get_attesting_indices(const state &s, const attestation &a, const config &c, std::vector<uint64_t> &indices);
+  bool get_attesting_indices(const epoch_committees &committees, const attestation &a, std::vector<uint64_t> &indices);
   bool is_valid_indexed_attestation(const state &s, const indexed_attestation &a, const config &c, bool verify_signature);
   bool is_slashable_attestation_data(const attestation_data &d1, const attestation_data &d2);
   // the base reward of an epoch: what a validator earns in it when it does every duty
@@ -231,7 +247,9 @@ namespace pos
 
   // Moves the state forward to the given slot without a block (slot > s.slot).
   bool process_slots(state &s, uint64_t slot, const config &c, std::string &err);
-  void process_epoch(state &s, const config &c);
+  // With draw_proposers false the state does not learn who proposes in the epoch after the next.
+  // Drawing them is most of the work, and nothing but blocks asks for it.
+  void process_epoch(state &s, const config &c, bool draw_proposers = true);
 
   // Applies a block to the state of its parent, moved to the block's slot. With verify false the
   // signatures and the state root are taken as checked (blocks from the node's own database).
@@ -246,8 +264,22 @@ namespace pos
 
   // Parts of the transition that the fork choice and the block producer use on their own.
   void process_justification_and_finalization(state &s, const config &c);
+  // (a state that refuses an attestation, a proof or an exit is left as it was)
   bool process_attestation(state &s, const attestation &a, const config &c, bool verify, std::string &err);
+  // Whether a block of this state's slot that carried the attestation would give a validator a
+  // participation flag that it does not have. The signature is not looked at.
+  bool is_attestation_news(const state &s, const attestation &a, const config &c);
   bool process_proposer_slashing(state &s, const proposer_slashing &ps, const config &c, bool verify, std::string &err);
   bool process_attester_slashing(state &s, const attester_slashing &as, const config &c, bool verify, std::string &err);
   bool process_voluntary_exit(state &s, const signed_voluntary_exit &e, const config &c, bool verify, std::string &err);
+
+  // What process_proposer_slashing, process_attester_slashing and process_voluntary_exit check,
+  // without their effect: for a node that asks whether to keep, pass on or put into a block what
+  // it holds. `objective`, if given, says of a refusal whether every state would refuse it: the
+  // message contradicts itself or carries a signature that is not its signer's. A refusal that
+  // is not objective depends on the chain that is asked (a validator that it does not know, that
+  // has left already, an exit that is not due).
+  bool check_proposer_slashing(const state &s, const proposer_slashing &ps, const config &c, bool verify, std::string &err, bool *objective = NULL);
+  bool check_attester_slashing(const state &s, const attester_slashing &as, const config &c, bool verify, std::string &err, bool *objective = NULL);
+  bool check_voluntary_exit(const state &s, const signed_voluntary_exit &e, const config &c, bool verify, std::string &err, bool *objective = NULL);
 }

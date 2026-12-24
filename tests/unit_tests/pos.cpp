@@ -26,6 +26,7 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -33,8 +34,10 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "gtest/gtest.h"
+#include "cryptonote_config.h"
 #include "pos/pos_state.h"
 #include "pos/fork_choice.h"
 #include "pos_vectors.h"
@@ -505,6 +508,29 @@ TEST(pos_bls, rejects_what_is_not_valid)
 }
 
 //---------------------------------------------------------------------------
+TEST(pos_bls, keys_that_look_alike_do_not_meet_in_a_table)
+{
+  // Keys are the choice of those who deposit. Whatever they have in common, a table that finds
+  // validators by their keys has to spread them.
+  std::unordered_map<pos::bls_public_key, uint64_t> table;
+  pos::bls_public_key common;
+  memset(common.data, 0x5a, sizeof(common.data));
+  for (size_t word = 0; word < sizeof(common.data) / sizeof(uint64_t); ++word)
+  {
+    for (uint64_t i = 1; i <= 1000; ++i)
+    {
+      pos::bls_public_key k = common;
+      memcpy(k.data + sizeof(uint64_t) * word, &i, sizeof(i));
+      table[k] = i;
+    }
+  }
+  ASSERT_EQ(table.size(), 6000u);
+  size_t most = 0;
+  for (size_t place = 0; place < table.bucket_count(); ++place)
+    most = std::max(most, table.bucket_size(place));
+  ASSERT_LT(most, 25u);
+}
+
 TEST(pos_shuffle, known_answers)
 {
   const pos::config c = pos::test_config();
@@ -826,7 +852,9 @@ TEST(pos_state, mainnet_rules_with_a_validator_at_the_largest_stake)
   {
     ASSERT_EQ(sim.head.inactivity_scores[i], 0);
     if (i != big)
+    {
       ASSERT_EQ(sim.head.validators()[i].effective_balance, small);
+    }
   }
 }
 
@@ -1659,6 +1687,18 @@ TEST(pos_fork_choice, follows_one_chain_to_finality)
   ASSERT_EQ(d.fc.get_weight(d.fc.finalized_checkpoint().root), total);
   ASSERT_EQ(d.fc.get_head(), head);
 
+  // (a block on the head that has the boost of its slot and is let go of: see below)
+  sim_block boosted;
+  ASSERT_TRUE(sim.make_block(sim.head, sim.slot + 1, pos::block_body(), boosted, 1)) << sim.err;
+  const uint64_t head_weight = d.fc.get_weight(head);
+  d.tick(sim.slot + 1, 100);
+  ASSERT_TRUE(d.add(boosted)) << d.err;
+  ASSERT_EQ(d.fc.proposer_boost_root(), boosted.info.root);
+  ASSERT_GT(d.fc.get_weight(head), head_weight);
+  const uint64_t boosted_head_weight = d.fc.get_weight(head);
+  ASSERT_TRUE(d.fc.evict_block(boosted.info.root));
+  ASSERT_EQ(d.fc.get_weight(head), boosted_head_weight);
+
   // what is before the final block is not needed any more
   const size_t before = d.fc.block_count();
   const std::vector<crypto::hash> removed = d.fc.prune();
@@ -1669,6 +1709,10 @@ TEST(pos_fork_choice, follows_one_chain_to_finality)
   ASSERT_EQ(d.fc.get_head(), head);
   ASSERT_EQ(d.fc.get_ancestor(head, 0), crypto::null_hash);
   ASSERT_TRUE(d.fc.prune().empty());
+  // the block that was let go of stood on a block that stays: its place is remembered, and its boost counts
+  ASSERT_TRUE(d.fc.was_let_go(boosted.info.root));
+  ASSERT_EQ(d.fc.proposer_boost_root(), boosted.info.root);
+  ASSERT_EQ(d.fc.get_weight(head), boosted_head_weight);
   // and the chain goes on
   for (int i = 0; i < 20; ++i)
   {
@@ -1875,4 +1919,1215 @@ TEST(pos_fork_choice, blocks_and_votes_that_are_not_taken)
   ASSERT_EQ(d.fc.on_attestation(old_vote, &b.info.root, d.err), result::accepted) << d.err;
   ASSERT_EQ(d.fc.get_weight(b.info.root), 2 * c.min_activation_balance);
   ASSERT_EQ(d.fc.get_weight(sim.blocks[4].info.root), 16 * c.min_activation_balance);
+}
+
+namespace
+{
+  // the lists of the proof of stake messages as they would be read without a limit to their length
+  struct uncapped_indexed_attestation
+  {
+    std::vector<uint64_t> attesting_indices;
+    pos::attestation_data data;
+    pos::bls_signature signature;
+
+    BEGIN_SERIALIZE_OBJECT()
+      FIELD(attesting_indices)
+      FIELD(data)
+      FIELD(signature)
+    END_SERIALIZE()
+  };
+
+  struct uncapped_block_body
+  {
+    pos::bls_signature randao_reveal;
+    std::vector<pos::proposer_slashing> proposer_slashings;
+    std::vector<pos::attester_slashing> attester_slashings;
+    std::vector<pos::attestation> attestations;
+    std::vector<pos::deposit> deposits;
+    std::vector<pos::signed_voluntary_exit> voluntary_exits;
+
+    BEGIN_SERIALIZE_OBJECT()
+      FIELD(randao_reveal)
+      FIELD(proposer_slashings)
+      FIELD(attester_slashings)
+      FIELD(attestations)
+      FIELD(deposits)
+      FIELD(voluntary_exits)
+    END_SERIALIZE()
+  };
+
+  pos::bls_signature no_signature()
+  {
+    pos::bls_signature s;
+    memset(s.data, 0, sizeof(s.data));
+    return s;
+  }
+
+  pos::proposer_slashing empty_proposer_slashing()
+  {
+    pos::proposer_slashing ps;
+    ps.signed_header_1.signature = ps.signed_header_2.signature = no_signature();
+    return ps;
+  }
+
+  pos::attester_slashing empty_attester_slashing()
+  {
+    pos::attester_slashing as;
+    as.attestation_1.signature = as.attestation_2.signature = no_signature();
+    return as;
+  }
+
+  pos::attestation empty_attestation()
+  {
+    pos::attestation a;
+    a.signature = no_signature();
+    return a;
+  }
+
+  pos::deposit empty_deposit()
+  {
+    pos::deposit d;
+    memset(d.pubkey.data, 0, sizeof(d.pubkey.data));
+    memset(&d.withdrawal.spend, 0, sizeof(d.withdrawal.spend));
+    memset(&d.withdrawal.view, 0, sizeof(d.withdrawal.view));
+    d.signature = no_signature();
+    return d;
+  }
+
+  pos::signed_voluntary_exit empty_exit()
+  {
+    pos::signed_voluntary_exit e;
+    e.signature = no_signature();
+    return e;
+  }
+
+  template<typename T> bool parses(const std::string &blob)
+  {
+    T t;
+    return serialization::parse_binary(blob, t);
+  }
+
+  template<typename T> std::string dump(T &t)
+  {
+    std::string blob;
+    if (!serialization::dump_binary(t, blob))
+      throw std::runtime_error("failed to serialize");
+    return blob;
+  }
+}
+
+TEST(pos_types, lists_that_are_longer_than_any_rule_allows_are_not_read)
+{
+  // a vote names validators of one slot's committee
+  {
+    uncapped_indexed_attestation a;
+    a.signature = no_signature();
+    a.attesting_indices.assign(pos::MAX_VALIDATORS_PER_SLOT, 7);
+    std::string blob = dump(a);
+    ASSERT_TRUE(parses<uncapped_indexed_attestation>(blob));
+    ASSERT_TRUE(parses<pos::indexed_attestation>(blob));
+    a.attesting_indices.push_back(7);
+    blob = dump(a);
+    // (the bytes are in order: read without the limit they are a vote)
+    ASSERT_TRUE(parses<uncapped_indexed_attestation>(blob));
+    ASSERT_FALSE(parses<pos::indexed_attestation>(blob));
+    // and so for a proof made of two votes
+    pos::attester_slashing as = empty_attester_slashing();
+    ASSERT_TRUE(parses<pos::attester_slashing>(dump(as)));
+    ASSERT_FALSE(parses<pos::attester_slashing>(blob + dump(as.attestation_2)));
+    ASSERT_FALSE(parses<pos::attester_slashing>(dump(as.attestation_1) + blob));
+    // (again the bytes are in order: with the longest list that is read they are a proof)
+    a.attesting_indices.pop_back();
+    blob = dump(a);
+    ASSERT_TRUE(parses<pos::attester_slashing>(blob + dump(as.attestation_2)));
+    ASSERT_TRUE(parses<pos::attester_slashing>(dump(as.attestation_1) + blob));
+  }
+  // what a block carries
+  const auto check = [](const std::function<void(uncapped_block_body&, size_t)> &fill, size_t most) {
+    uncapped_block_body body;
+    body.randao_reveal = no_signature();
+    fill(body, most);
+    std::string blob = dump(body);
+    if (!parses<uncapped_block_body>(blob) || !parses<pos::block_body>(blob))
+      return false;
+    fill(body, most + 1);
+    blob = dump(body);
+    return parses<uncapped_block_body>(blob) && !parses<pos::block_body>(blob);
+  };
+  ASSERT_TRUE(check([](uncapped_block_body &b, size_t n) { b.proposer_slashings.assign(n, empty_proposer_slashing()); }, pos::MAX_OPERATIONS_PER_BLOCK));
+  ASSERT_TRUE(check([](uncapped_block_body &b, size_t n) { b.attester_slashings.assign(n, empty_attester_slashing()); }, pos::MAX_OPERATIONS_PER_BLOCK));
+  ASSERT_TRUE(check([](uncapped_block_body &b, size_t n) { b.attestations.assign(n, empty_attestation()); }, pos::MAX_OPERATIONS_PER_BLOCK));
+  ASSERT_TRUE(check([](uncapped_block_body &b, size_t n) { b.deposits.assign(n, empty_deposit()); }, pos::MAX_DEPOSITS_PER_BLOCK));
+  ASSERT_TRUE(check([](uncapped_block_body &b, size_t n) { b.voluntary_exits.assign(n, empty_exit()); }, pos::MAX_OPERATIONS_PER_BLOCK));
+  // no network's rules allow a block more than these limits
+  for (const pos::config &c: {pos::mainnet_config(), pos::test_config()})
+  {
+    ASSERT_LE(c.max_proposer_slashings, pos::MAX_OPERATIONS_PER_BLOCK);
+    ASSERT_LE(c.max_attester_slashings, pos::MAX_OPERATIONS_PER_BLOCK);
+    ASSERT_LE(c.max_attestations, pos::MAX_OPERATIONS_PER_BLOCK);
+    ASSERT_LE(c.max_voluntary_exits, pos::MAX_OPERATIONS_PER_BLOCK);
+  }
+  pos::config c = pos::test_config();
+  std::string err;
+  c.max_attestations = pos::MAX_OPERATIONS_PER_BLOCK;
+  ASSERT_TRUE(pos::check_config(c, err)) << err;
+  c.max_attestations = pos::MAX_OPERATIONS_PER_BLOCK + 1;
+  ASSERT_FALSE(pos::check_config(c, err));
+}
+
+TEST(pos_config, the_length_of_a_year_is_bounded)
+{
+  // the reward of an epoch divides by reward_denominator * seconds_per_year, a 64-bit number
+  pos::config c = pos::test_config();
+  std::string err;
+  c.seconds_per_year = UINT64_C(1) << 40;
+  ASSERT_TRUE(pos::check_config(c, err)) << err;
+  c.seconds_per_year = (UINT64_C(1) << 40) + 1;
+  ASSERT_FALSE(pos::check_config(c, err));
+  c.seconds_per_year = UINT64_MAX;
+  ASSERT_FALSE(pos::check_config(c, err));
+  c.seconds_per_year = c.seconds_per_epoch() - 1;
+  ASSERT_FALSE(pos::check_config(c, err));
+}
+
+TEST(pos_types, shared_queue_behaves_like_a_vector)
+{
+  // pushes at the back and pops at the front, on queues that are copies of each other, with
+  // plain vectors beside them
+  std::vector<pos::shared_queue<uint64_t>> queues(1);
+  std::vector<std::vector<uint64_t>> plain(1);
+  uint64_t x = 88172645463325252ULL, next = 0;
+  const auto rnd = [&x]() { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+  const auto same = [](const pos::shared_queue<uint64_t> &q, const std::vector<uint64_t> &v) {
+    if (q.size() != v.size() || q.empty() != v.empty())
+      return false;
+    size_t i = 0;
+    for (uint64_t e: q)
+      if (i >= v.size() || v[i++] != e)
+        return false;
+    if (i != v.size() || q.to_vector() != v)
+      return false;
+    for (size_t j = 0; j < v.size(); j += 1 + v.size() / 7)
+      if (q[j] != v[j])
+        return false;
+    return v.empty() || q[v.size() - 1] == v.back();
+  };
+  for (int round = 0; round < 30000; ++round)
+  {
+    const size_t i = rnd() % queues.size();
+    switch (rnd() % 10)
+    {
+      case 0: case 1: case 2: case 3:
+        for (uint64_t n = rnd() % 5; n > 0; --n, ++next)
+        {
+          queues[i].push_back(next);
+          plain[i].push_back(next);
+        }
+        break;
+      case 4:
+        for (uint64_t n = rnd() % 400; n > 0; --n, ++next)
+        {
+          queues[i].push_back(next);
+          plain[i].push_back(next);
+        }
+        break;
+      case 5: case 6:
+      {
+        const size_t n = rnd() % (rnd() % 3 ? 20 : 500);
+        queues[i].pop_front(n);
+        plain[i].erase(plain[i].begin(), plain[i].begin() + std::min(n, plain[i].size()));
+        break;
+      }
+      case 7:
+      {
+        // a copy, in a new place or in the place of another queue
+        const size_t j = queues.size() < 10 ? queues.size() : rnd() % queues.size();
+        if (j == queues.size())
+        {
+          queues.push_back(queues[i]);
+          plain.push_back(plain[i]);
+        }
+        else if (j != i)
+        {
+          queues[j] = queues[i];
+          plain[j] = plain[i];
+        }
+        break;
+      }
+      case 8:
+      {
+        // stored and read back
+        const std::string blob = dump(queues[i]);
+        ASSERT_EQ(blob, dump(plain[i]));
+        pos::shared_queue<uint64_t> read;
+        ASSERT_TRUE(serialization::parse_binary(blob, read));
+        ASSERT_TRUE(same(read, plain[i]));
+        queues[i] = std::move(read);
+        break;
+      }
+      default:
+        if (rnd() % 50 == 0)
+        {
+          queues[i].clear();
+          plain[i].clear();
+        }
+        break;
+    }
+    ASSERT_TRUE(same(queues[i], plain[i])) << "round " << round;
+    if (round % 97 == 0)
+    {
+      for (size_t k = 0; k < queues.size(); ++k)
+        ASSERT_TRUE(same(queues[k], plain[k])) << "round " << round << ", queue " << k;
+    }
+  }
+  for (size_t k = 0; k < queues.size(); ++k)
+    ASSERT_TRUE(same(queues[k], plain[k])) << "queue " << k;
+  ASSERT_GT(next, 100000u);
+
+  // a list that claims more entries than there are bytes is not read
+  pos::shared_queue<uint64_t> read;
+  read.push_back(1);
+  ASSERT_FALSE(serialization::parse_binary(std::string("\xff\xff\xff\x7f", 4), read));
+  ASSERT_TRUE(read.empty());
+}
+
+TEST(pos_types, copies_of_a_shared_queue_share_their_entries)
+{
+  pos::shared_queue<uint64_t> q;
+  ASSERT_TRUE(q.empty());
+  ASSERT_TRUE(q.begin() == q.end());
+  for (uint64_t i = 0; i < 1000; ++i)
+    q.push_back(i);
+  ASSERT_EQ(q.block_count(), (1000 + pos::SHARED_QUEUE_BLOCK - 1) / pos::SHARED_QUEUE_BLOCK);
+  // a copy is the same entries, not copies of them
+  pos::shared_queue<uint64_t> copy = q;
+  ASSERT_EQ(copy.size(), 1000u);
+  for (size_t i: {(size_t)0, (size_t)127, (size_t)128, (size_t)999})
+    ASSERT_EQ(&copy[i], &q[i]) << i;
+  // Adding to the copy leaves the original as it was. Only the last block of entries, which was
+  // not full, is the copy's own from then on.
+  const size_t last_block_start = 1000 - 1000 % pos::SHARED_QUEUE_BLOCK;
+  copy.push_back(1000);
+  ASSERT_EQ(q.size(), 1000u);
+  ASSERT_EQ(copy.size(), 1001u);
+  ASSERT_EQ(copy[1000], 1000u);
+  ASSERT_EQ(&copy[0], &q[0]);
+  ASSERT_EQ(&copy[last_block_start - 1], &q[last_block_start - 1]);
+  ASSERT_NE(&copy[last_block_start], &q[last_block_start]);
+  ASSERT_EQ(copy[999], 999u);
+  // the original is the only one with its last block again: it is added to in place
+  const uint64_t *in_place = &q[last_block_start];
+  q.push_back(5000);
+  ASSERT_EQ(&q[last_block_start], in_place);
+  ASSERT_EQ(q[1000], 5000u);
+  ASSERT_EQ(copy[1000], 1000u);
+  // taking from the front of one leaves the other
+  copy.pop_front(500);
+  ASSERT_EQ(copy.size(), 501u);
+  ASSERT_EQ(copy[0], 500u);
+  ASSERT_EQ(q.size(), 1001u);
+  ASSERT_EQ(q[0], 0u);
+  ASSERT_EQ(&copy[0], &q[500]);
+  ASSERT_LT(copy.block_count(), q.block_count());
+  // a full last block is never changed: what is added goes into a new one
+  pos::shared_queue<uint64_t> full;
+  for (uint64_t i = 0; i < 2 * pos::SHARED_QUEUE_BLOCK; ++i)
+    full.push_back(i);
+  pos::shared_queue<uint64_t> more = full;
+  more.push_back(1);
+  ASSERT_EQ(&more[2 * pos::SHARED_QUEUE_BLOCK - 1], &full[2 * pos::SHARED_QUEUE_BLOCK - 1]);
+  ASSERT_EQ(full.size(), 2 * pos::SHARED_QUEUE_BLOCK);
+  ASSERT_EQ(more.block_count(), full.block_count() + 1);
+  // a queue that was moved from is an empty queue
+  pos::shared_queue<uint64_t> moved = std::move(full);
+  ASSERT_TRUE(full.empty());
+  ASSERT_TRUE(full.begin() == full.end());
+  ASSERT_EQ(full.block_count(), 0u);
+  ASSERT_EQ(moved.size(), 2 * pos::SHARED_QUEUE_BLOCK);
+  full = std::move(moved);
+  ASSERT_TRUE(moved.empty());
+  ASSERT_EQ(full.size(), 2 * pos::SHARED_QUEUE_BLOCK);
+  // taking more than there is
+  full.pop_front(100000);
+  ASSERT_TRUE(full.empty());
+  ASSERT_EQ(full.block_count(), 0u);
+  full.push_back(7);
+  ASSERT_EQ(full[0], 7u);
+  ASSERT_EQ(full.size(), 1u);
+}
+
+TEST(pos_state, copies_of_a_state_share_the_deposits_that_wait)
+{
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  ASSERT_TRUE(sim.run_to_slot(2)) << sim.err;
+  // 1500 small deposits in three blocks, more than are taken in during many epochs
+  const size_t per_block = 500;
+  pos::deposit d = sim.make_deposit(3, c.min_deposit_amount);
+  for (int i = 0; i < 3; ++i)
+  {
+    pos::block_body body;
+    body.deposits.assign(per_block, d);
+    ASSERT_TRUE(sim.step(everyone, body)) << sim.err;
+  }
+  ASSERT_EQ(sim.head.pending_deposits.size(), 3 * per_block);
+  const size_t blocks = sim.head.pending_deposits.block_count();
+  ASSERT_EQ(blocks, (3 * per_block + pos::SHARED_QUEUE_BLOCK - 1) / pos::SHARED_QUEUE_BLOCK);
+
+  // a copy of the state refers to the same deposits
+  pos::state copy = sim.head;
+  ASSERT_EQ(copy.pending_deposits.size(), 3 * per_block);
+  ASSERT_EQ(&copy.pending_deposits[0], &sim.head.pending_deposits[0]);
+  ASSERT_EQ(&copy.pending_deposits[3 * per_block - 1], &sim.head.pending_deposits[3 * per_block - 1]);
+  ASSERT_EQ(copy.root(), sim.head.root());
+  // the states that a node keeps for the blocks of a chain share them as well
+  ASSERT_EQ(&sim.blocks.back().post->pending_deposits[0], &sim.blocks[sim.blocks.size() - 2].post->pending_deposits[0]);
+
+  // a block on this state adds deposits to its own copy of the state; this state stays as it is
+  const crypto::hash root_before = sim.head.root();
+  {
+    sim_block next;
+    pos::block_body body;
+    body.deposits.assign(10, d);
+    ASSERT_TRUE(sim.make_block(sim.head, sim.slot + 1, body, next)) << sim.err;
+    ASSERT_EQ(next.post->pending_deposits.size(), 3 * per_block + 10);
+    ASSERT_EQ(&next.post->pending_deposits[0], &sim.head.pending_deposits[0]);
+    ASSERT_EQ(next.post->pending_deposits[3 * per_block + 9].slot, sim.slot + 1);
+  }
+  ASSERT_EQ(sim.head.pending_deposits.size(), 3 * per_block);
+  ASSERT_EQ(sim.head.root(), root_before);
+
+  // stored and loaded, the queue is what it was
+  std::string blob;
+  ASSERT_TRUE(sim.head.store(blob));
+  pos::state loaded;
+  ASSERT_TRUE(loaded.load(blob, c));
+  ASSERT_EQ(loaded.pending_deposits.size(), 3 * per_block);
+  ASSERT_EQ(loaded.root(), root_before);
+  // and it is stored as the list of its entries
+  std::vector<pos::pending_deposit> list = sim.head.pending_deposits.to_vector();
+  ASSERT_EQ(list.size(), 3 * per_block);
+  ASSERT_EQ(dump(sim.head.pending_deposits), dump(list));
+
+  // The chain goes on. Once the blocks with the deposits are final, every epoch takes some of
+  // them in, from the front of the queue. A state from before still has them all.
+  const pos::state kept = sim.head;
+  ASSERT_TRUE(sim.run_to_end_of_epoch(6)) << sim.err;
+  ASSERT_GT(sim.head.finalized_checkpoint.epoch, 0u);
+  const size_t left = sim.head.pending_deposits.size();
+  ASSERT_LT(left, 3 * per_block);
+  ASSERT_GT(left, 0u);
+  ASSERT_EQ((3 * per_block - left) % c.max_pending_deposits_per_epoch, 0u);
+  ASSERT_EQ(kept.pending_deposits.size(), 3 * per_block);
+  ASSERT_EQ(kept.root(), root_before);
+  // what is left is the end of the old queue, the same entries
+  ASSERT_EQ(&sim.head.pending_deposits[left - 1], &kept.pending_deposits[3 * per_block - 1]);
+  ASSERT_LE(sim.head.pending_deposits.block_count(), kept.pending_deposits.block_count());
+}
+
+TEST(pos_state, a_vote_is_news_exactly_when_it_credits_a_validator_with_something)
+{
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  // some slots without a block, so that votes wait and blocks carry votes of several slots
+  const index_filter some = [](uint64_t i) { return i % 5 != 2; };
+  ASSERT_TRUE(sim.run_to_slot(2 * c.slots_per_epoch + 3, some)) << sim.err;
+  std::vector<pos::attestation> votes = sim.pool;
+  for (size_t i = sim.blocks.size() > 12 ? sim.blocks.size() - 12 : 0; i < sim.blocks.size(); ++i)
+    for (const pos::attestation &a: sim.blocks[i].body->attestations)
+      votes.push_back(a);
+  // and a vote of every member of the newest block's committee, which no block has in this form
+  pos::attestation newest;
+  ASSERT_TRUE(sim.make_attestation(sim.head, everyone, newest));
+  votes.push_back(newest);
+  ASSERT_GE(votes.size(), 10u);
+  size_t news = 0, old = 0, refused = 0;
+  for (uint64_t ahead = 1; ahead <= c.slots_per_epoch + 2; ++ahead)
+  {
+    pos::state at = sim.head;
+    std::string err;
+    ASSERT_TRUE(pos::process_slots(at, sim.head.slot + ahead, c, err)) << err;
+    for (const pos::attestation &a: votes)
+    {
+      // what a block of this slot would do with the vote
+      pos::state after = at;
+      const bool taken = pos::process_attestation(after, a, c, true, err);
+      const bool credited = taken && (after.current_epoch_participation != at.current_epoch_participation || after.previous_epoch_participation != at.previous_epoch_participation);
+      ASSERT_EQ(pos::is_attestation_news(at, a, c), credited) << "slot " << at.slot << ", vote of slot " << a.data.slot;
+      ++(credited ? news : taken ? old : refused);
+      // a vote that is refused leaves the state as it was
+      if (!taken)
+      {
+        ASSERT_EQ(after.root(), at.root());
+      }
+    }
+  }
+  // all three kinds were met
+  ASSERT_GT(news, 0u);
+  ASSERT_GT(old, 0u);
+  ASSERT_GT(refused, 0u);
+}
+
+TEST(pos_state, a_vote_is_refused_in_a_slot_for_which_nobody_is_drawn)
+{
+  // While no validator is active the list of proposers names nobody, and no block can be made
+  // for such a slot. A vote is not taken there either: its proposer's part has no balance to go to.
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  ASSERT_TRUE(sim.run_to_slot(2 * c.slots_per_epoch + 3, everyone)) << sim.err;
+  pos::attestation vote;
+  ASSERT_TRUE(sim.make_attestation(sim.head, everyone, vote));
+  pos::state at = sim.head;
+  std::string err;
+  ASSERT_TRUE(pos::process_slots(at, sim.head.slot + 1, c, err)) << err;
+  // a block of the next slot takes the vote and its proposer earns by it
+  {
+    pos::state after = at;
+    ASSERT_TRUE(pos::process_attestation(after, vote, c, true, err)) << err;
+    ASSERT_GT(after.rewards_paid, at.rewards_paid);
+  }
+  // the same state with nobody drawn for the slot
+  pos::state nobody = at;
+  nobody.proposer_lookahead[nobody.slot % c.slots_per_epoch] = UINT64_MAX;
+  ASSERT_EQ(pos::get_beacon_proposer_index(nobody, c), UINT64_MAX);
+  const crypto::hash before = nobody.root();
+  ASSERT_FALSE(pos::process_attestation(nobody, vote, c, true, err));
+  ASSERT_EQ(err, "attestation: no validator is drawn for the slot");
+  ASSERT_EQ(nobody.root(), before);
+  ASSERT_EQ(nobody.rewards_paid, at.rewards_paid);
+}
+
+TEST(pos_state, what_is_refused_leaves_the_state_as_it_was)
+{
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  ASSERT_TRUE(sim.run_to_slot(c.start_slot_at_epoch(c.shard_committee_period) + 1)) << sim.err;
+  const crypto::hash root = sim.head.root();
+  const crypto::hash genesis_root = sim.head.genesis_root;
+  std::string err;
+  bool objective = false;
+
+  // two blocks for one slot: the proof holds, with the second signature spoiled it does not
+  pos::proposer_slashing ps;
+  ps.signed_header_1.message.slot = ps.signed_header_2.message.slot = 9;
+  ps.signed_header_1.message.proposer_index = ps.signed_header_2.message.proposer_index = 5;
+  ps.signed_header_1.message.block_root = tag_hash("one");
+  ps.signed_header_2.message.block_root = tag_hash("two");
+  ASSERT_TRUE(pos::bls::sign(sim.sks[5], pos::block_signing_root(ps.signed_header_1.message, c, genesis_root), ps.signed_header_1.signature));
+  ASSERT_TRUE(pos::bls::sign(sim.sks[6], pos::block_signing_root(ps.signed_header_2.message, c, genesis_root), ps.signed_header_2.signature));
+  ASSERT_TRUE(pos::check_proposer_slashing(sim.head, ps, c, false, err, &objective)) << err;
+  ASSERT_FALSE(pos::check_proposer_slashing(sim.head, ps, c, true, err, &objective));
+  ASSERT_TRUE(objective);
+  ASSERT_FALSE(pos::process_proposer_slashing(sim.head, ps, c, true, err));
+  ASSERT_EQ(sim.head.root(), root);
+  ASSERT_FALSE(sim.head.validators()[5].slashed);
+
+  // two votes: the first signature holds, the second does not
+  pos::attester_slashing as;
+  as.attestation_1.attesting_indices = {4, 7, 9};
+  as.attestation_2.attesting_indices = {7, 9, 11};
+  as.attestation_1.data.slot = as.attestation_2.data.slot = 9;
+  as.attestation_1.data.target = as.attestation_2.data.target = pos::checkpoint(1, tag_hash("target"));
+  as.attestation_1.data.beacon_block_root = tag_hash("one");
+  as.attestation_2.data.beacon_block_root = tag_hash("two");
+  const auto sign = [&](pos::indexed_attestation &a, const std::vector<uint64_t> &signers) {
+    std::vector<pos::bls_signature> signatures(signers.size());
+    for (size_t i = 0; i < signers.size(); ++i)
+      if (!pos::bls::sign(sim.sks[signers[i]], pos::attestation_signing_root(a.data, c, genesis_root), signatures[i]))
+        return false;
+    return pos::bls::aggregate_signatures(signatures, a.signature);
+  };
+  ASSERT_TRUE(sign(as.attestation_1, {4, 7, 9}));
+  ASSERT_TRUE(sign(as.attestation_2, {7, 9, 12}));
+  ASSERT_TRUE(pos::check_attester_slashing(sim.head, as, c, false, err, &objective)) << err;
+  ASSERT_FALSE(pos::check_attester_slashing(sim.head, as, c, true, err, &objective));
+  ASSERT_TRUE(objective);
+  ASSERT_FALSE(pos::process_attester_slashing(sim.head, as, c, true, err));
+  ASSERT_EQ(sim.head.root(), root);
+  // a validator that is not known: this state cannot tell whether the proof holds
+  as.attestation_2.attesting_indices = {7, 9, 1000};
+  ASSERT_FALSE(pos::check_attester_slashing(sim.head, as, c, true, err, &objective));
+  ASSERT_FALSE(objective);
+  // a list that is not in rising order: no state can take it
+  as.attestation_2.attesting_indices = {9, 7, 11};
+  ASSERT_FALSE(pos::check_attester_slashing(sim.head, as, c, false, err, &objective));
+  ASSERT_TRUE(objective);
+  // with the right signature both validators that voted twice are slashed, the others are not
+  as.attestation_2.attesting_indices = {7, 9, 11};
+  ASSERT_TRUE(sign(as.attestation_2, {7, 9, 11}));
+  ASSERT_EQ(sim.head.root(), root);
+  pos::state slashed = sim.head;
+  ASSERT_TRUE(pos::process_attester_slashing(slashed, as, c, true, err)) << err;
+  for (uint64_t i: {4, 7, 9, 11})
+    ASSERT_EQ(slashed.validators()[i].slashed, i == 7 || i == 9) << i;
+  // and a second time there is nobody left to slash: for this state, not for every state
+  ASSERT_FALSE(pos::check_attester_slashing(slashed, as, c, true, err, &objective));
+  ASSERT_FALSE(objective);
+  const crypto::hash slashed_root = slashed.root();
+  ASSERT_FALSE(pos::process_attester_slashing(slashed, as, c, true, err));
+  ASSERT_EQ(slashed.root(), slashed_root);
+
+  // an exit with a signature that is not the validator's
+  pos::signed_voluntary_exit e;
+  e.message.epoch = sim.head.current_epoch(c);
+  e.message.validator_index = 3;
+  ASSERT_TRUE(pos::bls::sign(sim.sks[4], pos::voluntary_exit_signing_root(e.message, c, genesis_root), e.signature));
+  ASSERT_TRUE(pos::check_voluntary_exit(sim.head, e, c, false, err, &objective)) << err;
+  ASSERT_FALSE(pos::check_voluntary_exit(sim.head, e, c, true, err, &objective));
+  ASSERT_TRUE(objective);
+  ASSERT_FALSE(pos::process_voluntary_exit(sim.head, e, c, true, err));
+  ASSERT_EQ(sim.head.root(), root);
+  // one that is not due yet: for this state
+  e.message.epoch += 3;
+  ASSERT_TRUE(pos::bls::sign(sim.sks[3], pos::voluntary_exit_signing_root(e.message, c, genesis_root), e.signature));
+  ASSERT_FALSE(pos::check_voluntary_exit(sim.head, e, c, true, err, &objective));
+  ASSERT_FALSE(objective);
+  ASSERT_EQ(sim.head.root(), root);
+}
+
+TEST(pos_fork_choice, a_block_that_nothing_was_built_on_can_be_let_go)
+{
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  {
+    // the block that everything starts from stays, with or without blocks on it
+    store_driver d0(sim);
+    ASSERT_FALSE(d0.fc.has_children(tag_hash("genesis")));
+    ASSERT_FALSE(d0.fc.evict_block(tag_hash("genesis")));
+    ASSERT_TRUE(d0.fc.has_block(tag_hash("genesis")));
+  }
+  store_driver d(sim);
+  while (sim.slot < 10)
+    ASSERT_TRUE(d.step()) << d.err;
+  const crypto::hash parent = sim.head.latest_block_root;
+  sim_block a, b;
+  ASSERT_TRUE(sim.make_block(sim.head, 11, pos::block_body(), a, 0)) << sim.err;
+  ASSERT_TRUE(sim.make_block(sim.head, 11, pos::block_body(), b, 1)) << sim.err;
+  d.tick(11, 100);
+  ASSERT_TRUE(d.add(a)) << d.err;
+  ASSERT_TRUE(d.add(b)) << d.err;
+  ASSERT_EQ(d.fc.proposer_boost_root(), a.info.root);
+  ASSERT_EQ(d.fc.get_head(), a.info.root);
+  ASSERT_TRUE(d.fc.has_children(parent));
+  ASSERT_FALSE(d.fc.has_children(a.info.root));
+  // the committee of the slot votes for the first block; the votes count when the slot is over
+  pos::attestation vote;
+  ASSERT_TRUE(sim.make_attestation(*a.post, everyone, vote));
+  d.tick(12);
+  ASSERT_EQ(d.fc.on_attestation(vote, NULL, d.err), pos::fork_choice::vote_result::accepted) << d.err;
+  const uint64_t stake = 2 * c.min_activation_balance;
+  ASSERT_EQ(d.fc.get_weight(a.info.root), stake);
+  const uint64_t parent_weight = d.fc.get_weight(parent);
+  ASSERT_GE(parent_weight, stake);
+
+  // not: a block that blocks were built on, a block that is not known
+  ASSERT_FALSE(d.fc.evict_block(parent));
+  ASSERT_FALSE(d.fc.evict_block(tag_hash("no block")));
+  const pos::checkpoint justified = d.fc.justified_checkpoint(), finalized = d.fc.finalized_checkpoint();
+  const size_t count = d.fc.block_count();
+  ASSERT_TRUE(d.fc.evict_block(a.info.root));
+  ASSERT_FALSE(d.fc.has_block(a.info.root));
+  ASSERT_EQ(d.fc.block_count(), count - 1);
+  ASSERT_FALSE(d.fc.evict_block(a.info.root));
+  // what the store learned stays, and the head is found among the blocks that are left
+  ASSERT_EQ(d.fc.justified_checkpoint(), justified);
+  ASSERT_EQ(d.fc.finalized_checkpoint(), finalized);
+  ASSERT_EQ(d.fc.get_head(), b.info.root);
+  // The votes for the block go on counting for the blocks below it, as they did while it was
+  // there: letting a block go takes nothing from the chain that it stood on.
+  ASSERT_TRUE(d.fc.was_let_go(a.info.root));
+  ASSERT_EQ(d.fc.get_weight(a.info.root), 0u);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+
+  // the block comes again and is taken like a new one; the votes for it count for it again
+  ASSERT_TRUE(d.fc.on_block(a.info.root, a.info.parent_root, a.info.slot, a.post, d.err)) << d.err;
+  ASSERT_FALSE(d.fc.was_let_go(a.info.root));
+  ASSERT_EQ(d.fc.let_go_count(), 0u);
+  ASSERT_EQ(d.fc.block_count(), count);
+  ASSERT_EQ(d.fc.get_weight(a.info.root), stake);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  ASSERT_EQ(d.fc.get_head(), a.info.root);
+
+  // A block with the boost of its slot: while the slot lasts the boost goes on counting for the
+  // blocks below it, as the votes do, and no other block of the slot gets it.
+  sim_block e, e2;
+  ASSERT_TRUE(sim.make_block(*b.post, 13, pos::block_body(), e)) << sim.err;
+  ASSERT_TRUE(sim.make_block(*b.post, 13, pos::block_body(), e2, 1)) << sim.err;
+  ASSERT_NE(e.info.root, e2.info.root);
+  d.tick(13, 100);
+  ASSERT_TRUE(d.add(e)) << d.err;
+  ASSERT_EQ(d.fc.proposer_boost_root(), e.info.root);
+  const uint64_t boost = d.fc.get_weight(e.info.root);
+  ASSERT_GT(boost, 0u);
+  ASSERT_LT(boost, stake);
+  ASSERT_EQ(d.fc.get_weight(b.info.root), boost);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight + boost);
+  ASSERT_FALSE(d.fc.evict_block(b.info.root));
+  ASSERT_TRUE(d.fc.evict_block(e.info.root));
+  ASSERT_EQ(d.fc.proposer_boost_root(), e.info.root);
+  ASSERT_EQ(d.fc.get_weight(e.info.root), 0u);
+  ASSERT_EQ(d.fc.get_weight(b.info.root), boost);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight + boost);
+  ASSERT_EQ(d.fc.get_head(), a.info.root);
+  ASSERT_TRUE(d.add(e2)) << d.err;
+  ASSERT_TRUE(d.fc.get_node(e2.info.root)->timely);
+  ASSERT_EQ(d.fc.proposer_boost_root(), e.info.root);
+  ASSERT_EQ(d.fc.get_weight(e2.info.root), 0u);
+  ASSERT_EQ(d.fc.get_weight(b.info.root), boost);
+  // the block comes again within the slot: the boost is its own again
+  ASSERT_TRUE(d.add(e)) << d.err;
+  ASSERT_EQ(d.fc.proposer_boost_root(), e.info.root);
+  ASSERT_EQ(d.fc.get_weight(e.info.root), boost);
+  ASSERT_EQ(d.fc.get_weight(b.info.root), boost);
+  ASSERT_TRUE(d.fc.evict_block(e.info.root));
+  // the slot ends, and the boost with it
+  d.tick(14);
+  ASSERT_EQ(d.fc.proposer_boost_root(), crypto::null_hash);
+  ASSERT_EQ(d.fc.get_weight(b.info.root), 0u);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  ASSERT_EQ(d.fc.get_head(), a.info.root);
+}
+
+TEST(pos_fork_choice, votes_for_a_block_that_was_let_go_count_for_the_blocks_below_it)
+{
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  store_driver d(sim);
+  while (sim.slot < 10)
+    ASSERT_TRUE(d.step()) << d.err;
+  const crypto::hash parent = sim.head.latest_block_root;
+  // two blocks on one parent, and a block on the first of them
+  sim_block a, b, a2;
+  ASSERT_TRUE(sim.make_block(sim.head, 11, pos::block_body(), a, 0)) << sim.err;
+  ASSERT_TRUE(sim.make_block(sim.head, 11, pos::block_body(), b, 1)) << sim.err;
+  ASSERT_TRUE(sim.make_block(*a.post, 12, pos::block_body(), a2)) << sim.err;
+  d.tick(11, 100);
+  ASSERT_TRUE(d.add(a)) << d.err;
+  ASSERT_TRUE(d.add(b)) << d.err;
+  d.tick(12, 100);
+  ASSERT_TRUE(d.add(a2)) << d.err;
+  // the committee of slot 12 votes for the upper block
+  pos::attestation vote;
+  ASSERT_TRUE(sim.make_attestation(*a2.post, everyone, vote));
+  d.tick(13);
+  ASSERT_EQ(d.fc.on_attestation(vote, NULL, d.err), pos::fork_choice::vote_result::accepted) << d.err;
+  const uint64_t stake = 2 * c.min_activation_balance;
+  ASSERT_EQ(d.fc.get_weight(a2.info.root), stake);
+  ASSERT_EQ(d.fc.get_weight(a.info.root), stake);
+  ASSERT_EQ(d.fc.get_weight(b.info.root), 0u);
+  const uint64_t parent_weight = d.fc.get_weight(parent);
+  ASSERT_GE(parent_weight, stake);
+  ASSERT_EQ(d.fc.get_head(), a2.info.root);
+
+  // the upper block is let go: its votes count for the block below it, which stays ahead of its sibling
+  ASSERT_TRUE(d.fc.evict_block(a2.info.root));
+  ASSERT_TRUE(d.fc.was_let_go(a2.info.root));
+  ASSERT_EQ(d.fc.get_weight(a2.info.root), 0u);
+  ASSERT_EQ(d.fc.get_weight(a.info.root), stake);
+  ASSERT_EQ(d.fc.get_weight(b.info.root), 0u);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  ASSERT_EQ(d.fc.get_head(), a.info.root);
+  // then the block below it: the votes count for the parent of the two blocks that are gone
+  ASSERT_TRUE(d.fc.evict_block(a.info.root));
+  ASSERT_TRUE(d.fc.was_let_go(a.info.root));
+  ASSERT_EQ(d.fc.let_go_count(), 2u);
+  ASSERT_EQ(d.fc.get_weight(a.info.root), 0u);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  ASSERT_EQ(d.fc.get_head(), b.info.root);
+  // the lower block comes again: the votes for the upper one count for it
+  ASSERT_TRUE(d.fc.on_block(a.info.root, a.info.parent_root, a.info.slot, a.post, d.err)) << d.err;
+  ASSERT_FALSE(d.fc.was_let_go(a.info.root));
+  ASSERT_TRUE(d.fc.was_let_go(a2.info.root));
+  ASSERT_EQ(d.fc.get_weight(a.info.root), stake);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  ASSERT_EQ(d.fc.get_head(), a.info.root);
+  // and the upper one: all is as it was
+  ASSERT_TRUE(d.fc.on_block(a2.info.root, a2.info.parent_root, a2.info.slot, a2.post, d.err)) << d.err;
+  ASSERT_EQ(d.fc.let_go_count(), 0u);
+  ASSERT_EQ(d.fc.get_weight(a2.info.root), stake);
+  ASSERT_EQ(d.fc.get_weight(a.info.root), stake);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  ASSERT_EQ(d.fc.get_head(), a2.info.root);
+
+  // A block that breaks a rule is taken out with what was built on it, and that includes a
+  // block that was let go of before: the votes for such blocks count nowhere.
+  ASSERT_TRUE(d.fc.evict_block(a2.info.root));
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  const std::vector<crypto::hash> removed = d.fc.remove_block(a.info.root);
+  ASSERT_EQ(removed.size(), 1u);
+  ASSERT_EQ(removed[0], a.info.root);
+  ASSERT_FALSE(d.fc.was_let_go(a2.info.root));
+  ASSERT_EQ(d.fc.let_go_count(), 0u);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight - stake);
+  ASSERT_EQ(d.fc.get_head(), b.info.root);
+
+  // the same for a block that is found to break a rule when it comes again after it was let go of
+  pos::state at = *b.post;
+  std::string err;
+  ASSERT_TRUE(pos::process_slots(at, 13, c, err)) << err;
+  ASSERT_TRUE(sim.make_attestation(at, everyone, vote));
+  d.tick(14);
+  ASSERT_EQ(d.fc.on_attestation(vote, NULL, d.err), pos::fork_choice::vote_result::accepted) << d.err;
+  ASSERT_EQ(d.fc.get_weight(b.info.root), stake);
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  ASSERT_TRUE(d.fc.evict_block(b.info.root));
+  ASSERT_TRUE(d.fc.was_let_go(b.info.root));
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight);
+  ASSERT_EQ(d.fc.get_head(), parent);
+  ASSERT_TRUE(d.fc.remove_block(b.info.root).empty());
+  ASSERT_FALSE(d.fc.was_let_go(b.info.root));
+  ASSERT_EQ(d.fc.get_weight(parent), parent_weight - stake);
+  ASSERT_EQ(d.fc.get_head(), parent);
+}
+
+TEST(pos_fork_choice, what_is_remembered_of_blocks_that_were_let_go_is_bounded)
+{
+  // (without signatures: the blocks only have to be there)
+  simulation sim(16, false);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  store_driver d(sim);
+  while (sim.slot < 3)
+    ASSERT_TRUE(d.step()) << d.err;
+  const crypto::hash parent = sim.head.latest_block_root;
+  const pos::state parent_state = sim.head;
+  d.tick(4, 100);
+  const size_t most = 4096, blocks = most + 40;
+  crypto::hash first = crypto::null_hash;
+  for (size_t i = 0; i < blocks; ++i)
+  {
+    sim_block b;
+    ASSERT_TRUE(sim.make_block(parent_state, 4, pos::block_body(), b, i)) << sim.err;
+    ASSERT_TRUE(d.add(b)) << d.err;
+    if (i == 0)
+      first = b.info.root;
+    ASSERT_TRUE(d.fc.evict_block(b.info.root)) << i;
+    ASSERT_EQ(d.fc.let_go_count(), std::min(i + 1, most)) << i;
+    ASSERT_TRUE(d.fc.was_let_go(b.info.root)) << i;
+  }
+  ASSERT_EQ(d.fc.get_head(), parent);
+  // (the first of the blocks had the boost of the slot, and no later one got it)
+  ASSERT_EQ(d.fc.proposer_boost_root(), first);
+  // when the parent goes, nothing is left to remember, and the boost has no place any more
+  ASSERT_EQ(d.fc.remove_block(parent).size(), 1u);
+  ASSERT_EQ(d.fc.let_go_count(), 0u);
+  ASSERT_EQ(d.fc.proposer_boost_root(), crypto::null_hash);
+}
+
+TEST(pos_fork_choice, a_block_that_was_let_go_is_forgotten_when_the_block_below_it_goes)
+{
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  store_driver d(sim);
+  while (sim.slot < 3)
+    ASSERT_TRUE(d.step()) << d.err;
+  // a block beside the chain and a block on it, which is let go of
+  sim_block side, upper;
+  ASSERT_TRUE(sim.make_block(sim.head, 4, pos::block_body(), side, 1)) << sim.err;
+  ASSERT_TRUE(sim.make_block(*side.post, 5, pos::block_body(), upper)) << sim.err;
+  ASSERT_TRUE(d.step()) << d.err;
+  ASSERT_TRUE(d.add(side)) << d.err;
+  ASSERT_TRUE(d.step()) << d.err;
+  ASSERT_TRUE(d.add(upper)) << d.err;
+  ASSERT_NE(d.fc.get_head(), upper.info.root);
+  ASSERT_TRUE(d.fc.evict_block(upper.info.root));
+  ASSERT_TRUE(d.fc.was_let_go(upper.info.root));
+  // the chain goes on until the block beside it is from before the final checkpoint
+  while (d.fc.finalized_checkpoint().epoch < 2)
+  {
+    ASSERT_LT(sim.slot, 12 * c.slots_per_epoch);
+    ASSERT_TRUE(d.step()) << d.err;
+  }
+  ASSERT_TRUE(d.fc.has_block(side.info.root));
+  ASSERT_TRUE(d.fc.was_let_go(upper.info.root));
+  // a block on the head of the chain is let go of as well
+  const crypto::hash head = d.fc.get_head();
+  ASSERT_EQ(head, sim.head.latest_block_root);
+  sim_block twin;
+  ASSERT_TRUE(sim.make_block(sim.head, sim.slot + 1, pos::block_body(), twin, 1)) << sim.err;
+  d.tick(sim.slot + 1, 100);
+  ASSERT_TRUE(d.add(twin)) << d.err;
+  ASSERT_TRUE(d.fc.evict_block(twin.info.root));
+  ASSERT_EQ(d.fc.let_go_count(), 2u);
+  ASSERT_EQ(d.fc.proposer_boost_root(), twin.info.root);
+
+  // What is not on the final checkpoint's chain is forgotten: the block beside the chain, and
+  // with it the place of the block that stood on it. The place of the block that stood on the
+  // head stays, and so does its boost.
+  const std::vector<crypto::hash> removed = d.fc.prune();
+  ASSERT_TRUE(std::find(removed.begin(), removed.end(), side.info.root) != removed.end());
+  ASSERT_FALSE(d.fc.has_block(side.info.root));
+  ASSERT_FALSE(d.fc.was_let_go(upper.info.root));
+  ASSERT_TRUE(d.fc.was_let_go(twin.info.root));
+  ASSERT_EQ(d.fc.let_go_count(), 1u);
+  ASSERT_EQ(d.fc.proposer_boost_root(), twin.info.root);
+  ASSERT_EQ(d.fc.get_head(), head);
+  // The chain goes on. Its own block of that slot comes second and gets no boost; the block of
+  // the slot after it does.
+  ASSERT_TRUE(d.step()) << d.err;
+  ASSERT_EQ(d.fc.get_head(), sim.head.latest_block_root);
+  ASSERT_EQ(d.fc.proposer_boost_root(), twin.info.root);
+  ASSERT_TRUE(d.step()) << d.err;
+  ASSERT_EQ(d.fc.get_head(), sim.head.latest_block_root);
+  ASSERT_EQ(d.fc.proposer_boost_root(), sim.head.latest_block_root);
+}
+
+TEST(pos_fork_choice, a_vote_is_checked_with_what_the_state_of_its_target_says)
+{
+  simulation sim(20);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  store_driver d(sim);
+  const uint64_t stake = c.min_activation_balance;
+  const index_filter nobody = [](uint64_t) { return false; };
+  // The specification checks a vote with the state of the vote's target, which has to be worked
+  // out. Here the committees and the keys come from a state that is there where there is one, and
+  // else only the committees are worked out: they must be the same for every slot of the target's
+  // epoch, with the same keys.
+  size_t compared = 0, not_at_hand = 0;
+  const auto check = [&](const crypto::hash &block, uint64_t epoch) -> std::string {
+    pos::checkpoint target;
+    target.epoch = epoch;
+    target.root = d.fc.get_checkpoint_block(block, epoch);
+    const uint64_t made = d.fc.old_committees_made();
+    pos::fork_choice::vote_context context;
+    if (!d.fc.get_vote_context(block, target, context))
+      return "no committees";
+    not_at_hand += d.fc.old_committees_made() - made;
+    const std::shared_ptr<const pos::state> worked_out = d.fc.get_checkpoint_state(target);
+    if (!worked_out)
+      return "no state for the target";
+    if (!(context.keys->genesis_root == worked_out->genesis_root))
+      return "the two states are of different chains";
+    if (context.committees->epoch != epoch)
+      return "the committees are of another epoch";
+    for (uint64_t slot = c.start_slot_at_epoch(epoch); slot < c.start_slot_at_epoch(epoch + 1); ++slot)
+    {
+      size_t first, last;
+      context.committees->slot_range(slot, first, last);
+      const std::vector<uint64_t> one(context.committees->shuffled.begin() + first, context.committees->shuffled.begin() + last);
+      std::vector<uint64_t> other;
+      if (!pos::get_beacon_committee(*worked_out, slot, c, other))
+        return "no committee for slot " + std::to_string(slot);
+      if (one != other)
+        return "the committees of slot " + std::to_string(slot) + " differ";
+      for (uint64_t v: one)
+        if (v >= context.keys->validators().size() || !(context.keys->validators()[v].pubkey == worked_out->validators()[v].pubkey))
+          return "the keys of validator " + std::to_string(v) + " differ";
+    }
+    ++compared;
+    return "";
+  };
+  // a slot with whatever the body holds, and the checks for the votes of the head's epoch and of the next one
+  const auto step = [&](const index_filter &online, const pos::block_body &body) -> std::string {
+    const size_t n = sim.blocks.size();
+    if (!sim.step(online, body))
+      return sim.err;
+    d.tick(sim.slot, 100);
+    if (sim.blocks.size() != n && !d.add(sim.blocks.back()))
+      return d.err;
+    const crypto::hash head = sim.head.latest_block_root;
+    const uint64_t epoch = c.epoch_at_slot(sim.slot);
+    const std::string now = check(head, epoch);
+    if (!now.empty())
+      return now;
+    // (a block of the last epoch but one is too old for the votes of the next epoch)
+    if (c.epoch_at_slot(sim.head.latest_block_slot) + 1 < epoch + 1)
+      return "";
+    return check(head, epoch + 1);
+  };
+
+  // The set of validators changes on the way: two join, one leaves, and one is offline, so that
+  // slots stay empty. The first slot of three epochs stays empty as well: the votes of such an
+  // epoch have a block of the epoch before as their target.
+  const uint64_t leaver = 2, absent = 9;
+  bool deposits_sent = false, exit_sent = false;
+  size_t first_slots_empty = 0;
+  const uint64_t last_epoch = 16;
+  while (sim.slot < c.start_slot_at_epoch(last_epoch))
+  {
+    const uint64_t next_slot = sim.slot + 1, next_epoch = c.epoch_at_slot(next_slot);
+    uint64_t skipped = absent;
+    if (next_slot == c.start_slot_at_epoch(next_epoch) && (next_epoch == 6 || next_epoch == 10 || next_epoch == 13))
+    {
+      pos::state at = sim.head;
+      std::string err;
+      ASSERT_TRUE(pos::process_slots(at, next_slot, c, err)) << err;
+      skipped = pos::get_beacon_proposer_index(at, c);
+    }
+    const index_filter online = [&](uint64_t i) { return i != absent && i != skipped; };
+    pos::block_body body;
+    if (!deposits_sent && next_slot >= 5)
+    {
+      body.deposits.push_back(sim.make_deposit(16, stake));
+      body.deposits.push_back(sim.make_deposit(17, stake));
+    }
+    if (!exit_sent && next_epoch >= c.shard_committee_period)
+    {
+      pos::signed_voluntary_exit exit;
+      exit.message.epoch = c.shard_committee_period;
+      exit.message.validator_index = leaver;
+      ASSERT_TRUE(pos::bls::sign(sim.sks[leaver], pos::voluntary_exit_signing_root(exit.message, c, sim.head.genesis_root), exit.signature));
+      body.voluntary_exits.push_back(exit);
+    }
+    const size_t n = sim.blocks.size();
+    ASSERT_EQ(step(online, body), "") << "slot " << sim.slot;
+    if (sim.blocks.size() != n)
+    {
+      deposits_sent = deposits_sent || !body.deposits.empty();
+      exit_sent = exit_sent || !body.voluntary_exits.empty();
+    }
+    else if (next_slot == c.start_slot_at_epoch(next_epoch))
+      ++first_slots_empty;
+  }
+  ASSERT_EQ(not_at_hand, 0u);
+  ASSERT_GT(sim.empty_slots, 0u);
+  ASSERT_GE(first_slots_empty, 3u);
+  // (the test is about a set of validators that changes: it did)
+  const uint64_t now_epoch = c.epoch_at_slot(sim.slot);
+  ASSERT_EQ(sim.head.validators().size(), 18u);
+  ASSERT_LE(sim.head.validators()[16].activation_epoch, now_epoch);
+  ASSERT_LE(sim.head.validators()[17].activation_epoch, now_epoch);
+  ASSERT_LE(sim.head.validators()[leaver].exit_epoch, now_epoch);
+  ASSERT_GT(sim.head.finalized_checkpoint.epoch, 8u);
+
+  // No block for more than two epochs. A vote of the third epoch that names the old head: no
+  // state that is there knows the committees of that epoch.
+  const crypto::hash old_head = sim.head.latest_block_root;
+  const uint64_t old_epoch = c.epoch_at_slot(sim.head.latest_block_slot);
+  for (uint64_t i = 0; i < 2 * c.slots_per_epoch + 3; ++i)
+  {
+    ASSERT_TRUE(sim.step(nobody)) << sim.err;
+    d.tick(sim.slot, 100);
+  }
+  const uint64_t far_epoch = c.epoch_at_slot(sim.slot);
+  ASSERT_GE(far_epoch, old_epoch + 2);
+  ASSERT_EQ(sim.head.latest_block_root, old_head);
+  ASSERT_EQ(check(old_head, old_epoch + 1), "");
+  ASSERT_EQ(not_at_hand, 0u);
+  ASSERT_EQ(d.fc.old_committees_kept(), 0u);
+  ASSERT_EQ(check(old_head, far_epoch), "");
+  ASSERT_EQ(not_at_hand, 1u);
+  // (worked out once, and kept)
+  ASSERT_EQ(check(old_head, far_epoch), "");
+  ASSERT_EQ(not_at_hand, 1u);
+  ASSERT_EQ(d.fc.old_committees_kept(), 1u);
+  // A block comes at last. A vote for it has the old head as its target, and the state after
+  // the new block serves.
+  const size_t before = compared;
+  ASSERT_EQ(step(everyone, pos::block_body()), "") << "slot " << sim.slot;
+  ASSERT_NE(sim.head.latest_block_root, old_head);
+  ASSERT_EQ(c.epoch_at_slot(sim.slot), far_epoch);
+  ASSERT_EQ(d.fc.get_checkpoint_block(sim.head.latest_block_root, far_epoch), old_head);
+  ASSERT_EQ(compared, before + 2);
+  ASSERT_EQ(not_at_hand, 1u);
+  // what was worked out for the old head stays as long as votes for it can come
+  ASSERT_EQ(d.fc.old_committees_kept(), 1u);
+  ASSERT_EQ(check(old_head, far_epoch), "");
+  ASSERT_EQ(not_at_hand, 1u);
+  // and goes with it, once the chain is final beyond it
+  while (d.fc.finalized_checkpoint().epoch <= far_epoch && sim.slot < c.start_slot_at_epoch(far_epoch + 8))
+    ASSERT_EQ(step(everyone, pos::block_body()), "") << "slot " << sim.slot;
+  ASSERT_GT(d.fc.finalized_checkpoint().epoch, far_epoch);
+  ASSERT_FALSE(d.fc.prune().empty());
+  ASSERT_FALSE(d.fc.has_block(old_head));
+  ASSERT_EQ(d.fc.old_committees_kept(), 0u);
+}
+
+TEST(pos_state, committees_of_a_later_epoch_without_a_block_until_then)
+{
+  // On a chain whose set of validators changes all the time, for the state after every block and
+  // for epochs up to far beyond it: the committees that the short way gives are those of the
+  // state that moves there with all that the rules do on the way, and the state after the block
+  // has the keys of everybody in them.
+  simulation sim(24, false);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  const std::set<uint64_t> offline = {3, 11};
+  size_t compared = 0, joined = 0, became_active = 0, left = 0;
+  const auto compare = [&](const pos::state &s) -> std::string {
+    pos::state full = s;
+    std::string err;
+    const uint64_t epoch = s.current_epoch(c);
+    std::vector<uint64_t> next_active = pos::get_active_validator_indices(s, epoch + 1);
+    for (uint64_t later: {epoch, epoch + 1, epoch + 2, epoch + 3, epoch + 4, epoch + 7, epoch + 12, epoch + 40})
+    {
+      const uint64_t start_slot = c.start_slot_at_epoch(later);
+      if (start_slot > full.slot && !pos::process_slots(full, start_slot, c, err))
+        return err;
+      const std::shared_ptr<const pos::epoch_committees> expected = full.committees(later, c);
+      const std::shared_ptr<const pos::epoch_committees> found = pos::get_committees_without_blocks(s, later, c);
+      if (!expected || !found)
+        return "no committees for epoch " + std::to_string(later);
+      if (found->epoch != later || expected->epoch != later || found->slots_per_epoch != expected->slots_per_epoch || !(found->seed == expected->seed) || found->shuffled != expected->shuffled)
+        return "the committees of epoch " + std::to_string(later) + " differ";
+      for (uint64_t v: found->shuffled)
+        if (v >= s.validators().size() || !(s.validators()[v].pubkey == full.validators()[v].pubkey))
+          return "the state after the block does not have the key of validator " + std::to_string(v);
+      ++compared;
+      // what the epochs without a block changed
+      const std::vector<uint64_t> active = pos::get_active_validator_indices(full, later);
+      joined += full.validators().size() > s.validators().size();
+      if (later > epoch + 1)
+      {
+        became_active += !std::includes(next_active.begin(), next_active.end(), active.begin(), active.end());
+        left += !std::includes(active.begin(), active.end(), next_active.begin(), next_active.end());
+      }
+    }
+    return "";
+  };
+  ASSERT_EQ(compare(sim.head), "");
+  size_t next_deposit = 16;
+  uint64_t next_exit = 0;
+  while (sim.slot < c.start_slot_at_epoch(20))
+  {
+    const uint64_t next_slot = sim.slot + 1;
+    pos::block_body body;
+    // a deposit in every fifth slot, and an exit in every second epoch once validators may leave
+    if (next_deposit < 24 && next_slot % 5 == 0)
+      body.deposits.push_back(sim.make_deposit(next_deposit, c.min_activation_balance));
+    const uint64_t next_epoch = c.epoch_at_slot(next_slot);
+    if (next_epoch >= c.shard_committee_period && next_slot % (2 * c.slots_per_epoch) == 3 && next_exit < 3)
+    {
+      pos::signed_voluntary_exit exit = pos::signed_voluntary_exit();
+      exit.message.epoch = c.shard_committee_period;
+      exit.message.validator_index = next_exit;
+      body.voluntary_exits.push_back(exit);
+    }
+    const size_t n = sim.blocks.size();
+    ASSERT_TRUE(sim.step([&](uint64_t i) { return offline.count(i) == 0; }, body)) << sim.err;
+    if (sim.blocks.size() == n)
+      continue;
+    next_deposit += body.deposits.size();
+    next_exit += body.voluntary_exits.size();
+    ASSERT_EQ(compare(sim.head), "") << "slot " << sim.slot;
+  }
+  ASSERT_EQ(next_deposit, 24u);
+  ASSERT_EQ(next_exit, 3u);
+  ASSERT_GT(sim.blocks.size(), 120u);
+  ASSERT_EQ(compared, 8 * (sim.blocks.size() + 1));
+  // (the test is about epochs without a block in which the set of validators changes: it did)
+  ASSERT_GT(joined, 20u);
+  ASSERT_GT(became_active, 20u);
+  ASSERT_GT(left, 20u);
+  // an epoch that is over for longer than the rules look back has no committees any more
+  ASSERT_TRUE(pos::get_committees_without_blocks(sim.head, sim.head.current_epoch(c) - 1, c) != nullptr);
+  ASSERT_TRUE(pos::get_committees_without_blocks(sim.head, sim.head.current_epoch(c) - 2, c) == nullptr);
+
+  // a vote's bits are read with the committees of its own epoch and with no others
+  pos::attestation vote;
+  ASSERT_TRUE(sim.make_attestation(sim.head, everyone, vote));
+  const std::shared_ptr<const pos::epoch_committees> own = pos::get_committees_without_blocks(sim.head, sim.head.current_epoch(c), c);
+  const std::shared_ptr<const pos::epoch_committees> next = pos::get_committees_without_blocks(sim.head, sim.head.current_epoch(c) + 1, c);
+  ASSERT_TRUE(own != nullptr && next != nullptr);
+  ASSERT_EQ(own->shuffled.size(), next->shuffled.size());
+  std::vector<uint64_t> voters, by_state;
+  ASSERT_TRUE(pos::get_attesting_indices(*own, vote, voters));
+  ASSERT_TRUE(pos::get_attesting_indices(sim.head, vote, c, by_state));
+  ASSERT_EQ(voters, by_state);
+  ASSERT_FALSE(pos::get_attesting_indices(*next, vote, voters));
+}
+
+TEST(pos_fork_choice, the_only_block_that_taught_a_checkpoint_is_not_let_go)
+{
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  store_driver d(sim);
+  // The chain goes on until a block brings the votes that make its own epoch justified. Of all
+  // blocks only this one knows the new checkpoint (as the one that it would justify), and nothing
+  // is built on it yet.
+  crypto::hash teacher = crypto::null_hash;
+  uint64_t epoch = 0;
+  while (sim.slot < 6 * c.slots_per_epoch && teacher == crypto::null_hash)
+  {
+    const size_t n = sim.blocks.size();
+    ASSERT_TRUE(d.step()) << d.err;
+    if (sim.blocks.size() == n)
+      continue;
+    const sim_block &b = sim.blocks.back();
+    const pos::fork_choice::node *node = d.fc.get_node(b.info.root), *parent = d.fc.get_node(b.info.parent_root);
+    ASSERT_TRUE(node != NULL && parent != NULL);
+    if (node->unrealized_justification.epoch == c.epoch_at_slot(b.info.slot) && node->unrealized_justification.epoch > parent->unrealized_justification.epoch
+        && node->unrealized_justification.epoch > d.fc.justified_checkpoint().epoch)
+    {
+      teacher = b.info.root;
+      epoch = node->unrealized_justification.epoch;
+    }
+  }
+  ASSERT_NE(teacher, crypto::null_hash);
+  ASSERT_GE(sim.blocks.size(), 2u);
+  const sim_block first = sim.blocks.back();
+  const sim_block &before = sim.blocks[sim.blocks.size() - 2];
+  ASSERT_EQ(first.info.root, teacher);
+  ASSERT_EQ(first.info.parent_root, before.info.root);
+  ASSERT_NE(d.fc.justified_checkpoint().root, teacher);
+  ASSERT_FALSE(d.fc.has_children(teacher));
+
+  // It is not the block of a checkpoint and nothing was built on it: what it taught keeps it.
+  ASSERT_FALSE(d.fc.evict_block(teacher));
+  ASSERT_TRUE(d.fc.has_block(teacher));
+  // A second block for the slot with the same votes knows the checkpoint as well: one of the two
+  // can go, the other one is the only one again.
+  sim_block twin;
+  ASSERT_TRUE(sim.make_block(*before.post, first.info.slot, *first.body, twin, 1)) << sim.err;
+  ASSERT_TRUE(d.add(twin)) << d.err;
+  ASSERT_EQ(d.fc.get_node(twin.info.root)->unrealized_justification.epoch, epoch);
+  ASSERT_TRUE(d.fc.evict_block(twin.info.root));
+  ASSERT_FALSE(d.fc.evict_block(teacher));
+  ASSERT_TRUE(d.fc.has_block(teacher));
+
+  // A third block for the slot, without the votes, turns out to break a rule and is taken out, and
+  // the checkpoints are worked out again from the blocks that are there. When the next epoch
+  // starts, the store's justified checkpoint is the one that the votes made: as it is for a node
+  // that never let a block go.
+  sim_block bare;
+  ASSERT_TRUE(sim.make_block(*before.post, first.info.slot, pos::block_body(), bare, 2)) << sim.err;
+  ASSERT_TRUE(d.add(bare)) << d.err;
+  ASSERT_LT(d.fc.get_node(bare.info.root)->unrealized_justification.epoch, epoch);
+  ASSERT_TRUE(d.fc.evict_block(bare.info.root));
+  ASSERT_TRUE(d.add(bare)) << d.err;
+  const pos::checkpoint justified = d.fc.justified_checkpoint();
+  ASSERT_LT(justified.epoch, epoch);
+  ASSERT_EQ(d.fc.remove_block(bare.info.root).size(), 1u);
+  ASSERT_EQ(d.fc.justified_checkpoint(), justified);
+  d.tick((epoch + 1) * c.slots_per_epoch);
+  ASSERT_EQ(d.fc.justified_checkpoint().epoch, epoch);
+  ASSERT_EQ(d.fc.get_head(), teacher);
+}
+
+TEST(pos_fork_choice, the_boost_of_a_very_large_stake_does_not_overflow)
+{
+  simulation sim(16);
+  const pos::config &c = sim.c;
+  sim.start(16, c.min_activation_balance);
+  sim_block b;
+  ASSERT_TRUE(sim.make_block(sim.head, 1, pos::block_body(), b)) << sim.err;
+  // A stake of about half the largest supply that a network's rules can have. (Only very many
+  // validators can have this much together. The test gives it to 16, and only in the state
+  // that the store weighs votes with, so that no rule runs on a balance that no rule can make.)
+  const uint64_t large = UINT64_C(300000000000000000);
+  ASSERT_LT(16 * large, c.max_supply);
+  pos::state anchor = sim.head;
+  for (size_t i = 0; i < 16; ++i)
+    anchor.validators_mut()[i].effective_balance = large;
+  pos::fork_choice fc(c);
+  fc.init(anchor.latest_block_root, std::make_shared<pos::state>(anchor), GENESIS_TIME * 1000);
+  fc.on_tick(fc.slot_start_ms(1) + 100);
+  std::string err;
+  ASSERT_TRUE(fc.on_block(b.info.root, b.info.parent_root, b.info.slot, b.post, err)) << err;
+  ASSERT_EQ(fc.proposer_boost_root(), b.info.root);
+  // the boost is 40% of one slot's share of the stake: the product of the two is more than a
+  // 64-bit number holds
+  const uint64_t committee_weight = 16 * large / c.slots_per_epoch;
+  ASSERT_GT(committee_weight, UINT64_MAX / c.proposer_score_boost);
+  ASSERT_EQ(committee_weight % 100, 0u);
+  ASSERT_EQ(fc.get_weight(b.info.root), committee_weight / 100 * c.proposer_score_boost);
 }

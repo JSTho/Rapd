@@ -93,8 +93,9 @@ namespace pos
     uint64_t slot_start_ms(uint64_t slot) const;
 
     // The checks on a block that need no state transition: its parent is known, it is not from
-    // the future and it descends from the final checkpoint.
-    bool check_block(const crypto::hash &parent_root, uint64_t slot, std::string &err) const;
+    // the future and it descends from the final checkpoint. `started`: the caller sees to the
+    // block's place in time itself (the clock will be at the block's slot before it is taken in).
+    bool check_block(const crypto::hash &parent_root, uint64_t slot, std::string &err, bool started = false) const;
     // Takes in a block whose state transition succeeded. post_state is the state after it.
     bool on_block(const crypto::hash &root, const crypto::hash &parent_root, uint64_t slot, const std::shared_ptr<const state> &post_state, std::string &err);
     // Takes in a vote. `including_block` is the block that carries it, or NULL for a vote from the
@@ -110,12 +111,32 @@ namespace pos
 
     // null before init()
     crypto::hash get_head() const;
-
     bool has_block(const crypto::hash &root) const { return m_nodes.count(root) != 0; }
     const node *get_node(const crypto::hash &root) const;
     std::shared_ptr<const state> get_state(const crypto::hash &root) const;
     // the state of the checkpoint's block moved to the start of the checkpoint's epoch
     std::shared_ptr<const state> get_checkpoint_state(const checkpoint &cp) const;
+    // What a vote for a known block with a target on that block's chain is checked with: the
+    // committees of the target's epoch, and a state that has the keys of their members.
+    struct vote_context
+    {
+      std::shared_ptr<const epoch_committees> committees;
+      std::shared_ptr<const state> keys;
+    };
+    // The specification takes both from the state of the vote's target. The committees of an
+    // epoch and the keys are the same in every state of a chain from the epoch before on
+    // (whatever changes the set of validators takes effect later than that), so where the
+    // target's block or the block that the vote names is of the target's epoch or of the one
+    // before, the state after that block serves, which is there already. Only for a vote that
+    // names a block from before that as the head of its chain the committees have to be worked
+    // out, over all the epochs since. Validators send such votes while no block comes for more
+    // than an epoch. It is done once for each target, and the result is kept.
+    bool get_vote_context(const crypto::hash &block_root, const checkpoint &target, vote_context &context) const;
+    // How often committees were worked out for votes that name old blocks, what work that was (in
+    // checks of a signature, roughly, and rather too high than too low), and how many are kept.
+    uint64_t old_committees_made() const { return m_old_committees_made; }
+    uint64_t old_committees_work() const { return m_old_committees_work; }
+    size_t old_committees_kept() const { return m_old_committees.size(); }
     const checkpoint &justified_checkpoint() const { return m_justified_checkpoint; }
     const checkpoint &finalized_checkpoint() const { return m_finalized_checkpoint; }
     const crypto::hash &proposer_boost_root() const { return m_proposer_boost_root; }
@@ -124,6 +145,8 @@ namespace pos
     // the block of the chain of `root` that the epoch starts from
     crypto::hash get_checkpoint_block(const crypto::hash &root, uint64_t epoch) const;
     bool is_ancestor(const crypto::hash &root, const crypto::hash &ancestor) const;
+    // whether a known block was built on this one
+    bool has_children(const crypto::hash &root) const;
     // the weight of the block as the head search sees it
     uint64_t get_weight(const crypto::hash &root) const;
     size_t block_count() const { return m_nodes.size(); }
@@ -132,6 +155,15 @@ namespace pos
     // Forgets a block and its descendants (the block broke a rule that only shows when its
     // transactions are checked) and what the store learned from them. Returns the forgotten blocks.
     std::vector<crypto::hash> remove_block(const crypto::hash &root);
+    // Lets go of a block that nothing was built on, to save its room. The votes for it stay: they
+    // go on counting for the blocks below it, and for the block itself again if it comes again.
+    // False if the block is not known, has a block built on it, is the block of one of the
+    // store's checkpoints or is the only block that the store knows one of its checkpoints from
+    // (what the store learned is never lost by letting a block go).
+    bool evict_block(const crypto::hash &root);
+    // whether the block was let go of and has not come again, and how many such blocks are remembered
+    bool was_let_go(const crypto::hash &root) const { return m_let_go.count(root) != 0; }
+    size_t let_go_count() const { return m_let_go.size(); }
     // Forgets everything that does not descend from the final checkpoint. Returns the forgotten
     // blocks. Only to be called once the final checkpoint's block is part of the checked chain:
     // after this the final checkpoint cannot be taken back.
@@ -147,6 +179,8 @@ namespace pos
     // every block, parents before children
     std::vector<const node*> sorted_nodes() const;
     void compute_weights(const std::vector<const node*> &sorted, std::unordered_map<crypto::hash, uint64_t> &weights) const;
+    void clean_let_go();
+    void clean_worked_out();
     void compute_viable(const std::vector<const node*> &sorted, std::unordered_set<crypto::hash> &viable) const;
 
     const config m_config;
@@ -161,6 +195,20 @@ namespace pos
     std::unordered_set<uint64_t> m_equivocating_indices;
     std::unordered_map<crypto::hash, node> m_nodes;
     mutable std::map<checkpoint, std::shared_ptr<const state>> m_checkpoint_states;
+    // the committees of targets that are old blocks, see get_vote_context
+    mutable std::map<checkpoint, std::shared_ptr<const epoch_committees>> m_old_committees;
+    mutable size_t m_old_committees_size;       // see committees_size()
+    mutable uint64_t m_old_committees_made;
+    mutable uint64_t m_old_committees_work;
     std::vector<latest_message> m_latest_messages;   // by validator index
+    // The blocks that were let go of (evict_block) and have not come again, with the place they
+    // had: a vote for such a block counts for the blocks below it as it did while the block was
+    // there.
+    struct let_go_block
+    {
+      crypto::hash parent_root;
+      uint64_t slot;
+    };
+    std::unordered_map<crypto::hash, let_go_block> m_let_go;
   };
 }

@@ -28,9 +28,12 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
@@ -123,6 +126,22 @@ namespace pos
     END_SERIALIZE()
   };
 
+  // The attestation of one member of a slot's committee, the form in which votes travel between
+  // nodes. It names the validator, so that a node can check the signature before it does any
+  // other work for the vote.
+  struct single_attestation
+  {
+    uint64_t attester_index;
+    attestation_data data;
+    bls_signature signature;
+
+    BEGIN_SERIALIZE_OBJECT()
+      VARINT_FIELD(attester_index)
+      FIELD(data)
+      FIELD(signature)
+    END_SERIALIZE()
+  };
+
   // The same with the validators named by their index, the form that proves a slashable vote.
   struct indexed_attestation
   {
@@ -131,7 +150,8 @@ namespace pos
     bls_signature signature;
 
     BEGIN_SERIALIZE_OBJECT()
-      FIELD(attesting_indices)
+      // (a vote names validators of one slot, so the list can be no longer than a slot's committee)
+      CONTAINER_FIELD_CAPPED(attesting_indices, MAX_VALIDATORS_PER_SLOT)
       FIELD(data)
       FIELD(signature)
     END_SERIALIZE()
@@ -348,11 +368,11 @@ namespace pos
 
     BEGIN_SERIALIZE_OBJECT()
       FIELD(randao_reveal)
-      FIELD(proposer_slashings)
-      FIELD(attester_slashings)
-      FIELD(attestations)
-      FIELD(deposits)
-      FIELD(voluntary_exits)
+      CONTAINER_FIELD_CAPPED(proposer_slashings, MAX_OPERATIONS_PER_BLOCK)
+      CONTAINER_FIELD_CAPPED(attester_slashings, MAX_OPERATIONS_PER_BLOCK)
+      CONTAINER_FIELD_CAPPED(attestations, MAX_OPERATIONS_PER_BLOCK)
+      CONTAINER_FIELD_CAPPED(deposits, MAX_DEPOSITS_PER_BLOCK)
+      CONTAINER_FIELD_CAPPED(voluntary_exits, MAX_OPERATIONS_PER_BLOCK)
     END_SERIALIZE()
   };
 
@@ -391,4 +411,182 @@ namespace pos
   private:
     std::shared_ptr<std::vector<T>> m_data;
   };
+
+  // A queue whose copies share their entries. The deposits that wait to be taken in are part of
+  // every state, a node keeps a state for every block that is not final yet, and anybody can
+  // make the queue long with small deposits: a copy must not cost what the queue holds. The
+  // entries are kept in blocks of SHARED_QUEUE_BLOCK; a block that more than one queue refers to
+  // is never changed, so a copy is as many pointers as there are blocks.
+  const size_t SHARED_QUEUE_BLOCK = 128;
+
+  template<typename T>
+  class shared_queue
+  {
+  public:
+    class const_iterator
+    {
+    public:
+      typedef std::forward_iterator_tag iterator_category;
+      typedef T value_type;
+      typedef std::ptrdiff_t difference_type;
+      typedef const T *pointer;
+      typedef const T &reference;
+
+      const_iterator(): m_queue(NULL), m_block(0), m_offset(0) {}
+      const T &operator*() const { return (*m_queue->m_blocks[m_block])[m_offset]; }
+      const T *operator->() const { return &**this; }
+      const_iterator &operator++()
+      {
+        if (++m_offset >= m_queue->m_blocks[m_block]->size())
+        {
+          ++m_block;
+          m_offset = 0;
+        }
+        return *this;
+      }
+      const_iterator operator++(int) { const_iterator i = *this; ++*this; return i; }
+      bool operator==(const const_iterator &o) const { return m_queue == o.m_queue && m_block == o.m_block && m_offset == o.m_offset; }
+      bool operator!=(const const_iterator &o) const { return !(*this == o); }
+
+    private:
+      friend class shared_queue;
+      const_iterator(const shared_queue *q, size_t block, size_t offset): m_queue(q), m_block(block), m_offset(offset) {}
+      const shared_queue *m_queue;
+      size_t m_block;
+      size_t m_offset;
+    };
+
+    shared_queue(): m_first(0), m_size(0) {}
+    shared_queue(const shared_queue &) = default;
+    shared_queue &operator=(const shared_queue &) = default;
+    // (a queue that was moved from is an empty queue)
+    shared_queue(shared_queue &&o) noexcept: m_blocks(std::move(o.m_blocks)), m_first(o.m_first), m_size(o.m_size) { o.clear(); }
+    shared_queue &operator=(shared_queue &&o) noexcept
+    {
+      if (this != &o)
+      {
+        m_blocks = std::move(o.m_blocks);
+        m_first = o.m_first;
+        m_size = o.m_size;
+        o.clear();
+      }
+      return *this;
+    }
+
+    size_t size() const { return m_size; }
+    bool empty() const { return m_size == 0; }
+    // how many blocks of entries the queue refers to: what a copy of it costs
+    size_t block_count() const { return m_blocks.size(); }
+    const_iterator begin() const { return m_size == 0 ? end() : const_iterator(this, 0, m_first); }
+    const_iterator end() const { return const_iterator(this, m_blocks.size(), 0); }
+
+    const T &operator[](size_t i) const
+    {
+      i += m_first;
+      size_t block = 0;
+      while (i >= m_blocks[block]->size())
+        i -= m_blocks[block++]->size();
+      return (*m_blocks[block])[i];
+    }
+
+    void clear()
+    {
+      m_blocks.clear();
+      m_first = 0;
+      m_size = 0;
+    }
+
+    void push_back(const T &v)
+    {
+      if (m_blocks.empty() || m_blocks.back()->size() >= SHARED_QUEUE_BLOCK)
+      {
+        m_blocks.push_back(std::make_shared<std::vector<T>>());
+        m_blocks.back()->reserve(SHARED_QUEUE_BLOCK);
+      }
+      else if (m_blocks.back().use_count() != 1)
+      {
+        // another queue refers to the last block as it is: this queue goes on with a copy of it
+        std::shared_ptr<std::vector<T>> copy = std::make_shared<std::vector<T>>();
+        copy->reserve(SHARED_QUEUE_BLOCK);
+        copy->assign(m_blocks.back()->begin(), m_blocks.back()->end());
+        m_blocks.back() = std::move(copy);
+      }
+      m_blocks.back()->push_back(v);
+      ++m_size;
+    }
+
+    // takes the first n entries out (all of them if there are no more than n)
+    void pop_front(size_t n)
+    {
+      if (n >= m_size)
+      {
+        clear();
+        return;
+      }
+      m_size -= n;
+      m_first += n;
+      size_t gone = 0;
+      while (m_first >= m_blocks[gone]->size())
+        m_first -= m_blocks[gone++]->size();
+      m_blocks.erase(m_blocks.begin(), m_blocks.begin() + gone);
+    }
+
+    std::vector<T> to_vector() const { return std::vector<T>(begin(), end()); }
+
+  private:
+    friend class const_iterator;
+    // every block but the last holds SHARED_QUEUE_BLOCK entries, none is empty, and the first
+    // m_first entries of the first block are not part of the queue any more
+    std::vector<std::shared_ptr<std::vector<T>>> m_blocks;
+    size_t m_first;
+    size_t m_size;
+  };
+}
+
+// A shared queue is stored like a vector of its entries.
+template <template <bool> class Archive, typename T>
+bool do_serialize(Archive<false> &ar, pos::shared_queue<T> &q)
+{
+  size_t cnt;
+  ar.begin_array(cnt);
+  if (!ar.good())
+    return false;
+  q.clear();
+  // very basic sanity check, as for the other containers: every entry takes at least a byte
+  if (ar.remaining_bytes() < cnt)
+  {
+    ar.set_fail();
+    return false;
+  }
+  for (size_t i = 0; i < cnt; ++i)
+  {
+    if (i > 0)
+      ar.delimit_array();
+    T e;
+    if (!::serialization::detail::serialize_container_element(ar, e) || !ar.good())
+      return false;
+    q.push_back(e);
+  }
+  ar.end_array();
+  return ar.good();
+}
+
+template <template <bool> class Archive, typename T>
+bool do_serialize(Archive<true> &ar, pos::shared_queue<T> &q)
+{
+  size_t cnt = q.size();
+  ar.begin_array(cnt);
+  bool first = true;
+  for (const T &e: q)
+  {
+    if (!ar.good())
+      return false;
+    if (!first)
+      ar.delimit_array();
+    first = false;
+    if (!::serialization::detail::serialize_container_element(ar, const_cast<T&>(e)) || !ar.good())
+      return false;
+  }
+  ar.end_array();
+  return ar.good();
 }

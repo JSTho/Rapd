@@ -98,13 +98,11 @@ namespace pos
 
 namespace std
 {
+  // With random numbers of this process in it. Keys are the choice of those who deposit, and they stay
+  // in the registry: with a hash that anybody can work out, many keys could be chosen that all meet in
+  // one place of a table, which would be slow from then on.
   template<> struct hash<pos::bls_public_key>
   {
-    size_t operator()(const pos::bls_public_key &k) const
-    {
-      size_t h;
-      memcpy(&h, k.data + 16, sizeof(h));
-      return h;
-    }
+    size_t operator()(const pos::bls_public_key &k) const;
   };
 }

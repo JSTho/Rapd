@@ -90,11 +90,11 @@ namespace pos
     }
 
     // Credits newly made coins. Not in Ethereum, which has no supply limit: a reward that would
-    // lift the coins in existence above the limit is cut down to what is left below it.
+    // lift the count of coins issued above the limit is cut down to what is left below it.
     void pay_reward(state &s, uint64_t index, uint64_t amount, const config &c)
     {
-      const uint64_t in_existence = s.genesis_supply + s.rewards_paid;
-      const uint64_t room = in_existence >= c.max_supply ? 0 : c.max_supply - in_existence;
+      const uint64_t issued = s.genesis_supply + s.rewards_paid;
+      const uint64_t room = issued >= c.max_supply ? 0 : c.max_supply - issued;
       if (amount > room)
         amount = room;
       s.balances[index] += amount;
@@ -454,45 +454,60 @@ namespace pos
   bool get_attesting_indices(const state &s, const attestation &a, const config &c, std::vector<uint64_t> &indices)
   {
     const std::shared_ptr<const epoch_committees> ec = s.committees(c.epoch_at_slot(a.data.slot), c);
-    if (!ec)
+    return ec && get_attesting_indices(*ec, a, indices);
+  }
+
+  bool get_attesting_indices(const epoch_committees &committees, const attestation &a, std::vector<uint64_t> &indices)
+  {
+    if (a.data.slot / committees.slots_per_epoch != committees.epoch)
       return false;
     size_t first, last;
-    ec->slot_range(a.data.slot, first, last);
+    committees.slot_range(a.data.slot, first, last);
     // Bitfield length matches total number of participants
     if (!a.aggregation_bits.well_formed() || a.aggregation_bits.count != last - first)
       return false;
     indices.clear();
     for (size_t i = first; i < last; ++i)
       if (a.aggregation_bits.get(i - first))
-        indices.push_back(ec->shuffled[i]);
+        indices.push_back(committees.shuffled[i]);
     if (indices.empty())
       return false;
     std::sort(indices.begin(), indices.end());
     return true;
   }
 
+  namespace
+  {
+    enum class indexed_fault { none, malformed, unknown_validator, bad_signature };
+
+    // is_valid_indexed_attestation, with the reason for a no
+    indexed_fault check_indexed_attestation(const state &s, const indexed_attestation &a, const config &c, bool verify_signature)
+    {
+      // Verify indices are sorted and unique
+      const std::vector<uint64_t> &indices = a.attesting_indices;
+      const std::vector<validator> &validators = s.validators();
+      if (indices.empty())
+        return indexed_fault::malformed;
+      for (size_t i = 1; i < indices.size(); ++i)
+        if (indices[i] <= indices[i - 1])
+          return indexed_fault::malformed;
+      // (they rise, so the last one is the largest)
+      if (indices.back() >= validators.size())
+        return indexed_fault::unknown_validator;
+      if (!verify_signature)
+        return indexed_fault::none;
+      // Verify aggregate signature
+      std::vector<const bls_public_key*> pubkeys;
+      pubkeys.reserve(indices.size());
+      for (uint64_t index: indices)
+        pubkeys.push_back(&validators[index].pubkey);
+      return bls::fast_aggregate_verify(pubkeys, attestation_signing_root(a.data, c, s.genesis_root), a.signature) ? indexed_fault::none : indexed_fault::bad_signature;
+    }
+  }
+
   bool is_valid_indexed_attestation(const state &s, const indexed_attestation &a, const config &c, bool verify_signature)
   {
-    // Verify indices are sorted and unique
-    const std::vector<uint64_t> &indices = a.attesting_indices;
-    const std::vector<validator> &validators = s.validators();
-    if (indices.empty())
-      return false;
-    for (size_t i = 0; i < indices.size(); ++i)
-    {
-      if (indices[i] >= validators.size())
-        return false;
-      if (i > 0 && indices[i] <= indices[i - 1])
-        return false;
-    }
-    if (!verify_signature)
-      return true;
-    // Verify aggregate signature
-    std::vector<const bls_public_key*> pubkeys;
-    pubkeys.reserve(indices.size());
-    for (uint64_t index: indices)
-      pubkeys.push_back(&validators[index].pubkey);
-    return bls::fast_aggregate_verify(pubkeys, attestation_signing_root(a.data, c, s.genesis_root), a.signature);
+    return check_indexed_attestation(s, a, c, verify_signature) == indexed_fault::none;
   }
 
   bool is_slashable_attestation_data(const attestation_data &d1, const attestation_data &d2)
@@ -971,9 +986,9 @@ namespace pos
         ++next_deposit_index;
       }
 
-      std::vector<pending_deposit> remaining(s.pending_deposits.begin() + next_deposit_index, s.pending_deposits.end());
-      remaining.insert(remaining.end(), deposits_to_postpone.begin(), deposits_to_postpone.end());
-      s.pending_deposits.swap(remaining);
+      s.pending_deposits.pop_front(next_deposit_index);
+      for (const pending_deposit &deposit: deposits_to_postpone)
+        s.pending_deposits.push_back(deposit);
 
       // Accumulate churn only if the churn limit has been hit.
       if (is_churn_limit_reached)
@@ -1070,7 +1085,7 @@ namespace pos
 
   // Ethereum's epoch processing without the steps for its execution layer votes, consolidations,
   // historical summaries and sync committees.
-  void process_epoch(state &s, const config &c)
+  void process_epoch(state &s, const config &c, bool draw_proposers)
   {
     process_justification_and_finalization(s, c);
     process_inactivity_updates(s, c);
@@ -1082,32 +1097,73 @@ namespace pos
     process_slashings_reset(s, c);
     process_randao_mixes_reset(s, c);
     process_participation_flag_updates(s);
-    process_proposer_lookahead(s, c);
+    if (draw_proposers)
+      process_proposer_lookahead(s, c);
     s.m_committees.clear();
+  }
+
+  namespace
+  {
+    bool move_to_slot(state &s, uint64_t slot, const config &c, bool draw_proposers, std::string &err)
+    {
+      POS_CHECK(s.slot < slot, "the slot is not after the state's slot");
+      // a block that names a slot centuries ahead must not make the node process epochs for hours
+      POS_CHECK(slot - s.slot <= (UINT64_C(1) << 24), "the slot is too far ahead of the state's slot");
+      try
+      {
+        while (s.slot < slot)
+        {
+          process_slot(s, c);
+          // Process epoch on the start slot of the next epoch
+          if ((s.slot + 1) % c.slots_per_epoch == 0)
+            process_epoch(s, c, draw_proposers);
+          ++s.slot;
+        }
+      }
+      catch (const std::exception &e)
+      {
+        err = e.what();
+        return false;
+      }
+      return true;
+    }
   }
 
   bool process_slots(state &s, uint64_t slot, const config &c, std::string &err)
   {
-    POS_CHECK(s.slot < slot, "the slot is not after the state's slot");
-    // a block that names a slot centuries ahead must not make the node process epochs for hours
-    POS_CHECK(slot - s.slot <= (UINT64_C(1) << 24), "the slot is too far ahead of the state's slot");
-    try
-    {
-      while (s.slot < slot)
-      {
-        process_slot(s, c);
-        // Process epoch on the start slot of the next epoch
-        if ((s.slot + 1) % c.slots_per_epoch == 0)
-          process_epoch(s, c);
-        ++s.slot;
-      }
-    }
-    catch (const std::exception &e)
-    {
-      err = e.what();
-      return false;
-    }
-    return true;
+    return move_to_slot(s, slot, c, true, err);
+  }
+
+  std::shared_ptr<const epoch_committees> get_committees_without_blocks(const state &s, uint64_t epoch, const config &c)
+  {
+    const uint64_t start_slot = c.start_slot_at_epoch(epoch);
+    if (s.slot >= start_slot)
+      return s.committees(epoch, c);
+    state later = s;
+    std::string err;
+    return move_to_slot(later, start_slot, c, false, err) ? later.committees(epoch, c) : nullptr;
+  }
+
+  bool can_join_without_blocks(const state &s, uint64_t epoch, const config &c)
+  {
+    // nobody joins without a deposit, and nobody who joins is active before this many epochs
+    return !s.pending_deposits.empty() && epoch > c.activation_exit_epoch(s.current_epoch(c));
+  }
+
+  std::map<uint64_t, bls_public_key> get_joined_without_blocks(const state &s, uint64_t epoch, const config &c)
+  {
+    std::map<uint64_t, bls_public_key> joined;
+    if (!can_join_without_blocks(s, epoch, c))
+      return joined;
+    state later = s;
+    std::string err;
+    if (!move_to_slot(later, c.start_slot_at_epoch(epoch), c, false, err))
+      return joined;
+    const std::vector<validator> &validators = later.validators();
+    for (size_t i = s.validators().size(); i < validators.size(); ++i)
+      if (validators[i].activation_epoch != FAR_FUTURE_EPOCH)
+        joined[i] = validators[i].pubkey;
+    return joined;
   }
 
   //---------------------------------------------------------------------------
@@ -1201,10 +1257,12 @@ namespace pos
     }
   }
 
-  bool process_proposer_slashing(state &s, const proposer_slashing &ps, const config &c, bool verify, std::string &err)
+  bool check_proposer_slashing(const state &s, const proposer_slashing &ps, const config &c, bool verify, std::string &err, bool *objective)
   {
     const block_proposal &header_1 = ps.signed_header_1.message;
     const block_proposal &header_2 = ps.signed_header_2.message;
+    if (objective)
+      *objective = true;
     // Verify header slots match
     POS_CHECK(header_1.slot == header_2.slot, "proposer slashing: the slots differ");
     // Verify header proposer indices match
@@ -1212,69 +1270,139 @@ namespace pos
     // Verify the headers are different
     POS_CHECK(!(header_1 == header_2), "proposer slashing: the two proposals are the same");
     // Verify the proposer is slashable
+    if (objective)
+      *objective = false;
     POS_CHECK(header_1.proposer_index < s.validators().size(), "proposer slashing: not a validator");
     const validator &proposer = s.validators()[header_1.proposer_index];
     POS_CHECK(proposer.is_slashable(s.current_epoch(c)), "proposer slashing: the validator cannot be slashed");
     // Verify signatures
     if (verify)
     {
+      if (objective)
+        *objective = true;
       POS_CHECK(bls::verify(proposer.pubkey, block_signing_root(header_1, c, s.genesis_root), ps.signed_header_1.signature), "proposer slashing: bad signature of the first proposal");
       POS_CHECK(bls::verify(proposer.pubkey, block_signing_root(header_2, c, s.genesis_root), ps.signed_header_2.signature), "proposer slashing: bad signature of the second proposal");
+      if (objective)
+        *objective = false;
     }
-    slash_validator(s, header_1.proposer_index, c);
+    return true;
+  }
+
+  bool process_proposer_slashing(state &s, const proposer_slashing &ps, const config &c, bool verify, std::string &err)
+  {
+    if (!check_proposer_slashing(s, ps, c, verify, err))
+      return false;
+    slash_validator(s, ps.signed_header_1.message.proposer_index, c);
+    return true;
+  }
+
+  namespace
+  {
+    // the validators that both votes of a proof name, in rising order (both lists are sorted)
+    std::vector<uint64_t> slashing_indices(const attester_slashing &as)
+    {
+      std::vector<uint64_t> indices;
+      std::set_intersection(as.attestation_1.attesting_indices.begin(), as.attestation_1.attesting_indices.end(),
+          as.attestation_2.attesting_indices.begin(), as.attestation_2.attesting_indices.end(), std::back_inserter(indices));
+      return indices;
+    }
+  }
+
+  bool check_attester_slashing(const state &s, const attester_slashing &as, const config &c, bool verify, std::string &err, bool *objective)
+  {
+    static const char *const not_valid[2] = {"attester slashing: the first attestation is not valid", "attester slashing: the second attestation is not valid"};
+    const indexed_attestation *const attestations[2] = {&as.attestation_1, &as.attestation_2};
+    if (objective)
+      *objective = true;
+    POS_CHECK(is_slashable_attestation_data(as.attestation_1.data, as.attestation_2.data), "attester slashing: the two votes do not contradict each other");
+    // (the signatures last: whoever asks pays nothing for a proof that it would not take anyway)
+    for (int i = 0; i < 2; ++i)
+    {
+      const indexed_fault fault = check_indexed_attestation(s, *attestations[i], c, false);
+      if (fault == indexed_fault::none)
+        continue;
+      if (objective)
+        *objective = fault != indexed_fault::unknown_validator;
+      err = not_valid[i];
+      return false;
+    }
+    bool slashable = false;
+    const uint64_t epoch = s.current_epoch(c);
+    for (uint64_t index: slashing_indices(as))
+      slashable = slashable || s.validators()[index].is_slashable(epoch);
+    if (!slashable)
+    {
+      if (objective)
+        *objective = false;
+      err = "attester slashing: no validator to slash";
+      return false;
+    }
+    if (verify)
+    {
+      for (int i = 0; i < 2; ++i)
+      {
+        if (check_indexed_attestation(s, *attestations[i], c, true) == indexed_fault::none)
+          continue;
+        err = not_valid[i];
+        return false;
+      }
+    }
+    if (objective)
+      *objective = false;
     return true;
   }
 
   bool process_attester_slashing(state &s, const attester_slashing &as, const config &c, bool verify, std::string &err)
   {
-    const indexed_attestation &attestation_1 = as.attestation_1;
-    const indexed_attestation &attestation_2 = as.attestation_2;
-    POS_CHECK(is_slashable_attestation_data(attestation_1.data, attestation_2.data), "attester slashing: the two votes do not contradict each other");
-    POS_CHECK(is_valid_indexed_attestation(s, attestation_1, c, verify), "attester slashing: the first attestation is not valid");
-    POS_CHECK(is_valid_indexed_attestation(s, attestation_2, c, verify), "attester slashing: the second attestation is not valid");
-
-    bool slashed_any = false;
-    // both lists are sorted: the validators in both, in rising order
-    std::vector<uint64_t> indices;
-    std::set_intersection(attestation_1.attesting_indices.begin(), attestation_1.attesting_indices.end(),
-        attestation_2.attesting_indices.begin(), attestation_2.attesting_indices.end(), std::back_inserter(indices));
-    for (uint64_t index: indices)
-    {
+    if (!check_attester_slashing(s, as, c, verify, err))
+      return false;
+    for (uint64_t index: slashing_indices(as))
       if (s.validators()[index].is_slashable(s.current_epoch(c)))
-      {
         slash_validator(s, index, c);
-        slashed_any = true;
-      }
-    }
-    POS_CHECK(slashed_any, "attester slashing: no validator to slash");
     return true;
+  }
+
+  namespace
+  {
+    // What process_attestation checks. Gives the validators that vote and the participation flags
+    // that the vote earns them in a block of this state's slot.
+    bool check_attestation(const state &s, const attestation &a, const config &c, bool verify, std::string &err, std::vector<uint64_t> &attesting_indices, bool flags[PARTICIPATION_FLAG_COUNT])
+    {
+      const attestation_data &data = a.data;
+      const uint64_t current_epoch = s.current_epoch(c);
+      POS_CHECK(data.target.epoch == s.previous_epoch(c) || data.target.epoch == current_epoch, "attestation: the target is neither the current nor the previous epoch");
+      POS_CHECK(data.target.epoch == c.epoch_at_slot(data.slot), "attestation: the slot is not in the target epoch");
+      POS_CHECK(data.slot + c.min_attestation_inclusion_delay <= s.slot, "attestation: included too early");
+
+      POS_CHECK(get_attesting_indices(s, a, c, attesting_indices), "attestation: the bits do not fit the committee of the slot");
+
+      // Participation flag indices
+      if (!get_attestation_participation_flags(s, data, s.slot - data.slot, c, flags, err))
+        return false;
+
+      // Verify signature
+      indexed_attestation indexed;
+      indexed.attesting_indices = attesting_indices;
+      indexed.data = data;
+      indexed.signature = a.signature;
+      POS_CHECK(is_valid_indexed_attestation(s, indexed, c, verify), "attestation: bad signature");
+      return true;
+    }
   }
 
   bool process_attestation(state &s, const attestation &a, const config &c, bool verify, std::string &err)
   {
-    const attestation_data &data = a.data;
-    const uint64_t current_epoch = s.current_epoch(c);
-    POS_CHECK(data.target.epoch == s.previous_epoch(c) || data.target.epoch == current_epoch, "attestation: the target is neither the current nor the previous epoch");
-    POS_CHECK(data.target.epoch == c.epoch_at_slot(data.slot), "attestation: the slot is not in the target epoch");
-    POS_CHECK(data.slot + c.min_attestation_inclusion_delay <= s.slot, "attestation: included too early");
-
     std::vector<uint64_t> attesting_indices;
-    POS_CHECK(get_attesting_indices(s, a, c, attesting_indices), "attestation: the bits do not fit the committee of the slot");
-
-    // Participation flag indices
     bool flags[PARTICIPATION_FLAG_COUNT];
-    if (!get_attestation_participation_flags(s, data, s.slot - data.slot, c, flags, err))
+    if (!check_attestation(s, a, c, verify, err, attesting_indices, flags))
       return false;
-
-    // Verify signature
-    indexed_attestation indexed;
-    indexed.attesting_indices = attesting_indices;
-    indexed.data = data;
-    indexed.signature = a.signature;
-    POS_CHECK(is_valid_indexed_attestation(s, indexed, c, verify), "attestation: bad signature");
+    // (a slot for which nobody is drawn has no block, so no vote is taken in it either: there is
+    // no balance that the proposer's part could go to)
+    const uint64_t proposer_index = get_beacon_proposer_index(s, c);
+    POS_CHECK(proposer_index < s.balances.size(), "attestation: no validator is drawn for the slot");
 
     // Update epoch participation flags
-    std::vector<uint8_t> &epoch_participation = data.target.epoch == current_epoch ? s.current_epoch_participation : s.previous_epoch_participation;
+    std::vector<uint8_t> &epoch_participation = a.data.target.epoch == s.current_epoch(c) ? s.current_epoch_participation : s.previous_epoch_participation;
     uint64_t proposer_reward_numerator = 0;
     for (uint64_t index: attesting_indices)
     {
@@ -1291,12 +1419,29 @@ namespace pos
     // Reward proposer
     const uint64_t proposer_reward_denominator = (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT) * WEIGHT_DENOMINATOR / PROPOSER_WEIGHT;
     const uint64_t proposer_reward = proposer_reward_numerator / proposer_reward_denominator;
-    pay_reward(s, get_beacon_proposer_index(s, c), proposer_reward, c);
+    pay_reward(s, proposer_index, proposer_reward, c);
     return true;
   }
 
-  bool process_voluntary_exit(state &s, const signed_voluntary_exit &e, const config &c, bool verify, std::string &err)
+  bool is_attestation_news(const state &s, const attestation &a, const config &c)
   {
+    std::vector<uint64_t> attesting_indices;
+    bool flags[PARTICIPATION_FLAG_COUNT];
+    std::string err;
+    if (!check_attestation(s, a, c, false, err, attesting_indices, flags))
+      return false;
+    const std::vector<uint8_t> &epoch_participation = a.data.target.epoch == s.current_epoch(c) ? s.current_epoch_participation : s.previous_epoch_participation;
+    for (uint64_t index: attesting_indices)
+      for (unsigned flag_index = 0; flag_index < PARTICIPATION_FLAG_COUNT; ++flag_index)
+        if (flags[flag_index] && !has_flag(epoch_participation[index], flag_index))
+          return true;
+    return false;
+  }
+
+  bool check_voluntary_exit(const state &s, const signed_voluntary_exit &e, const config &c, bool verify, std::string &err, bool *objective)
+  {
+    if (objective)
+      *objective = false;
     const voluntary_exit &exit = e.message;
     POS_CHECK(exit.validator_index < s.validators().size(), "exit: not a validator");
     const validator &v = s.validators()[exit.validator_index];
@@ -1310,10 +1455,22 @@ namespace pos
     // Verify the validator has been active long enough
     POS_CHECK(current_epoch >= v.activation_epoch + c.shard_committee_period, "exit: the validator has not been active long enough");
     // Verify signature
-    if (verify)
-      POS_CHECK(bls::verify(v.pubkey, voluntary_exit_signing_root(exit, c, s.genesis_root), e.signature), "exit: bad signature");
+    if (verify && !bls::verify(v.pubkey, voluntary_exit_signing_root(exit, c, s.genesis_root), e.signature))
+    {
+      if (objective)
+        *objective = true;
+      err = "exit: bad signature";
+      return false;
+    }
+    return true;
+  }
+
+  bool process_voluntary_exit(state &s, const signed_voluntary_exit &e, const config &c, bool verify, std::string &err)
+  {
+    if (!check_voluntary_exit(s, e, c, verify, err))
+      return false;
     // Initiate exit
-    initiate_validator_exit(s, exit.validator_index, c);
+    initiate_validator_exit(s, e.message.validator_index, c);
     return true;
   }
 

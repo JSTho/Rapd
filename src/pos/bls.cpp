@@ -29,6 +29,7 @@
 #include <mutex>
 #include <unordered_map>
 #include "blst.h"
+#include "int-util.h"
 #include "memwipe.h"
 #include "crypto/crypto.h"
 #include "bls.h"
@@ -219,4 +220,20 @@ namespace pos
       return true;
     }
   }
+}
+
+size_t std::hash<pos::bls_public_key>::operator()(const pos::bls_public_key &k) const
+{
+  struct salts { uint64_t add[6], multiply[6]; };
+  static const salts salt = crypto::rand<salts>();
+  static_assert(sizeof(salt.add) == sizeof(k.data), "one salt for every eight bytes of a key");
+  uint64_t h = 0;
+  for (size_t i = 0; i < 6; ++i)
+  {
+    uint64_t word, high;
+    memcpy(&word, k.data + 8 * i, sizeof(word));
+    const uint64_t low = mul128(h ^ (word + salt.add[i]), salt.multiply[i] | 1, &high);
+    h = low ^ high;
+  }
+  return h;
 }

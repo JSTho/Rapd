@@ -282,7 +282,8 @@ namespace pos
     POS_CONFIG_CHECK(c.hysteresis_quotient >= 1 && c.hysteresis_quotient <= c.effective_balance_increment);
     POS_CONFIG_CHECK(c.hysteresis_downward_multiplier <= 1024 && c.hysteresis_upward_multiplier <= 1024);
     POS_CONFIG_CHECK(c.reward_denominator >= 1 && c.reward_numerator <= (1 << 20) && c.reward_denominator <= (1 << 20));
-    POS_CONFIG_CHECK(c.seconds_per_year >= c.seconds_per_epoch());
+    // (the reward of an epoch divides by reward_denominator * seconds_per_year)
+    POS_CONFIG_CHECK(c.seconds_per_year >= c.seconds_per_epoch() && c.seconds_per_year <= (UINT64_C(1) << 40));
     POS_CONFIG_CHECK(c.max_supply < (UINT64_C(1) << 63));
     // the proposer picker multiplies an effective balance by 65535
     POS_CONFIG_CHECK(c.max_effective_balance <= UINT64_MAX / 65535);
@@ -296,8 +297,9 @@ namespace pos
     POS_CONFIG_CHECK(c.max_per_epoch_activation_exit_churn_limit >= c.effective_balance_increment);
     POS_CONFIG_CHECK(c.churn_limit_quotient >= 1);
     POS_CONFIG_CHECK(c.max_pending_deposits_per_epoch >= 1);
-    POS_CONFIG_CHECK(c.max_proposer_slashings <= 1024 && c.max_attester_slashings <= 1024 && c.max_voluntary_exits <= 1024);
-    POS_CONFIG_CHECK(c.max_attestations >= 1 && c.max_attestations <= 1024);
+    // (a block with more of a kind than MAX_OPERATIONS_PER_BLOCK is not read)
+    POS_CONFIG_CHECK(c.max_proposer_slashings <= MAX_OPERATIONS_PER_BLOCK && c.max_attester_slashings <= MAX_OPERATIONS_PER_BLOCK && c.max_voluntary_exits <= MAX_OPERATIONS_PER_BLOCK);
+    POS_CONFIG_CHECK(c.max_attestations >= 1 && c.max_attestations <= MAX_OPERATIONS_PER_BLOCK);
     POS_CONFIG_CHECK(c.max_withdrawals_per_payload >= 1 && c.max_withdrawals_per_payload <= 1024);
     POS_CONFIG_CHECK(c.max_validators_per_withdrawals_sweep >= 1);
     POS_CONFIG_CHECK(c.min_partial_withdrawal >= 1);

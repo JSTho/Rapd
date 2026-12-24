@@ -48,10 +48,45 @@ namespace pos
 
     // the most of these states that are kept: each is a full copy of the validators' balances
     const size_t MAX_CHECKPOINT_STATES = 16;
+    // The committees of old targets that are kept, in validators: 32 MB, which is room for a few
+    // thousand targets with a thousand validators.
+    const size_t MAX_OLD_COMMITTEES_SIZE = 4 * 1024 * 1024;
+    // the most blocks that were let go of whose place is remembered
+    const size_t MAX_LET_GO_BLOCKS = 4096;
+
+    // the room that committees take, in validators (8 bytes each): the members and the object itself
+    size_t committees_size(const epoch_committees &committees)
+    {
+      return committees.shuffled.size() + 32;
+    }
+
+    // What the given blocks (parents before children) say about the store's checkpoints, without
+    // the block `without` if one is named: [0] the justified, [1] the final, [2] the unrealized
+    // justified and [3] the unrealized final checkpoint. A block from before the store's epoch has
+    // had its unrealized values applied.
+    void learned_checkpoints(const std::vector<const fork_choice::node*> &sorted, const config &c, uint64_t epoch, const checkpoint &base, const crypto::hash *without, checkpoint learned[4])
+    {
+      for (size_t i = 0; i < 4; ++i)
+        learned[i] = base;
+      for (const fork_choice::node *n: sorted)
+      {
+        if (without && n->root == *without)
+          continue;
+        raise(learned[0], n->post_state->current_justified_checkpoint);
+        raise(learned[1], n->post_state->finalized_checkpoint);
+        raise(learned[2], n->unrealized_justification);
+        raise(learned[3], n->unrealized_finalization);
+        if (c.epoch_at_slot(n->slot) < epoch)
+        {
+          raise(learned[0], n->unrealized_justification);
+          raise(learned[1], n->unrealized_finalization);
+        }
+      }
+    }
   }
 
   fork_choice::fork_choice(const config &c):
-    m_config(c), m_time_ms(0), m_genesis_time_ms(0), m_proposer_boost_root(crypto::null_hash)
+    m_config(c), m_time_ms(0), m_genesis_time_ms(0), m_proposer_boost_root(crypto::null_hash), m_old_committees_size(0), m_old_committees_made(0), m_old_committees_work(0)
   {
   }
 
@@ -60,8 +95,11 @@ namespace pos
   {
     m_nodes.clear();
     m_checkpoint_states.clear();
+    m_old_committees.clear();
+    m_old_committees_size = 0;
     m_latest_messages.clear();
     m_equivocating_indices.clear();
+    m_let_go.clear();
     const checkpoint anchor(anchor_state->current_epoch(m_config), anchor_root);
     m_base_checkpoint = anchor;
     m_justified_checkpoint = anchor;
@@ -201,14 +239,92 @@ namespace pos
     return result;
   }
 
-  bool fork_choice::check_block(const crypto::hash &parent_root, uint64_t slot, std::string &err) const
+  bool fork_choice::get_vote_context(const crypto::hash &block_root, const checkpoint &target, vote_context &context) const
+  {
+    // The state after the target's block, which all votes for the target share, or else the one
+    // after the block that the vote names (the target's block is the older of the two). That a
+    // state of the epoch before knows the committees rests on both seed lookaheads being one
+    // epoch or more, which no usable set of numbers goes below (check_config).
+    for (const crypto::hash *root: {&target.root, &block_root})
+    {
+      const auto n = m_nodes.find(*root);
+      if (n == m_nodes.end())
+        continue;
+      const uint64_t epoch = m_config.epoch_at_slot(n->second.slot);
+      if (epoch <= target.epoch && epoch + 1 >= target.epoch)
+      {
+        context.keys = n->second.post_state;
+        context.committees = context.keys->committees(target.epoch, m_config);
+        return context.committees != nullptr;
+      }
+    }
+    // An old block, which is the target's block as well. Who joined the validators after it is
+    // in no committee as long as no block comes: nothing gets final without one, and nobody
+    // becomes active before the epoch in which they joined is final. So the state after the
+    // block has all the keys. (Only where a chain has lost all its validators do epochs get final
+    // by themselves, so that new ones become active without a block. The votes of one that is
+    // not in the state after the last block count from the next block on.)
+    const auto n = m_nodes.find(target.root);
+    if (n == m_nodes.end())
+      return false;
+    context.keys = n->second.post_state;
+    const auto kept = m_old_committees.find(target);
+    if (kept != m_old_committees.end())
+    {
+      context.committees = kept->second;
+      return true;
+    }
+    // (the shuffle of the validators takes as long as about 35 epochs without a block, and 40000
+    // validators and epochs take as long as the check of a signature)
+    ++m_old_committees_made;
+    m_old_committees_work += 16 + (uint64_t)context.keys->validators().size() * (target.epoch - m_config.epoch_at_slot(n->second.slot) + 35) / 40000;
+    context.committees = get_committees_without_blocks(*context.keys, target.epoch, m_config);
+    if (!context.committees)
+      return false;
+    // make room: the oldest epochs go first
+    const size_t size = committees_size(*context.committees);
+    while (!m_old_committees.empty() && m_old_committees_size + size > MAX_OLD_COMMITTEES_SIZE)
+    {
+      m_old_committees_size -= committees_size(*m_old_committees.begin()->second);
+      m_old_committees.erase(m_old_committees.begin());
+    }
+    m_old_committees[target] = context.committees;
+    m_old_committees_size += size;
+    return true;
+  }
+
+  // Forgets what was worked out from blocks that are gone or for epochs before the final one. To
+  // be called after blocks were taken out.
+  void fork_choice::clean_worked_out()
+  {
+    const auto needed = [this](const checkpoint &cp) { return m_nodes.count(cp.root) != 0 && cp.epoch >= m_finalized_checkpoint.epoch; };
+    for (auto it = m_checkpoint_states.begin(); it != m_checkpoint_states.end(); )
+    {
+      if (needed(it->first))
+        ++it;
+      else
+        it = m_checkpoint_states.erase(it);
+    }
+    for (auto it = m_old_committees.begin(); it != m_old_committees.end(); )
+    {
+      if (needed(it->first))
+      {
+        ++it;
+        continue;
+      }
+      m_old_committees_size -= committees_size(*it->second);
+      it = m_old_committees.erase(it);
+    }
+  }
+
+  bool fork_choice::check_block(const crypto::hash &parent_root, uint64_t slot, std::string &err, bool started) const
   {
     // Parent block must be known
     const auto parent = m_nodes.find(parent_root);
     POS_CHECK(parent != m_nodes.end(), "the parent block is not known");
     POS_CHECK(slot > parent->second.slot, "the block's slot is not after the slot of its parent");
     // Blocks cannot be in the future. If they are, their consideration must be delayed until they are in the past.
-    POS_CHECK(current_slot() >= slot, "the block's slot has not started");
+    POS_CHECK(started || current_slot() >= slot, "the block's slot has not started");
     // Check that block is later than the finalized epoch slot (optimization to reduce calls to get_ancestor)
     POS_CHECK(slot > m_config.start_slot_at_epoch(m_finalized_checkpoint.epoch), "the block is not after the final checkpoint");
     // Check block is a descendant of the finalized block at the checkpoint finalized slot
@@ -248,6 +364,7 @@ namespace pos
     }
 
     // Add new block and its state to the store
+    m_let_go.erase(root);
     node n;
     n.root = root;
     n.parent_root = parent_root;
@@ -380,6 +497,18 @@ namespace pos
     const std::shared_ptr<const state> justified_state = get_checkpoint_state(m_justified_checkpoint);
     if (!justified_state)
       return;
+    // A vote for a block that was let go of, and the boost of such a block, count for the blocks
+    // below it: where the block stood, the nearest block below it that is there.
+    const auto standing = [this](const crypto::hash &named) -> const crypto::hash&
+    {
+      const crypto::hash *root = &named;
+      if (!m_let_go.empty())
+      {
+        for (auto gone = m_let_go.find(*root); gone != m_let_go.end(); gone = m_let_go.find(*root))
+          root = &gone->second.parent_root;
+      }
+      return *root;
+    };
     // get_attestation_score
     const uint64_t epoch = justified_state->current_epoch(m_config);
     const std::vector<validator> &validators = justified_state->validators();
@@ -394,16 +523,21 @@ namespace pos
         continue;
       if (!m_equivocating_indices.empty() && m_equivocating_indices.count(index))
         continue;
-      if (!m_nodes.count(m_latest_messages[index].root))
+      const crypto::hash &root = standing(m_latest_messages[index].root);
+      if (!m_nodes.count(root))
         continue;
-      weights[m_latest_messages[index].root] += v.effective_balance;
+      weights[root] += v.effective_balance;
     }
     // get_proposer_score: the boost counts for the boosted block and all blocks below it
-    if (m_proposer_boost_root != crypto::null_hash && m_nodes.count(m_proposer_boost_root))
+    if (m_proposer_boost_root != crypto::null_hash)
     {
-      // calculate_committee_fraction
-      const uint64_t committee_weight = std::max(m_config.effective_balance_increment, total_balance) / m_config.slots_per_epoch;
-      weights[m_proposer_boost_root] += committee_weight * m_config.proposer_score_boost / 100;
+      const crypto::hash &boosted = standing(m_proposer_boost_root);
+      if (m_nodes.count(boosted))
+      {
+        // calculate_committee_fraction
+        const uint64_t committee_weight = std::max(m_config.effective_balance_increment, total_balance) / m_config.slots_per_epoch;
+        weights[boosted] += mul_div(committee_weight, m_config.proposer_score_boost, 100);
+      }
     }
     for (auto it = sorted.rbegin(); it != sorted.rend(); ++it)
     {
@@ -413,6 +547,14 @@ namespace pos
       if (m_nodes.count((*it)->parent_root))
         weights[(*it)->parent_root] += w->second;
     }
+  }
+
+  bool fork_choice::has_children(const crypto::hash &root) const
+  {
+    for (const auto &n: m_nodes)
+      if (n.second.parent_root == root)
+        return true;
+    return false;
   }
 
   uint64_t fork_choice::get_weight(const crypto::hash &root) const
@@ -519,15 +661,16 @@ namespace pos
       return vote_result::later;
     }
 
-    // Get state at the `target` to fully validate attestation
-    const std::shared_ptr<const state> target_state = get_checkpoint_state(target);
-    if (!target_state)
+    // Get state at the `target` to fully validate attestation (or what else says the same of the
+    // vote's committee and its keys, see get_vote_context)
+    vote_context context;
+    if (!get_vote_context(a.data.beacon_block_root, target, context))
     {
-      err = "no state for the vote's target";
+      err = "no committees for the vote's target";
       return vote_result::invalid;
     }
     std::vector<uint64_t> indices;
-    if (!get_attesting_indices(*target_state, a, m_config, indices))
+    if (!get_attesting_indices(*context.committees, a, indices))
     {
       err = "the vote's bits do not fit the committee of its slot";
       return vote_result::invalid;
@@ -539,7 +682,7 @@ namespace pos
     indexed.attesting_indices = indices;
     indexed.data = a.data;
     indexed.signature = a.signature;
-    if (!is_valid_indexed_attestation(*target_state, indexed, m_config, !verified_with_block && !signature_checked))
+    if (!is_valid_indexed_attestation(*context.keys, indexed, m_config, !verified_with_block && !signature_checked))
     {
       err = "the vote's signature is not valid";
       return vote_result::invalid;
@@ -595,25 +738,24 @@ namespace pos
   // checkpoints of their states and, for blocks of epochs that are over, of their pulled up states.
   void fork_choice::recompute_checkpoints()
   {
-    const uint64_t epoch = current_epoch();
-    m_justified_checkpoint = m_base_checkpoint;
-    m_finalized_checkpoint = m_base_checkpoint;
-    m_unrealized_justified_checkpoint = m_base_checkpoint;
-    m_unrealized_finalized_checkpoint = m_base_checkpoint;
-    for (const node *n: sorted_nodes())
-    {
-      update_checkpoints(n->post_state->current_justified_checkpoint, n->post_state->finalized_checkpoint);
-      update_unrealized_checkpoints(n->unrealized_justification, n->unrealized_finalization);
-      if (m_config.epoch_at_slot(n->slot) < epoch)
-        update_checkpoints(n->unrealized_justification, n->unrealized_finalization);
-    }
+    checkpoint learned[4];
+    learned_checkpoints(sorted_nodes(), m_config, current_epoch(), m_base_checkpoint, NULL, learned);
+    m_justified_checkpoint = learned[0];
+    m_finalized_checkpoint = learned[1];
+    m_unrealized_justified_checkpoint = learned[2];
+    m_unrealized_finalized_checkpoint = learned[3];
   }
 
   std::vector<crypto::hash> fork_choice::remove_block(const crypto::hash &root)
   {
     std::vector<crypto::hash> removed;
+    // (a block that breaks a rule has no place that its votes could count from)
+    m_let_go.erase(root);
     if (!m_nodes.count(root) || root == m_base_checkpoint.root)
+    {
+      clean_let_go();
       return removed;
+    }
     std::unordered_set<crypto::hash> doomed;
     doomed.insert(root);
     for (const node *n: sorted_nodes())
@@ -624,17 +766,79 @@ namespace pos
       m_nodes.erase(r);
       removed.push_back(r);
     }
-    for (auto it = m_checkpoint_states.begin(); it != m_checkpoint_states.end(); )
-    {
-      if (doomed.count(it->first.root))
-        it = m_checkpoint_states.erase(it);
-      else
-        ++it;
-    }
+    clean_worked_out();
     if (doomed.count(m_proposer_boost_root))
       m_proposer_boost_root = crypto::null_hash;
+    clean_let_go();
     recompute_checkpoints();
     return removed;
+  }
+
+  // Forgets the place of every block that was let go of once the block below it is neither there
+  // nor remembered itself. To be called after blocks were taken out.
+  void fork_choice::clean_let_go()
+  {
+    for (bool changed = true; changed; )
+    {
+      changed = false;
+      for (auto it = m_let_go.begin(); it != m_let_go.end(); )
+      {
+        if (!m_nodes.count(it->second.parent_root) && !m_let_go.count(it->second.parent_root))
+        {
+          it = m_let_go.erase(it);
+          changed = true;
+        }
+        else
+          ++it;
+      }
+    }
+    // (nor does a boost stay with a block that is neither there nor remembered)
+    if (m_proposer_boost_root != crypto::null_hash && !m_nodes.count(m_proposer_boost_root) && !m_let_go.count(m_proposer_boost_root))
+      m_proposer_boost_root = crypto::null_hash;
+  }
+
+  bool fork_choice::evict_block(const crypto::hash &root)
+  {
+    if (!m_nodes.count(root) || has_children(root))
+      return false;
+    // the store's checkpoints keep their blocks: the choice of the head starts from one of them
+    if (root == m_base_checkpoint.root || root == m_justified_checkpoint.root || root == m_finalized_checkpoint.root
+        || root == m_unrealized_justified_checkpoint.root || root == m_unrealized_finalized_checkpoint.root)
+      return false;
+    // Nor the only block that one of the store's checkpoints is known from. What the store learned
+    // is never lost by letting a block go: when a block is taken out later for breaking a rule
+    // (remove_block), the checkpoints are worked out again from the blocks that are there, and
+    // that has to give what they were, less only what the block that is taken out had brought.
+    {
+      const std::vector<const node*> sorted = sorted_nodes();
+      checkpoint with[4], without[4];
+      learned_checkpoints(sorted, m_config, current_epoch(), m_base_checkpoint, NULL, with);
+      learned_checkpoints(sorted, m_config, current_epoch(), m_base_checkpoint, &root, without);
+      for (size_t i = 0; i < 4; ++i)
+        if (!(with[i] == without[i]))
+          return false;
+    }
+    // The votes for the block go on counting for the blocks below it, and so does the boost of
+    // its slot if it has that: letting a block go takes no weight from the chain that it stood
+    // on. Of more such blocks than there is room for, the oldest are forgotten for good.
+    {
+      const node &n = m_nodes.find(root)->second;
+      let_go_block gone;
+      gone.parent_root = n.parent_root;
+      gone.slot = n.slot;
+      while (m_let_go.size() >= MAX_LET_GO_BLOCKS)
+      {
+        auto oldest = m_let_go.begin();
+        for (auto it = m_let_go.begin(); it != m_let_go.end(); ++it)
+          if (it->second.slot < oldest->second.slot)
+            oldest = it;
+        m_let_go.erase(oldest);
+      }
+      m_let_go[root] = gone;
+    }
+    m_nodes.erase(root);
+    clean_worked_out();
+    return true;
   }
 
   std::vector<crypto::hash> fork_choice::prune()
@@ -653,15 +857,9 @@ namespace pos
     }
     for (const crypto::hash &r: removed)
       m_nodes.erase(r);
-    for (auto it = m_checkpoint_states.begin(); it != m_checkpoint_states.end(); )
-    {
-      if (!kept.count(it->first.root) || it->first.epoch < m_finalized_checkpoint.epoch)
-        it = m_checkpoint_states.erase(it);
-      else
-        ++it;
-    }
-    if (m_proposer_boost_root != crypto::null_hash && !kept.count(m_proposer_boost_root))
-      m_proposer_boost_root = crypto::null_hash;
+    clean_worked_out();
+    // (also takes the boost from a block that is gone now)
+    clean_let_go();
     m_base_checkpoint = m_finalized_checkpoint;
     return removed;
   }

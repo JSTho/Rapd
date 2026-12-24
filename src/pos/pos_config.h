@@ -83,6 +83,8 @@ namespace pos
   // none of them can be reached by a valid block
   const uint64_t MAX_VALIDATORS_PER_SLOT = 1 << 22;
   const uint64_t MAX_DEPOSITS_PER_BLOCK = 4096;
+  // proofs, votes and exits of one block, each kind: the rules of a network allow no more than this
+  const uint64_t MAX_OPERATIONS_PER_BLOCK = 1024;
 
   struct config
   {
@@ -121,7 +123,8 @@ namespace pos
     uint64_t reward_numerator;
     uint64_t reward_denominator;
     uint64_t seconds_per_year;
-    // no reward is paid that would lift the coins in existence above this
+    // no reward is paid that would lift the count of coins issued (the state's genesis_supply
+    // and rewards_paid together) above this
     uint64_t max_supply;
 
     // penalties

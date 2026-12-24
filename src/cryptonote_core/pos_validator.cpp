@@ -32,13 +32,12 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
-#include <fstream>
 #include <limits>
 #include <sstream>
 #include <boost/filesystem.hpp>
-#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <unistd.h>
 #else
 #include <io.h>
@@ -54,6 +53,7 @@
 #include "hex.h"
 #include "span.h"
 #include "memwipe.h"
+#include "wipeable_string.h"
 #include "misc_log_ex.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
@@ -72,12 +72,96 @@ namespace cryptonote
       return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     }
 
-    // writes the text to the file so that after a crash the file holds either the old or the new text
-    bool write_file_durably(const std::string &file, const std::string &text, bool owner_only)
+    // (A link that leads nowhere counts as a file: what it stands for cannot be read at the moment, and
+    // that is something else than a file that has not been made yet.)
+    bool file_exists(const boost::filesystem::path &file)
     {
-      const std::string tmp = file + ".tmp";
+      return boost::filesystem::symlink_status(file).type() != boost::filesystem::file_not_found;
+    }
+
+    // Reads the whole file. An error on the way to its end is an error here. (With a stream of the
+    // standard library that depends on the system: libc++ takes a failed read for the end of the file.)
+    bool read_whole_file(const std::string &name, epee::wipeable_string &text, std::string &err)
+    {
+      const boost::filesystem::path file(name);
+      text.clear();
 #ifndef _WIN32
-      const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, owner_only ? 0600 : 0644);
+      FILE *f = fopen(file.c_str(), "rb");
+#else
+      FILE *f = _wfopen(file.c_str(), L"rb");
+#endif
+      if (!f)
+      {
+        err = "cannot open " + name;
+        return false;
+      }
+      setvbuf(f, NULL, _IONBF, 0);      // the keys of a key file stay in no buffer of the library
+      char part[4096];
+      do
+      {
+        text.append(part, fread(part, 1, sizeof(part), f));
+      }
+      while (!ferror(f) && !feof(f));
+      const bool ok = !ferror(f);
+      fclose(f);
+      memwipe(part, sizeof(part));
+      if (!ok)
+      {
+        text.clear();
+        err = "cannot read " + name + " to its end";
+      }
+      return ok;
+    }
+
+    // takes the next line out of a text, without the spaces at its end
+    bool next_line(const epee::wipeable_string &text, size_t &pos, std::string &line)
+    {
+      if (pos >= text.size())
+        return false;
+      const char *begin = text.data() + pos;
+      const char *end = std::find(begin, text.data() + text.size(), '\n');
+      pos += (size_t)(end - begin) + 1;
+      while (end != begin && (end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t'))
+        --end;
+      line.assign(begin, end);
+      return true;
+    }
+
+#ifndef _WIN32
+    // On macOS fsync leaves the data in the disk's own cache, which a power failure empties.
+    bool sync_to_disk(int fd)
+    {
+#ifdef F_FULLFSYNC
+      if (fcntl(fd, F_FULLFSYNC) == 0)
+        return true;
+      // Not every file system has this. Any other error is one of the disk, and fsync might not
+      // report it a second time.
+      if (errno != ENOTSUP && errno != EOPNOTSUPP && errno != EINVAL && errno != ENOTTY)
+        return false;
+#endif
+      return fsync(fd) == 0;
+    }
+#endif
+
+    // Writes the text to the file so that after a crash the file holds either the old or the new text.
+    // Where the name is a link, the file that it leads to is replaced, and the link stays.
+    bool write_file_durably(const std::string &name, const epee::wipeable_string &text, bool owner_only)
+    {
+      boost::filesystem::path file(name);
+      boost::system::error_code ec;
+      if (boost::filesystem::is_symlink(file, ec))
+      {
+        file = boost::filesystem::canonical(file, ec);
+        if (ec)
+          return false;
+      }
+      // Always a new file: one that is there already (from a crash, or put there by somebody else)
+      // would keep its owner and its rights, and a link would be followed.
+      boost::filesystem::path tmp = file;
+      tmp += ".tmp";
+#ifndef _WIN32
+      unlink(tmp.c_str());
+      const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL, owner_only ? 0600 : 0644);
       if (fd < 0)
         return false;
       size_t done = 0;
@@ -85,24 +169,19 @@ namespace cryptonote
       {
         const ssize_t n = write(fd, text.data() + done, text.size() - done);
         if (n <= 0)
-        {
-          close(fd);
-          return false;
-        }
+          break;
         done += (size_t)n;
       }
-      if (fsync(fd) != 0)
+      bool written = done == text.size() && sync_to_disk(fd);
+      written = close(fd) == 0 && written;
+      if (!written || tools::replace_file(tmp.string(), file.string()))
       {
-        close(fd);
+        unlink(tmp.c_str());
         return false;
       }
-      if (close(fd) != 0)
-        return false;
-      if (tools::replace_file(tmp, file))
-        return false;
       // The new name is an entry of the directory, and only what the directory holds on the disk
       // survives a power failure: without this the old file could be back afterwards.
-      std::string dir = boost::filesystem::path(file).parent_path().string();
+      std::string dir = file.parent_path().string();
       if (dir.empty())
         dir = ".";
       // From here on the file is the new one whatever this function answers, so only what
@@ -117,7 +196,7 @@ namespace cryptonote
       }
       else
       {
-        synced = fsync(dir_fd) == 0;
+        synced = sync_to_disk(dir_fd);
         if (!synced)
           cannot_sync = errno == EINVAL || errno == EBADF || errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENOSYS;
         close(dir_fd);
@@ -127,25 +206,30 @@ namespace cryptonote
         static std::atomic<bool> said(false);
         if (!said.exchange(true))
         {
-          MWARNING("The directory " << dir << " cannot be synced to the disk: after a power failure " << file << " may be as it was before it was last written");
+          MWARNING("The directory " << dir << " cannot be synced to the disk: after a power failure " << name << " may be as it was before it was last written");
         }
       }
       return synced || cannot_sync;
 #else
-      FILE *f = fopen(tmp.c_str(), "wb");
-      if (!f)
+      _wremove(tmp.c_str());
+      const int fd = _wopen(tmp.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+      if (fd < 0)
         return false;
-      const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size() && fflush(f) == 0 && _commit(_fileno(f)) == 0;
-      if (fclose(f) != 0 || !ok)
-        return false;
-      if (tools::replace_file(tmp, file))
-        return false;
-      // the same for the file under its new name: the file system writes its log of the renaming with it
-      f = fopen(file.c_str(), "rb+");
-      if (f)
+      bool written = text.size() <= (size_t)std::numeric_limits<int>::max()
+          && _write(fd, text.data(), (unsigned int)text.size()) == (int)text.size() && _commit(fd) == 0;
+      written = _close(fd) == 0 && written;
+      // (that function takes names in UTF-8)
+      if (!written || tools::replace_file(epee::string_tools::utf16_to_utf8(tmp.wstring()), epee::string_tools::utf16_to_utf8(file.wstring())))
       {
-        _commit(_fileno(f));
-        fclose(f);
+        _wremove(tmp.c_str());
+        return false;
+      }
+      // the same for the file under its new name: the file system writes its log of the renaming with it
+      const int renamed_fd = _wopen(file.c_str(), _O_RDWR | _O_BINARY);
+      if (renamed_fd >= 0)
+      {
+        _commit(renamed_fd);
+        _close(renamed_fd);
       }
       return true;
 #endif
@@ -197,19 +281,14 @@ namespace cryptonote
   bool pos_validator::read_key_file(const std::string &file, std::vector<pos::bls_secret_key> &keys, std::string &err)
   {
     keys.clear();
-    std::ifstream in(file);
-    if (!in)
-    {
-      err = "cannot open " + file;
+    epee::wipeable_string text;
+    if (!read_whole_file(file, text, err))
       return false;
-    }
     std::string line;
-    size_t n = 0;
-    while (std::getline(in, line))
+    size_t n = 0, at = 0;
+    while (next_line(text, at, line))
     {
       ++n;
-      while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
-        line.pop_back();
       if (line.empty() || line[0] == '#')
         continue;
       pos::bls_secret_key sk;
@@ -228,24 +307,19 @@ namespace cryptonote
   //------------------------------------------------------------------
   bool pos_validator::add_key_to_file(const std::string &file, pos::bls_secret_key &key, pos::bls_public_key &pubkey, std::string &err)
   {
-    std::string text;
-    if (boost::filesystem::exists(file))
+    epee::wipeable_string text;
+    if (file_exists(file))
     {
-      std::ifstream in(file, std::ios::binary);
-      if (!in)
-      {
-        err = "cannot open " + file;
+      // The file is replaced further down. A key of it that was not read would be gone then, and
+      // with it the only way to let its validator leave and to get the stake back.
+      if (!read_whole_file(file, text, err))
         return false;
-      }
-      std::stringstream ss;
-      ss << in.rdbuf();
-      text = ss.str();
-      if (!text.empty() && text.back() != '\n')
+      if (!text.empty() && text.data()[text.size() - 1] != '\n')
         text += '\n';
     }
     else
     {
-      text = "# Rapd validator keys: one secret key per line. Whoever reads this file can get the validators slashed.\n";
+      text += "# Rapd validator keys: one secret key per line. Whoever reads this file can get the validators slashed.\n";
     }
     pos::bls::generate_secret_key(key);
     if (!pos::bls::secret_key_to_public_key(key, pubkey))
@@ -254,11 +328,10 @@ namespace cryptonote
       return false;
     }
     std::string hex = key_to_hex(key);
-    text += hex + "\n";
-    const bool ok = write_file_durably(file, text, true);
+    text += hex;
+    text += '\n';
     memwipe(&hex[0], hex.size());
-    memwipe(&text[0], text.size());
-    if (!ok)
+    if (!write_file_durably(file, text, true))
     {
       err = "cannot write " + file;
       return false;
@@ -319,21 +392,16 @@ namespace cryptonote
   bool pos_validator::read_protection_file(const std::string &file, std::vector<protection_record> &records, std::string &err)
   {
     records.clear();
-    if (!boost::filesystem::exists(file))
+    if (!file_exists(file))
       return true;
-    std::ifstream in(file);
-    if (!in)
-    {
-      err = "cannot open " + file;
+    epee::wipeable_string text;
+    if (!read_whole_file(file, text, err))
       return false;
-    }
     std::string line;
-    size_t n = 0;
-    while (std::getline(in, line))
+    size_t n = 0, at = 0;
+    while (next_line(text, at, line))
     {
       ++n;
-      while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
-        line.pop_back();
       if (line.empty() || line[0] == '#')
         continue;
       std::istringstream ss(line);
@@ -386,12 +454,6 @@ namespace cryptonote
       if (!merged)
         records.push_back(r);
     }
-    if (in.bad() || !in.eof())
-    {
-      err = "cannot read " + file + " to its end";
-      records.clear();
-      return false;
-    }
     return true;
   }
   //------------------------------------------------------------------
@@ -417,7 +479,7 @@ namespace cryptonote
   //------------------------------------------------------------------
   bool pos_validator::load_protection()
   {
-    if (!boost::filesystem::exists(m_protection_file))
+    if (!file_exists(m_protection_file))
     {
       MWARNING("Validator keys: " << m_protection_file << " does not exist yet. If these keys have signed before, on this or another computer, wait for two final epochs before running them here.");
       return true;

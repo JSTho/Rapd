@@ -8406,7 +8406,7 @@ bool simple_wallet::validator_new_key(const std::vector<std::string> &args)
   }
   success_msg_writer() << tr("New validator key added to ") << args[0] << ENDL
     << tr("Public key: ") << epee::string_tools::pod_to_hex(pubkey);
-  message_writer() << tr("The daemon reads the file when it starts (--pos-validator-keys). Keep the file secret and in one place only: a key that is used by two nodes at once gets its validator slashed.");
+  message_writer() << tr("The daemon reads the file when it starts (--pos-validator-keys). Keep the file secret, and keep a copy of it: without its key a validator cannot be told to leave. No other node may use the copy: a key that is used by two nodes at once gets its validator slashed.");
   return true;
 }
 //----------------------------------------------------------------------------------------------------

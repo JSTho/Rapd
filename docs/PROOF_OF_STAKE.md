@@ -56,7 +56,12 @@ trusted daemon.
 1. Make a validator key: `validator_new_key <key_file>`. The secret key is added to the file,
    which is not encrypted. (The command line wallet splits a command at every space, so the
    file's path must not hold one.) Whoever reads it can get the validator slashed, but cannot take the
-   stake: the stake is only ever paid out to the wallet that made the first deposit.
+   stake: the stake is only ever paid out to the wallet that made the first deposit. Keep a copy of
+   the file where no node uses it. Without its key a validator does no duties, cannot be told to
+   leave and gets no more stake. It loses its balance bit by bit, and only when 1,000,000 coins are
+   left is it made to leave and paid out: a stake of 2,000,000 coins gets there in half a year, one
+   of 128,000,000 coins in less than four years. A stake that is too small for the validator to
+   start (see 2.) stays where it is for good.
 2. Stake: `stake <amount> <key_file>`. This sends a private transaction to the stake address
    with the validator's public key, the wallet's main address as the payout address, and
    a signature of the validator key. The wallet shows the fee and asks before it sends.
@@ -186,7 +191,8 @@ number of coins in existence.
 ## Wallet RPC (version 1.41)
 
 `new_validator_key`, `stake`, `validator_exit`, `get_validators`. The first three are not
-available in restricted mode.
+available in restricted mode, and `stake`, like a transfer, not while the wallet syncs in the
+background.
 
 ## For developers: test chains
 

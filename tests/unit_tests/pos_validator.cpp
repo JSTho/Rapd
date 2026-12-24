@@ -26,12 +26,13 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// The file in which a node records what its validators' keys have signed. A validator that
-// signs against its record is slashed, so the file is read strictly.
+// The file in which a node records what its validators' keys have signed, and the file with the
+// keys. A validator that signs against its record is slashed, so the record is read strictly.
 
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -286,4 +287,174 @@ TEST(pos_validator, protection_file_lines_for_one_key_are_taken_together)
   ASSERT_TRUE(cryptonote::pos_validator::read_protection_file(file.name(), read, err)) << err;
   ASSERT_EQ(read.size(), 1u);
   ASSERT_TRUE(same(read[0], make_record(1, true, 10, true, 3, 7)));
+}
+
+TEST(pos_validator, a_key_that_is_added_leaves_the_others_in_the_file)
+{
+  temp_file file;
+  std::vector<pos::bls_secret_key> added, read;
+  std::vector<pos::bls_public_key> pubkeys;
+  std::string err;
+  // (as many as take more room than one read of the file gets)
+  for (size_t i = 0; i < 70; ++i)
+  {
+    pos::bls_secret_key key;
+    pos::bls_public_key pubkey;
+    ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+    added.push_back(key);
+    pubkeys.push_back(pubkey);
+  }
+  ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
+  ASSERT_EQ(read.size(), added.size());
+  for (size_t i = 0; i < added.size(); ++i)
+  {
+    pos::bls_public_key pubkey;
+    ASSERT_TRUE(pos::bls::secret_key_to_public_key(read[i], pubkey));
+    ASSERT_TRUE(pubkey == pubkeys[i]) << i;
+  }
+
+  // a file that somebody has written: a remark, an empty line, no end of line after the last key
+  const std::string first = cryptonote::pos_validator::key_to_hex(added[0]), second = cryptonote::pos_validator::key_to_hex(added[1]);
+  file.write("# mine\n\n" + first + "\r\n" + second);
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+  std::ifstream in(file.name(), std::ios::binary);
+  std::stringstream text;
+  text << in.rdbuf();
+  ASSERT_EQ(text.str(), "# mine\n\n" + first + "\r\n" + second + "\n" + cryptonote::pos_validator::key_to_hex(key) + "\n");
+  ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
+  ASSERT_EQ(read.size(), 3u);
+
+  // an empty file is a file without keys
+  file.write("");
+  ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
+  ASSERT_TRUE(read.empty());
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+  ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
+  ASSERT_EQ(read.size(), 1u);
+}
+
+#ifndef _WIN32
+TEST(pos_validator, a_key_file_that_cannot_be_read_is_left_as_it_is)
+{
+  // Adding a key replaces the file by a new one that holds the old keys as well. If the old
+  // ones cannot be read (a fault of the disk), the file has to stay: without the key a
+  // validator can never be told to leave. A name that leads to a directory stands for such a
+  // file: it can be opened, and reading from it fails.
+  temp_file directory, file;
+  ASSERT_TRUE(boost::filesystem::create_directory(directory.path));
+  boost::filesystem::create_symlink(directory.path, file.path);
+  std::vector<pos::bls_secret_key> read;
+  std::string err;
+  ASSERT_FALSE(cryptonote::pos_validator::read_key_file(file.name(), read, err));
+  ASSERT_NE(err.find("cannot read"), std::string::npos) << err;
+  err.clear();
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err));
+  ASSERT_NE(err.find("cannot read"), std::string::npos) << err;
+  ASSERT_TRUE(boost::filesystem::is_symlink(file.path));
+
+  // nor is a record of signatures that cannot be read one without entries
+  std::vector<record> records;
+  err.clear();
+  ASSERT_FALSE(cryptonote::pos_validator::read_protection_file(file.name(), records, err));
+  ASSERT_NE(err.find("cannot read"), std::string::npos) << err;
+}
+
+TEST(pos_validator, a_new_key_file_uses_nothing_that_was_there)
+{
+  // The new file is made beside the old one, under a name that anybody can work out, and then
+  // takes its place. What lies there already may be readable by others or lead somewhere else.
+  temp_file file, other;
+  const std::string tmp = file.name() + ".tmp";
+  const auto rights = [&]() {
+    const boost::filesystem::file_status st = boost::filesystem::symlink_status(file.path);
+    return st.type() == boost::filesystem::regular_file ? (int)(st.permissions() & 0777) : -1;
+  };
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  std::string err;
+  other.write("something else");
+  ASSERT_EQ(chmod(other.name().c_str(), 0666), 0);
+  boost::filesystem::create_symlink(other.path, tmp);
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+  ASSERT_EQ(rights(), 0600);
+  std::ifstream in(other.name());
+  std::string line;
+  ASSERT_TRUE((bool)std::getline(in, line));
+  ASSERT_EQ(line, "something else");
+
+  boost::filesystem::rename(other.path, tmp);
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+  ASSERT_EQ(rights(), 0600);
+  ASSERT_FALSE(boost::filesystem::exists(tmp));
+  std::vector<pos::bls_secret_key> read;
+  ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
+  ASSERT_EQ(read.size(), 2u);
+
+  // a directory cannot be taken out of the way: no key is added, and the file stays
+  ASSERT_TRUE(boost::filesystem::create_directory(tmp));
+  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err));
+  ASSERT_NE(err.find("cannot write"), std::string::npos) << err;
+  ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
+  ASSERT_EQ(read.size(), 2u);
+}
+#endif
+
+#ifndef _WIN32
+TEST(pos_validator, a_link_to_a_key_file_stays_a_link)
+{
+  // the keys may lie on another (an encrypted) disk
+  temp_file directory, link;
+  ASSERT_TRUE(boost::filesystem::create_directory(directory.path));
+  const std::string file = (directory.path / "keys").string();
+  boost::filesystem::create_symlink(file, link.path);
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  std::vector<pos::bls_secret_key> read;
+  std::vector<record> records, read_records;
+  records.push_back(make_record(1, true, 12, true, 3, 4));
+  std::string err;
+
+  // while the disk is not there, there is no file, but that does not make this a new one
+  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(link.name(), key, pubkey, err));
+  ASSERT_NE(err.find("cannot open"), std::string::npos) << err;
+  err.clear();
+  ASSERT_FALSE(cryptonote::pos_validator::read_protection_file(link.name(), read_records, err));
+  ASSERT_NE(err.find("cannot open"), std::string::npos) << err;
+  ASSERT_FALSE(cryptonote::pos_validator::write_protection_file(link.name(), records));
+  ASSERT_TRUE(boost::filesystem::is_symlink(link.path));
+  ASSERT_FALSE(boost::filesystem::exists(file));
+
+  // a key is added to the file that the link leads to
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file, key, pubkey, err)) << err;
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(link.name(), key, pubkey, err)) << err;
+  ASSERT_TRUE(boost::filesystem::is_symlink(link.path));
+  ASSERT_FALSE(boost::filesystem::is_symlink(file));
+  ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file, read, err)) << err;
+  ASSERT_EQ(read.size(), 2u);
+
+  // and so is the record of signatures
+  ASSERT_TRUE(cryptonote::pos_validator::write_protection_file(link.name(), records));
+  ASSERT_TRUE(boost::filesystem::is_symlink(link.path));
+  ASSERT_TRUE(cryptonote::pos_validator::read_protection_file(file, read_records, err)) << err;
+  ASSERT_EQ(read_records.size(), 1u);
+  ASSERT_TRUE(same(read_records[0], records[0]));
+  ASSERT_FALSE(boost::filesystem::exists(link.name() + ".tmp"));
+  ASSERT_FALSE(boost::filesystem::exists(file + ".tmp"));
+  ASSERT_TRUE(boost::filesystem::remove(file));
+}
+#endif
+
+TEST(pos_validator, a_file_that_cannot_be_put_in_place_leaves_nothing_behind)
+{
+  // (a file cannot take the place of a directory)
+  temp_file directory;
+  ASSERT_TRUE(boost::filesystem::create_directory(directory.path));
+  std::vector<record> records;
+  records.push_back(make_record(1, true, 12, true, 3, 4));
+  ASSERT_FALSE(cryptonote::pos_validator::write_protection_file(directory.name(), records));
+  ASSERT_FALSE(boost::filesystem::exists(directory.name() + ".tmp"));
 }

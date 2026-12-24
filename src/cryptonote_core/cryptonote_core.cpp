@@ -1504,21 +1504,17 @@ namespace cryptonote
       std::vector<crypto::hash> missed_txs;
       std::vector<cryptonote::blobdata> txs;
       m_blockchain_storage.get_transactions_blobs(b.tx_hashes, txs, missed_txs);
-      if (bvc.m_pos_side_block && !missed_txs.empty())
+      if (bvc.m_pos_side_block)
       {
-        // the transactions of a block beside the main chain are in the pool
-        txs.clear();
-        missed_txs.clear();
-        for (const crypto::hash &txid: b.tx_hashes)
+        // the transactions of a block beside the main chain are in the pool, if they are not on the main chain as well
+        for (const crypto::hash &txid: missed_txs)
         {
           cryptonote::blobdata txblob;
-          if (m_mempool.get_transaction(txid, txblob))
-            txs.push_back(std::move(txblob));
-          else
-            missed_txs.push_back(txid);
+          if (!m_mempool.get_transaction(txid, txblob))
+            return false;
+          txs.push_back(std::move(txblob));
         }
-        if (!missed_txs.empty())
-          return false;
+        missed_txs.clear();
       }
       if(missed_txs.size() &&  m_blockchain_storage.get_block_id_by_height(get_block_height(b)) != get_block_hash(b))
       {

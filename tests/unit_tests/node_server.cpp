@@ -2194,5 +2194,94 @@ TEST(cryptonote_protocol_handler, surplus_blocks_that_could_not_be_written_are_n
   EXPECT_EQ(p2p.dropped.size(), 1u);
 }
 
+// A proof of stake block is passed on without its transactions, also if it is not on the main chain.
+// A peer that does not have one of them asks for it, and is not dropped for that.
+TEST(cryptonote_protocol_handler, transactions_of_a_block_beside_the_main_chain_can_be_asked_for)
+{
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p, true};
+  cryptonote::cryptonote_connection_context peer;
+  set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+  p2p.connections = {&peer};
+
+  std::vector<cryptonote::transaction> txs(3);
+  std::vector<crypto::hash> hashes;
+  for (size_t i = 0; i < txs.size(); ++i)
+  {
+    txs[i].version = 1;
+    txs[i].vin.push_back(cryptonote::txin_gen{i + 1});
+    hashes.push_back(cryptonote::get_transaction_hash(txs[i]));
+  }
+  crypto::hash id;
+  core.side_block = make_test_block(7, crypto::null_hash, 1, id, hashes);
+
+  const auto ask = [&](const crypto::hash& block_id, const std::vector<uint64_t>& which)
+  {
+    p2p.asked.clear();
+    p2p.dropped.clear();
+    p2p.fail_score = 0;
+    cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX::request request{};
+    request.block_hash = block_id;
+    request.current_blockchain_height = 8;
+    request.missing_tx_indices = which;
+    return send_to<cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX>(handler, peer, request);
+  };
+  // the transactions of the block that were sent
+  const auto got = [&]()
+  {
+    std::set<crypto::hash> ids;
+    cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::request answer{};
+    if (p2p.asked != std::vector<int>{cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::ID})
+      return ids;
+    p2p.message.remove_prefix(sizeof(epee::levin::bucket_head2));
+    if (!epee::serialization::load_t_from_binary(answer, epee::to_span(p2p.message)) || answer.b.block != core.side_block)
+      return ids;
+    for (const auto& blob : answer.b.txs)
+    {
+      cryptonote::transaction tx;
+      if (cryptonote::parse_and_validate_tx_from_blob(blob, tx))
+        ids.insert(cryptonote::get_transaction_hash(tx));
+    }
+    return ids;
+  };
+
+  for (const bool started : {false, true})
+  {
+    SCOPED_TRACE(started);
+    core.started = started;
+    // some are on the main chain (in another block), the others are in the pool
+    for (size_t n = 0; n <= txs.size(); ++n)
+    {
+      core.in_chain.assign(txs.begin(), txs.begin() + n);
+      core.in_pool.assign(txs.begin() + n, txs.end());
+      ASSERT_TRUE(ask(id, {0, 2, 1}));
+      EXPECT_TRUE(p2p.dropped.empty()) << n;
+      EXPECT_EQ(got(), (std::set<crypto::hash>{hashes.begin(), hashes.end()})) << n;
+      ASSERT_TRUE(ask(id, {1}));
+      EXPECT_TRUE(p2p.dropped.empty()) << n;
+      EXPECT_EQ(got(), (std::set<crypto::hash>{hashes[1]})) << n;
+    }
+    // One of them is not here any more, or the block itself is not. Before proof of stake that is an
+    // offence, as only blocks of the main chain are passed on.
+    core.in_chain = {txs[0]};
+    core.in_pool = {txs[2]};
+    ASSERT_TRUE(ask(id, {0, 1}));
+    EXPECT_TRUE(p2p.asked.empty());
+    EXPECT_EQ(p2p.dropped.size(), started ? 0u : 1u);
+    crypto::hash other = id;
+    other.data[0] ^= 1;
+    ASSERT_TRUE(ask(other, {0}));
+    EXPECT_TRUE(p2p.asked.empty());
+    EXPECT_EQ(p2p.dropped.size(), started ? 0u : 1u);
+    // what no honest node asks for stays an offence
+    ASSERT_TRUE(ask(id, {0, 0}));
+    EXPECT_EQ(p2p.dropped.size(), 1u);
+    EXPECT_EQ(p2p.fail_score, 1u);
+    ASSERT_TRUE(ask(id, {3}));
+    EXPECT_EQ(p2p.dropped.size(), 1u);
+  }
+}
+
 namespace nodetool { template class node_server<cryptonote::t_cryptonote_protocol_handler<test_core>>; }
 namespace cryptonote { template class t_cryptonote_protocol_handler<test_core>; }

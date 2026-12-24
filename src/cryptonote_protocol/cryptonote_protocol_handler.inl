@@ -935,9 +935,19 @@ namespace cryptonote
     std::vector<std::pair<cryptonote::blobdata, block>> local_blocks;
     std::vector<cryptonote::blobdata> local_txs;
 
+    // Under proof of stake a valid block is passed on even if it is not on the main chain, and it can
+    // be gone when a peer asks for its transactions: of the blocks that one proposer signs for one
+    // slot only a few are kept. So the peer has done nothing wrong if they cannot be found here.
+    const bool pos_started = m_core.pos_started();
+
     block b;
     if (!m_core.get_block_by_hash(arg.block_hash, b))
     {
+      if (pos_started)
+      {
+        LOG_PRINT_CCONTEXT_L1("Block " << arg.block_hash << " is not here (any more), request for its transactions ignored");
+        return 1;
+      }
       LOG_ERROR_CCONTEXT("failed to find block: " << arg.block_hash << ", dropping connection");
       drop_connection(context, false, false);
       return 1;
@@ -995,17 +1005,28 @@ namespace cryptonote
       drop_connection(context, false, false);
       return 1;
     }
-    if (!missed.empty() || txs.size() != txids.size())
+    for(auto& tx: txs)
     {
+      fluffy_response.b.txs.push_back(t_serializable_object_to_blob(tx));
+    }
+    // the transactions of a block that is not on the main chain are in the pool
+    for(const auto& tx_hash: missed)
+    {
+      cryptonote::blobdata tx_blob;
+      if(m_core.get_pool_transaction(tx_hash, tx_blob))
+        fluffy_response.b.txs.push_back(std::move(tx_blob));
+    }
+    if (fluffy_response.b.txs.size() != txids.size())
+    {
+      if (pos_started)
+      {
+        LOG_PRINT_CCONTEXT_L1("Not all transactions of block " << arg.block_hash << " are here (any more), request for them ignored");
+        return 1;
+      }
       LOG_ERROR_CCONTEXT("Failed to handle request NOTIFY_REQUEST_FLUFFY_MISSING_TX, "
         << missed.size() << " requested transactions not found" << ", dropping connection");
       drop_connection(context, false, false);
       return 1;
-    }
-
-    for(auto& tx: txs)
-    {
-      fluffy_response.b.txs.push_back(t_serializable_object_to_blob(tx));
     }
 
     LOG_PRINT_CCONTEXT_L2

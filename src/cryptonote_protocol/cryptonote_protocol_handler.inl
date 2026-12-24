@@ -556,70 +556,12 @@ namespace cryptonote
     int t_cryptonote_protocol_handler<t_core>::handle_notify_new_block(int command, NOTIFY_NEW_BLOCK::request& arg, cryptonote_connection_context& context)
   {
     MLOGIF_P2P_MESSAGE(crypto::hash hash; cryptonote::block b; bool ret = cryptonote::parse_and_validate_block_from_blob(arg.b.block, b); if (ret) hash = cryptonote::get_block_hash(b);, ret, "Received NOTIFY_NEW_BLOCK " << hash << " (height " << arg.current_blockchain_height << ", " << arg.b.txs.size() << " txes)");
-    if(context.m_state != cryptonote_connection_context::state_normal)
-      return 1;
-    if(!is_synchronized() || m_no_sync) // can happen if a peer connection goes to normal but another thread still hasn't finished adding queued blocks
-    {
-      LOG_DEBUG_CC(context, "Received new block while syncing, ignored");
-      return 1;
-    }
-    if(refuse_block(context, arg.b.block))
-      return 1;
-    m_core.pause_mine();
-    std::vector<block_complete_entry> blocks;
-    blocks.push_back(arg.b);
-    m_core.prepare_handle_incoming_blocks(blocks);
-    for(auto tx_blob_it = arg.b.txs.begin(); tx_blob_it!=arg.b.txs.end();tx_blob_it++)
-    {
-      cryptonote::tx_verification_context tvc = AUTO_VAL_INIT(tvc);
-      m_core.handle_incoming_tx(*tx_blob_it, tvc, true, true, false);
-      if(tvc.m_verifivation_failed)
-      {
-        if (tvc.m_no_drop_offense)
-        {
-          // the database could not take it (a full disk, for example): nothing is wrong with what the peer sent
-          LOG_PRINT_CCONTEXT_L1("A transaction of the new block could not be added to the pool. The block is not taken");
-        }
-        else
-        {
-          LOG_PRINT_CCONTEXT_L1("Block verification failed: transaction verification failed, dropping connection");
-          drop_connection(context, false, false);
-        }
-        m_core.cleanup_handle_incoming_blocks();
-        m_core.resume_mine();
-        return 1;
-      }
-    }
-
-    block_verification_context bvc = {};
-    m_core.handle_incoming_block(arg.b.block, bvc); // got block from handle_notify_new_block
-    if (!m_core.cleanup_handle_incoming_blocks(true))
-    {
-      LOG_PRINT_CCONTEXT_L0("Failure in cleanup_handle_incoming_blocks");
-      m_core.resume_mine();
-      return 1;
-    }
-    m_core.resume_mine();
-    if(bvc.m_verifivation_failed)
-    {
-      LOG_PRINT_CCONTEXT_L0("Block verification failed, dropping connection");
-      drop_connection(context, true, false);
-      return 1;
-    }
-    if(bvc.m_pos_surplus)
-      count_surplus_block(context.m_remote_address, arg.b.block);
-    // (a valid proof of stake block beside the main chain is passed on as well: validators can only vote for what they have seen)
-    if(bvc.m_added_to_main_chain || bvc.m_pos_side_block)
-    {
-      //TODO: Add here announce protocol usage
-      relay_block(arg, context);
-    }else if(bvc.m_marked_as_orphaned)
-    {
-      context.m_state = cryptonote_connection_context::state_synchronizing;
-      send_initial_chain_request(context);
-    }
-
-    return 1;
+    // It goes the way of a block that comes without its transactions. So the peer is asked for those that are
+    // neither in the message nor here, and other nodes get the block from this one with all of them.
+    NOTIFY_NEW_FLUFFY_BLOCK::request fluffy_arg = AUTO_VAL_INIT(fluffy_arg);
+    fluffy_arg.b = std::move(arg.b);
+    fluffy_arg.current_blockchain_height = arg.current_blockchain_height;
+    return handle_notify_new_fluffy_block(command, fluffy_arg, context);
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>

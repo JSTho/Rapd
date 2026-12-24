@@ -1663,6 +1663,16 @@ namespace
       bvc.m_pos_surplus = b.pos_slot < surplus_below;
       return true;
     }
+    bool handle_incoming_tx(const cryptonote::blobdata& blob, cryptonote::tx_verification_context&, bool, bool, bool)
+    {
+      in_pool.emplace_back();
+      return cryptonote::parse_and_validate_tx_from_blob(blob, in_pool.back());
+    }
+    bool pool_has_tx(const crypto::hash& id) const
+    {
+      cryptonote::blobdata blob;
+      return get_pool_transaction(id, blob);
+    }
     bool handle_incoming_txs(const std::vector<cryptonote::blobdata>& blobs, std::vector<cryptonote::tx_verification_context>& tvc, bool, bool, bool)
     {
       tvc.assign(blobs.size(), {});
@@ -1727,6 +1737,7 @@ namespace
     unsigned fail_score = 0;
     epee::net_utils::network_address blamed{};
     size_t passed_on = 0;           // to how many peers a block was passed on, in all
+    epee::byte_slice last_passed_on;
 
     bool add_host_fail(const epee::net_utils::network_address& address, unsigned score) override
     {
@@ -1739,9 +1750,11 @@ namespace
       dropped.push_back(context.m_connection_id);
       return true;
     }
-    bool relay_notify_to_list(int, epee::levin::message_writer, std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> to) override
+    bool relay_notify_to_list(int command, epee::levin::message_writer writer, std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> to) override
     {
       passed_on += to.size();
+      if (!to.empty())
+        last_passed_on = writer.finalize_notify(command);
       return true;
     }
     bool invoke_notify_to_peer(int command, epee::levin::message_writer writer, const epee::net_utils::connection_context_base&) override
@@ -1790,6 +1803,25 @@ namespace
     b.pos_proposer_index = proposer;
     id = cryptonote::get_block_hash(b);
     return cryptonote::block_to_blob(b);
+  }
+
+  std::vector<cryptonote::transaction> make_test_transactions(size_t count)
+  {
+    std::vector<cryptonote::transaction> txs(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+      txs[i].version = 1;
+      txs[i].vin.push_back(cryptonote::txin_gen{i + 1});
+    }
+    return txs;
+  }
+
+  // reads a message that the node has sent
+  template<typename t_command>
+  bool read_sent(epee::byte_slice message, typename t_command::request& request)
+  {
+    message.remove_prefix(sizeof(epee::levin::bucket_head2));
+    return epee::serialization::load_t_from_binary(request, epee::to_span(message));
   }
 
   template<typename t_command>
@@ -2194,6 +2226,84 @@ TEST(cryptonote_protocol_handler, surplus_blocks_that_could_not_be_written_are_n
   EXPECT_EQ(p2p.dropped.size(), 1u);
 }
 
+// Whichever of its transactions come with an announced block, and in whichever form it comes: it is
+// passed on with all of them. If the node does not have one, it asks the peer for it.
+TEST(cryptonote_protocol_handler, an_announced_block_is_passed_on_with_all_its_transactions)
+{
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p, true};
+  cryptonote::cryptonote_connection_context sender, other;
+  set_test_peer(sender, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+  set_test_peer(other, 2, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
+  p2p.connections = {&sender, &other};
+
+  const std::vector<cryptonote::transaction> txs = make_test_transactions(3);
+  std::vector<crypto::hash> hashes;
+  std::vector<cryptonote::blobdata> blobs;
+  for (const auto& tx : txs)
+  {
+    hashes.push_back(cryptonote::get_transaction_hash(tx));
+    blobs.push_back(cryptonote::tx_to_blob(tx));
+  }
+
+  const auto send = [&](bool fluffy, const cryptonote::blobdata& block, const std::vector<cryptonote::blobdata>& with)
+  {
+    cryptonote::NOTIFY_NEW_BLOCK::request request{};
+    request.b.block = block;
+    request.b.txs = with;
+    request.current_blockchain_height = 8;
+    if (!fluffy)
+      return send_to<cryptonote::NOTIFY_NEW_BLOCK>(handler, sender, request);
+    cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::request fluffy_request{};
+    fluffy_request.b = request.b;
+    fluffy_request.current_blockchain_height = 8;
+    return send_to<cryptonote::NOTIFY_NEW_FLUFFY_BLOCK>(handler, sender, fluffy_request);
+  };
+
+  uint64_t slot = 0;
+  for (const uint8_t version : {uint8_t(1), uint8_t(HF_VERSION_ETH_POS)})
+    for (const bool fluffy : {false, true})
+      for (unsigned int which = 0; which < 8; ++which)
+      {
+        SCOPED_TRACE(testing::Message() << "version " << (int)version << ", fluffy: " << fluffy << ", transactions: " << which);
+        // the first one is on the main chain, the second one is in the pool, the third one is not here
+        core.in_chain = {txs[0]};
+        core.in_pool = {txs[1]};
+        core.top = version < HF_VERSION_ETH_POS;
+        core.looked_at = 0;
+        p2p.asked.clear();
+        p2p.passed_on = 0;
+
+        crypto::hash id;
+        const cryptonote::blobdata block = make_test_block(7, crypto::null_hash, ++slot, id, hashes, 5, version);
+        std::vector<cryptonote::blobdata> with;
+        for (size_t i = 0; i < blobs.size(); ++i)
+          if (which >> i & 1)
+            with.push_back(blobs[i]);
+        ASSERT_TRUE(send(fluffy, block, with));
+        if (!(which & 4))
+        {
+          EXPECT_EQ(core.looked_at, 0u);
+          EXPECT_EQ(p2p.passed_on, 0u);
+          ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX::ID});
+          cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX::request request{};
+          ASSERT_TRUE(read_sent<cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX>(std::move(p2p.message), request));
+          EXPECT_EQ(request.block_hash, id);
+          EXPECT_EQ(request.missing_tx_indices, std::vector<uint64_t>{2});
+          ASSERT_TRUE(send(true, block, {blobs[2]}));
+        }
+        EXPECT_EQ(core.looked_at, 1u);
+        EXPECT_EQ(p2p.passed_on, 1u);
+        cryptonote::NOTIFY_NEW_BLOCK::request passed_on{};
+        ASSERT_TRUE(read_sent<cryptonote::NOTIFY_NEW_BLOCK>(std::move(p2p.last_passed_on), passed_on));
+        EXPECT_EQ(passed_on.b.block, block);
+        EXPECT_EQ(passed_on.b.txs, blobs);
+        EXPECT_TRUE(p2p.dropped.empty());
+        EXPECT_EQ(p2p.fail_score, 0u);
+      }
+}
+
 // A proof of stake block is passed on without its transactions, also if it is not on the main chain.
 // A peer that does not have one of them asks for it, and is not dropped for that.
 TEST(cryptonote_protocol_handler, transactions_of_a_block_beside_the_main_chain_can_be_asked_for)
@@ -2205,14 +2315,10 @@ TEST(cryptonote_protocol_handler, transactions_of_a_block_beside_the_main_chain_
   set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
   p2p.connections = {&peer};
 
-  std::vector<cryptonote::transaction> txs(3);
+  const std::vector<cryptonote::transaction> txs = make_test_transactions(3);
   std::vector<crypto::hash> hashes;
-  for (size_t i = 0; i < txs.size(); ++i)
-  {
-    txs[i].version = 1;
-    txs[i].vin.push_back(cryptonote::txin_gen{i + 1});
-    hashes.push_back(cryptonote::get_transaction_hash(txs[i]));
-  }
+  for (const auto& tx : txs)
+    hashes.push_back(cryptonote::get_transaction_hash(tx));
   crypto::hash id;
   core.side_block = make_test_block(7, crypto::null_hash, 1, id, hashes);
 
@@ -2232,10 +2338,8 @@ TEST(cryptonote_protocol_handler, transactions_of_a_block_beside_the_main_chain_
   {
     std::set<crypto::hash> ids;
     cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::request answer{};
-    if (p2p.asked != std::vector<int>{cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::ID})
-      return ids;
-    p2p.message.remove_prefix(sizeof(epee::levin::bucket_head2));
-    if (!epee::serialization::load_t_from_binary(answer, epee::to_span(p2p.message)) || answer.b.block != core.side_block)
+    if (p2p.asked != std::vector<int>{cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::ID} ||
+        !read_sent<cryptonote::NOTIFY_NEW_FLUFFY_BLOCK>(std::move(p2p.message), answer) || answer.b.block != core.side_block)
       return ids;
     for (const auto& blob : answer.b.txs)
     {

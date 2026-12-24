@@ -257,6 +257,19 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
       }
     }
   }
+  // Whoever hands in a block hands in its transactions before it, so they are in the pool or on the
+  // chain now. Without one of them the block could not join the chain when the fork choice names it,
+  // and nodes that hear of it from this one would ask for it in vain. (Nothing is wrong with the
+  // block itself: it is taken when it comes with its transactions.)
+  for (const crypto::hash &tx_id: bl.tx_hashes)
+  {
+    if (!m_tx_pool.have_tx(tx_id) && !m_db->tx_exists(tx_id))
+    {
+      MERROR_VER("Block with id: " << id << " is not taken: its transaction " << tx_id << " is missing");
+      bvc.m_verifivation_failed = true;
+      return false;
+    }
+  }
 
   const uint64_t now_ms = pos_now_ms();
   std::string err;

@@ -166,6 +166,8 @@ namespace cryptonote
     void send_chain_request(cryptonote_connection_context& context, NOTIFY_REQUEST_CHAIN::request& request);
     bool request_missing_objects(cryptonote_connection_context& context, bool check_having_blocks, bool force_next_span = false);
     bool on_connection_synchronized();
+    // makes this node count as synchronized if its chain itself shows that it is not behind; part of the regular work
+    void see_if_synchronized();
     // no connection is in a state of fetching its peer's chain
     bool no_peer_ahead() const;
     bool should_download_next_span(cryptonote_connection_context& context) const;
@@ -223,6 +225,8 @@ namespace cryptonote
     uint64_t m_surplus_senders_since{0};                   // when the count began (misc_utils::get_tick_count())
     boost::mutex m_surplus_senders_mutex;
     std::atomic<uint64_t> m_add_blocks_pause_end{0};  // set while blocks wait that the database could not write: they are not tried again before this moment (misc_utils::get_tick_count())
+    crypto::hash m_still_top_id{};          // see_if_synchronized(): the chain's top block,
+    uint64_t m_still_since{0};              // and since when it is that while there are peers (misc_utils::get_tick_count())
     epee::math_helper::once_a_time_seconds<8> m_idle_peer_kicker;
     epee::math_helper::once_a_time_milliseconds<100> m_standby_checker;
     epee::math_helper::once_a_time_seconds<101> m_sync_search_checker;

@@ -45,8 +45,9 @@ namespace cryptonote
     // votes, exits and proofs of offences of the validator proof of stake
     virtual bool relay_pos_messages(NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& exclude_context)=0;
     // Whether this node's chain is as far as its peers' chains, for the validators' duties: true
-    // once a synchronization has ended, and also while no peer is known to be ahead (a node that
-    // is ahead of all its peers, or has none, never hears that it is synchronized).
+    // once a synchronization has ended or the chain itself shows that it is not behind, and also
+    // while no peer is known to be ahead (a node that is ahead of all its peers, or has none, never
+    // hears that it is synchronized).
     virtual bool is_chain_synchronized() const=0;
     //virtual bool request_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, cryptonote_connection_context& context)=0;
   };

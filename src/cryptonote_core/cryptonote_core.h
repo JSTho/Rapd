@@ -309,6 +309,20 @@ namespace cryptonote
      bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const { return m_blockchain_storage.pos_cannot_take(id, prev_id); }
 
      /**
+      * @copydoc Blockchain::pos_top_is_recent
+      *
+      * @note see Blockchain::pos_top_is_recent
+      */
+     bool pos_top_is_recent() const { return m_blockchain_storage.pos_top_is_recent(); }
+
+     /**
+      * @copydoc Blockchain::pos_seconds_per_slot
+      *
+      * @note see Blockchain::pos_seconds_per_slot
+      */
+     uint64_t pos_seconds_per_slot() const { return m_blockchain_storage.pos_seconds_per_slot(); }
+
+     /**
       * @brief the block that the validators' proof of stake started with (the null hash if it has not started)
       *
       * Slots are counted from its time: after a start on another block they mean other times.

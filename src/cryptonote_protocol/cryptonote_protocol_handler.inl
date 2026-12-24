@@ -1585,13 +1585,15 @@ skip:
               }
               return leave(span_connection_id);
             }
-            if(bvc.m_pos_conflicts_with_final)
+            if(bvc.m_pos_conflicts_with_final || bvc.m_pos_not_now)
             {
               // A block that does not build on this node's final checkpoint can come from an honest
-              // node that stood on the losing side of a split. Nothing more of its chain can be taken,
-              // so the download from it ends. But nothing is held against it, and it stays connected:
-              // it can fetch this node's chain.
-              LOG_PRINT_CCONTEXT_L1("Block received at sync phase does not build on the final checkpoint, the download from its sender ends");
+              // node that stood on the losing side of a split. And that a block's slot has not started
+              // yet can be the fault of this node's clock. Nothing more of the sender's chain can be
+              // taken now, so the download from it ends. But nothing is held against it, and it stays
+              // connected: it can fetch this node's chain, and it is asked again when it names a block
+              // that this node lacks.
+              LOG_PRINT_CCONTEXT_L1("Block received at sync phase " << (bvc.m_pos_not_now ? "cannot be judged now" : "does not build on the final checkpoint") << ", the download from its sender ends");
               if (!end_of_bad_span())
                 return leave_after_failure(started);
               m_block_queue.flush_spans(span_connection_id, true);
@@ -1704,6 +1706,7 @@ skip:
     m_idle_peer_kicker.do_call(boost::bind(&t_cryptonote_protocol_handler<t_core>::kick_idle_peers, this));
     m_standby_checker.do_call(boost::bind(&t_cryptonote_protocol_handler<t_core>::check_standby_peers, this));
     m_sync_search_checker.do_call(boost::bind(&t_cryptonote_protocol_handler<t_core>::update_sync_search, this));
+    see_if_synchronized();
     return m_core.on_idle();
   }
   //------------------------------------------------------------------------------------------------------------------------
@@ -2339,6 +2342,41 @@ skip:
   bool t_cryptonote_protocol_handler<t_core>::is_chain_synchronized() const
   {
     return m_synchronized || no_peer_ahead();
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::see_if_synchronized()
+  {
+    // Under the validators' proof of stake a node finds out by itself that it is not behind. As long as a
+    // peer names blocks that this node lacks, and does not send them, nothing else would say so: the
+    // node's validators would be silent, and no announced block and no vote would be taken.
+    if (m_synchronized || !m_core.pos_started())
+      return;
+    bool synchronized = m_core.pos_top_is_recent();
+    if (!synchronized)
+    {
+      // There may be no recent block anywhere, when all nodes have stopped for a while. Then it is
+      // enough that this node has peers and its chain stands still: one that has more blocks would
+      // have sent some within two slots.
+      uint64_t top_height = 0;
+      crypto::hash top_id = crypto::null_hash;
+      m_core.get_blockchain_top(top_height, top_id);
+      bool has_peer = false;
+      m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool{
+        has_peer = context.m_state != cryptonote_connection_context::state_before_handshake;
+        return !has_peer;
+      });
+      const uint64_t now = epee::misc_utils::get_tick_count();
+      if (!has_peer || m_still_since == 0 || top_id != m_still_top_id)
+      {
+        m_still_top_id = top_id;
+        m_still_since = now;
+      }
+      else
+        synchronized = now - m_still_since >= 2000 * m_core.pos_seconds_per_slot();
+    }
+    if (synchronized)
+      on_connection_synchronized();
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>

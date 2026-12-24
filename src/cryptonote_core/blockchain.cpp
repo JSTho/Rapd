@@ -4179,7 +4179,7 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
 
   // Once proof of stake has started the fork choice says which blocks make the chain; a proof
   // of stake block before that is a block from further on than this chain has got.
-  if (m_pos.enabled() && (m_pos.started() || bl.major_version >= HF_VERSION_ETH_POS))
+  if (is_for_pos(bl))
   {
     rtxn_guard.stop();
     const bool r = handle_pos_block(bl, id, bvc);

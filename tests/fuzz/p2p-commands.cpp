@@ -131,6 +131,8 @@ public:
   bool pos_started() const { return false; }
   bool pos_may_be_ahead(uint64_t height) const { return false; }
   bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const { return false; }
+  bool pos_top_is_recent() const { return false; }
+  uint64_t pos_seconds_per_slot() const { return 0; }
   crypto::hash get_pos_anchor_id() const { return crypto::null_hash; }
   bool is_within_compiled_block_hash_area(uint64_t height) const { return false; }
   void stop() {}

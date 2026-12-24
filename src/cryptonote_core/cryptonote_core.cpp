@@ -1727,10 +1727,11 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
   bool core::pos_idle()
   {
-    if (!m_blockchain_storage.pos_started())
-      return true;
     try
     {
+      m_blockchain_storage.restore_pos_state();
+      if (!m_blockchain_storage.pos_started())
+        return true;
       m_blockchain_storage.pos_tick();
     }
     catch (const std::exception &e)

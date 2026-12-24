@@ -43,6 +43,7 @@
 #include <boost/multi_index/hashed_index.hpp>
 #include <boost/multi_index/member.hpp>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -810,6 +811,28 @@ namespace cryptonote
     bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const;
 
     /**
+     * @brief whether the chain's top block is of the slot that it is now by this node's clock, or of the one before
+     *
+     * If it is, this node's chain is not behind, whatever its peers say about theirs. False while
+     * proof of stake has not started.
+     */
+    bool pos_top_is_recent() const;
+
+    /**
+     * @brief how long a slot of the validator proof of stake takes, in seconds
+     */
+    uint64_t pos_seconds_per_slot() const { return m_pos.config().seconds_per_slot; }
+
+    /**
+     * @brief works out the proof of stake state again if that has failed when it was needed
+     *
+     * Blocks that come do that as well. But while a node lacks the state its validators make
+     * none, and other nodes may be waiting for them. To be called regularly. (After a failure
+     * there is a pause until the next try.)
+     */
+    void restore_pos_state();
+
+    /**
      * @brief checks what a new block has to pass before anything is done with its transactions
      *
      * That is something for proof of stake blocks only: the validator drawn for the slot has to have
@@ -1183,7 +1206,9 @@ namespace cryptonote
     bool m_pos_config_set;                  // set_pos_config() has been called
     std::atomic<bool> m_pos_started;        // m_pos.started(), readable without the lock
     bool m_pos_switching;                   // update_pos_head() is moving the chain
-    bool m_pos_rebuild_needed;              // proof of stake blocks left the chain behind the fork choice's back
+    std::atomic<bool> m_pos_rebuild_needed; // proof of stake blocks left the chain behind the fork choice's back, or the state could not be worked out
+    std::chrono::steady_clock::time_point m_pos_next_rebuild; // retry_pos_rebuild() does nothing before
+    static constexpr int POS_REBUILD_PAUSE_SECONDS = 10; // the least time between two of its tries
     bool m_pos_in_batch;                    // a database batch is open whose outcome m_batch_success tells
     struct pos_reorg { uint64_t split_height; uint64_t height; uint64_t discarded; };
     std::vector<pos_reorg> m_pos_reorgs;    // changes of branch that the operator's program is yet to be told of
@@ -1525,6 +1550,9 @@ namespace cryptonote
 
     // tries rebuild_pos() again if it has failed the last time (nothing about proof of stake is known until it works)
     void retry_pos_rebuild();
+
+    // whether the block is one for handle_pos_block()
+    bool is_for_pos(const block &bl) const;
 
     /**
      * @brief the first part of handle_pos_block(): what needs none of the block's transactions and costs little

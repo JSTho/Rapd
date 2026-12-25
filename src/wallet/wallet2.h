@@ -96,6 +96,9 @@ namespace tools
     uint64_t pick();
     gamma_picker(const std::vector<uint64_t> &rct_offsets);
     gamma_picker(const std::vector<uint64_t> &rct_offsets, double shape, double scale);
+    // The blocks of rct_offsets from pos_start_index on are proof of stake blocks, which take
+    // pos_block_seconds each (the blocks before them five minutes).
+    gamma_picker(const std::vector<uint64_t> &rct_offsets, double shape, double scale, size_t pos_start_index, uint64_t pos_block_seconds);
     uint64_t get_num_rct_outs() const { return num_rct_outputs; }
 
   private:
@@ -112,7 +115,13 @@ private:
     const std::vector<uint64_t> &rct_offsets;
     const uint64_t *begin, *end;
     uint64_t num_rct_outputs;
-    double average_output_time;
+    double average_output_time;             // seconds per output before the proof of stake blocks
+    // the proof of stake blocks of the last year: how long they took, how many outputs they have,
+    // and the seconds per output among them
+    double pos_seconds, pos_outputs, pos_output_time;
+    // the age of the youngest output that can be spent, and the time after it in which an output
+    // that the gamma distribution would have spent sooner is spent
+    uint64_t unlock_seconds, recent_spend_window;
   };
 
   class wallet_keys_unlocker
@@ -920,6 +929,12 @@ private:
     //
     // The daemon's proof of stake state.
     bool get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, std::string &err);
+    // The height of the first proof of stake block and the seconds of a slot: false when the
+    // daemon's chain has no proof of stake blocks (or the daemon does not know of them).
+    bool get_pos_era(uint64_t &start_height, uint64_t &seconds_per_slot);
+    // About how long the blocks from from_height to to_height took: five minutes each before
+    // pos_start_height, pos_seconds each from there on.
+    static uint64_t seconds_of_blocks(uint64_t from_height, uint64_t to_height, uint64_t pos_start_height, uint64_t pos_seconds);
     // Validators by public key or, with no key, those that pay out to this wallet's main address.
     bool get_pos_validators(const std::vector<pos::bls_public_key> &pubkeys, cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &res, std::string &err);
     // The transaction that stakes `amount` for the validator key. The validator pays out to this

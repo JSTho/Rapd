@@ -292,3 +292,80 @@ TEST(select_outputs, exact_unlock_block_tiny)
 
   EXPECT_TRUE(found_the_one_output);
 }
+
+// (wallet2.cpp's GAMMA_SHAPE and GAMMA_SCALE)
+static const double TEST_GAMMA_SHAPE = 19.28, TEST_GAMMA_SCALE = 1 / 1.61;
+
+// The age of the output of block `o` on a chain of one output per block: five minute blocks, then
+// `pos_blocks` proof of stake blocks of `pos_seconds` each.
+static double age_of(uint64_t o, uint64_t n_outs, uint64_t pos_blocks, uint64_t pos_seconds)
+{
+  const uint64_t newer = n_outs - 1 - o;
+  return newer < pos_blocks ? (double)newer * pos_seconds : (double)pos_blocks * pos_seconds + (double)(newer - pos_blocks) * DIFFICULTY_TARGET_V13;
+}
+
+static double median_age(const std::vector<uint64_t> &offsets, size_t pos_start_index, uint64_t pos_seconds)
+{
+  tools::gamma_picker picker(offsets, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, pos_start_index, pos_seconds);
+  const uint64_t n_outs = offsets.back();
+  std::vector<double> ages(100000);
+  for (size_t i = 0; i < ages.size(); )
+  {
+    const uint64_t o = picker.pick();
+    if (o >= n_outs)
+      continue;
+    ages[i++] = age_of(o, n_outs, offsets.size() - pos_start_index, pos_seconds);
+  }
+  return epee::misc_utils::median(ages);
+}
+
+TEST(select_outputs, gamma_with_proof_of_stake_blocks)
+{
+  // Five minute blocks, then a month of one second blocks: the spend ages that the picker gives
+  // are the gamma distribution's, as on a chain of five minute blocks alone (see the gamma test).
+  // A picker that took every block for five minutes would pick outputs 300 times too young.
+  std::vector<uint64_t> offsets(200000 + 3000000);
+  for (size_t i = 0; i < offsets.size(); ++i)
+    offsets[i] = i + 1;
+  const double median = median_age(offsets, 200000, 1);
+  MDEBUG("median age: " << median / 86400. << " days");
+  ASSERT_GE(median, 1.3 * 86400);
+  ASSERT_LE(median, 1.48 * 86400);
+  // the same chain taken as five minute blocks only: half of the picks younger than ten minutes
+  tools::gamma_picker old(offsets);
+  std::vector<double> ages(10000);
+  for (size_t i = 0; i < ages.size(); )
+  {
+    const uint64_t o = old.pick();
+    if (o < offsets.back())
+      ages[i++] = age_of(o, offsets.back(), 3000000, 1);
+  }
+  ASSERT_LT(epee::misc_utils::median(ages), 600);
+}
+
+TEST(select_outputs, gamma_with_more_than_a_year_of_proof_of_stake_blocks)
+{
+  // The rate of outputs is the one of the last year: here proof of stake blocks only.
+  std::vector<uint64_t> offsets(1000 + 3500000);
+  for (size_t i = 0; i < offsets.size(); ++i)
+    offsets[i] = i + 1;
+  const double median = median_age(offsets, 1000, 10);
+  MDEBUG("median age: " << median / 86400. << " days");
+  ASSERT_GE(median, 1.3 * 86400);
+  ASSERT_LE(median, 1.48 * 86400);
+  // a range of proof of stake blocks that does not fit is refused
+  ASSERT_THROW(tools::gamma_picker(offsets, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, offsets.size() + 1, 10), std::exception);
+  ASSERT_THROW(tools::gamma_picker(offsets, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, 1000, 0), std::exception);
+}
+
+TEST(select_outputs, seconds_of_blocks)
+{
+  const uint64_t none = std::numeric_limits<uint64_t>::max();
+  ASSERT_EQ(tools::wallet2::seconds_of_blocks(10, 20, none, 0), 10 * DIFFICULTY_TARGET_V13);
+  ASSERT_EQ(tools::wallet2::seconds_of_blocks(10, 20, 15, 1), 5 * DIFFICULTY_TARGET_V13 + 5);
+  ASSERT_EQ(tools::wallet2::seconds_of_blocks(10, 20, 5, 1), 10);
+  ASSERT_EQ(tools::wallet2::seconds_of_blocks(10, 20, 20, 1), 10 * DIFFICULTY_TARGET_V13);
+  ASSERT_EQ(tools::wallet2::seconds_of_blocks(10, 20, 10, 2), 20);
+  ASSERT_EQ(tools::wallet2::seconds_of_blocks(10, 10, 5, 1), 0);
+  ASSERT_EQ(tools::wallet2::seconds_of_blocks(20, 10, 5, 1), 0);
+}

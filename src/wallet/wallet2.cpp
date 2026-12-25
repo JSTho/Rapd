@@ -157,10 +157,6 @@ using namespace cryptonote;
 
 #define IGNORE_LONG_PAYMENT_ID_FROM_BLOCK_VERSION 12
 
-// in seconds, with XCash's current block time (five minute blocks), as the gamma picker uses
-#define DEFAULT_UNLOCK_TIME (CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE * DIFFICULTY_TARGET_V13)
-#define RECENT_SPEND_WINDOW (15 * DIFFICULTY_TARGET_V13)
-
 static const std::string MULTISIG_SIGNATURE_MAGIC = "SigMultisigPkV1";
 
 static const std::string ASCII_OUTPUT_MAGIC = "MoneroAsciiDataV1";
@@ -1142,20 +1138,49 @@ constexpr const std::chrono::seconds wallet2::rpc_timeout;
 const char* wallet2::tr(const char* str) { return i18n_translate(str, "tools::wallet2"); }
 
 gamma_picker::gamma_picker(const std::vector<uint64_t> &rct_offsets, double shape, double scale):
+    gamma_picker(rct_offsets, shape, scale, rct_offsets.size(), 0)
+{
+}
+
+gamma_picker::gamma_picker(const std::vector<uint64_t> &rct_offsets, double shape, double scale, size_t pos_start_index, uint64_t pos_block_seconds):
     rct_offsets(rct_offsets)
 {
   gamma = std::gamma_distribution<double>(shape, scale);
   THROW_WALLET_EXCEPTION_IF(rct_offsets.size() < std::max<size_t>(1, CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE), error::wallet_internal_error, "Bad offset calculation");
-  // XCash's spend ages are converted with its current block time (five minute blocks)
-  const size_t blocks_in_a_year = 86400 * 365 / DIFFICULTY_TARGET_V13;
-  const size_t blocks_to_consider = std::min<size_t>(rct_offsets.size(), blocks_in_a_year);
-  const size_t outputs_to_consider = rct_offsets.back() - (blocks_to_consider < rct_offsets.size() ? rct_offsets[rct_offsets.size() - blocks_to_consider - 1] : 0);
+  THROW_WALLET_EXCEPTION_IF(pos_start_index > rct_offsets.size() || (pos_start_index < rct_offsets.size() && pos_block_seconds == 0), error::wallet_internal_error, "Bad proof of stake block range");
   begin = rct_offsets.data();
   end = rct_offsets.data() + rct_offsets.size() - (std::max(1, CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE) - 1);
   num_rct_outputs = *(end - 1);
   THROW_WALLET_EXCEPTION_IF(num_rct_outputs == 0, error::wallet_internal_error, "No rct outputs");
-  THROW_WALLET_EXCEPTION_IF(outputs_to_consider == 0, error::wallet_internal_error, "No outputs in consideration window");
-  average_output_time = DIFFICULTY_TARGET_V13 * blocks_to_consider / static_cast<double>(outputs_to_consider); // this assumes constant target over the whole rct range
+
+  // A spend age is turned into a number of outputs with the rate at which outputs came in the last
+  // year. XCash's blocks took five minutes; Rapd's proof of stake blocks take a slot each, so the
+  // rate of the proof of stake blocks and the rate of the blocks before them are worked out apart.
+  // (Without proof of stake blocks this is the rate over a year of five minute blocks, as before.)
+  const uint64_t year = 86400 * 365;
+  const size_t n = rct_offsets.size();
+  // outputs in the blocks before the block of the given index
+  const auto before = [&rct_offsets](size_t index) -> uint64_t { return index == 0 ? 0 : rct_offsets[index - 1]; };
+  const size_t pos_blocks = n - pos_start_index;
+  size_t pos_first = pos_start_index;           // the first proof of stake block of the last year
+  if (pos_blocks > 0 && pos_blocks * pos_block_seconds > year)
+    pos_first = n - year / pos_block_seconds;
+  pos_seconds = (double)((n - pos_first) * pos_block_seconds);
+  const uint64_t pos_count = rct_offsets.back() - before(pos_first);
+  pos_outputs = (double)pos_count;
+  pos_output_time = pos_count ? pos_seconds / pos_outputs : std::numeric_limits<double>::infinity();
+  // the five minute blocks of the rest of the year
+  const uint64_t old_seconds = pos_first == pos_start_index ? year - (n - pos_first) * pos_block_seconds : 0;
+  const size_t old_blocks = std::min<size_t>(pos_start_index, old_seconds / DIFFICULTY_TARGET_V13);
+  const uint64_t old_count = before(pos_start_index) - before(pos_start_index - old_blocks);
+  THROW_WALLET_EXCEPTION_IF(pos_count + old_count == 0, error::wallet_internal_error, "No outputs in consideration window");
+  // (spend ages beyond the year go on at the rate of the older blocks, or of the proof of stake
+  // blocks when the year has no other)
+  average_output_time = old_count ? DIFFICULTY_TARGET_V13 * old_blocks / static_cast<double>(old_count) : pos_output_time;
+  // in seconds of the blocks that come now
+  const uint64_t block_seconds = pos_blocks > 0 ? pos_block_seconds : DIFFICULTY_TARGET_V13;
+  unlock_seconds = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE * block_seconds;
+  recent_spend_window = 15 * block_seconds;
 };
 
 gamma_picker::gamma_picker(const std::vector<uint64_t> &rct_offsets): gamma_picker(rct_offsets, GAMMA_SHAPE, GAMMA_SCALE) {}
@@ -1165,7 +1190,7 @@ uint64_t gamma_picker::pick()
   double x = gamma(engine);
   x = exp(x);
 
-  if (x > DEFAULT_UNLOCK_TIME) 
+  if (x > unlock_seconds)
   {
     // We are trying to select an output from the chain that appeared 'x' seconds before the
     // current chain tip, where 'x' is selected from the gamma distribution recommended in Miller et al.
@@ -1179,22 +1204,24 @@ uint64_t gamma_picker::pick()
     // currently *unlocked* outputs, which means the earliest output that can be selected is not at the chain tip!
     // Therefore, we must offset 'x' so it matches up with the timing of the outputs being considered. We do
     // this by saying if 'x` equals the expected age of the first unlocked output (compared to the current
-    // chain tip - i.e. DEFAULT_UNLOCK_TIME), then select the first unlocked output.
-    x -= DEFAULT_UNLOCK_TIME;
+    // chain tip - i.e. unlock_seconds), then select the first unlocked output.
+    x -= unlock_seconds;
   }
-  else 
+  else
   {
     // If the spent time suggested by the gamma is less than the unlock time, that means the gamma is suggesting an output
     // that is no longer feasible to be spent (possible since the gamma was constructed when consensus rules did not enforce the
     // lock time). The assumption made in this code is that an output expected spent quicker than the unlock time would likely
-    // be spent within RECENT_SPEND_WINDOW after allowed. So it returns an output that falls between 0 and the RECENT_SPEND_WINDOW.
+    // be spent within recent_spend_window after allowed. So it returns an output that falls between 0 and the recent_spend_window.
     // The RECENT_SPEND_WINDOW was determined with empirical analysis of observed data.
-    x = crypto::rand_idx(static_cast<uint64_t>(RECENT_SPEND_WINDOW));
+    x = crypto::rand_idx(recent_spend_window);
   }
 
-  uint64_t output_index = x / average_output_time;
-  if (output_index >= num_rct_outputs)
+  // the proof of stake blocks at the end of the chain at their rate, the blocks before them at theirs
+  const double outputs = x <= pos_seconds ? x / pos_output_time : pos_outputs + (x - pos_seconds) / average_output_time;
+  if (!(outputs < (double)num_rct_outputs))
     return std::numeric_limits<uint64_t>::max(); // bad pick
+  uint64_t output_index = outputs;
   output_index = num_rct_outputs - 1 - output_index;
 
   const uint64_t *it = std::lower_bound(begin, end, output_index);
@@ -10025,7 +10052,14 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
 
     std::unique_ptr<gamma_picker> gamma;
     if (has_rct)
-      gamma.reset(new gamma_picker(rct_offsets));
+    {
+      // the proof of stake blocks at the end of the chain take a slot each
+      size_t pos_start_index = rct_offsets.size();
+      uint64_t pos_start_height = 0, pos_seconds = 0;
+      if (get_pos_era(pos_start_height, pos_seconds) && pos_start_height < height)
+        pos_start_index = rct_offsets.size() - std::min<uint64_t>(rct_offsets.size(), height - pos_start_height);
+      gamma.reset(new gamma_picker(rct_offsets, GAMMA_SHAPE, GAMMA_SCALE, pos_start_index, pos_seconds));
+    }
 
     size_t num_selected_transfers = 0;
     req.outputs.reserve(selected_transfers.size() * (base_requested_outputs_count + CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW));
@@ -13406,6 +13440,25 @@ bool wallet2::get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info,
   THROW_WALLET_EXCEPTION_IF(info.status == CORE_RPC_STATUS_BUSY, error::daemon_busy, "get_pos_info");
   THROW_WALLET_EXCEPTION_IF(info.status != CORE_RPC_STATUS_OK, error::wallet_generic_rpc_error, "get_pos_info", info.status);
   return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::get_pos_era(uint64_t &start_height, uint64_t &seconds_per_slot)
+{
+  cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
+  std::string err;
+  if (!get_pos_info(info, err) || !info.started || info.seconds_per_slot == 0)
+    return false;
+  start_height = info.anchor_height + 1;
+  seconds_per_slot = info.seconds_per_slot;
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+uint64_t wallet2::seconds_of_blocks(uint64_t from_height, uint64_t to_height, uint64_t pos_start_height, uint64_t pos_seconds)
+{
+  if (to_height <= from_height)
+    return 0;
+  const uint64_t pos_from = std::max(from_height, std::min(pos_start_height, to_height));
+  return (pos_from - from_height) * DIFFICULTY_TARGET_V13 + (to_height - pos_from) * pos_seconds;
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::get_pos_rules(const cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, pos::config &c, std::string &err) const

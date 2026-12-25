@@ -114,7 +114,7 @@ typedef cryptonote::simple_wallet sw;
 
 #define MIN_RING_SIZE 21 // Used to inform user about min ring size -- does not track actual protocol
 
-#define OLD_AGE_WARN_THRESHOLD (30 * 86400 / DIFFICULTY_TARGET_V13) // 30 days at XCash's current block time
+#define OLD_AGE_WARN_THRESHOLD (30 * 86400) // 30 days
 
 #define LOCK_IDLE_SCOPE() \
   bool auto_refresh_enabled = m_auto_refresh_enabled.load(std::memory_order_relaxed); \
@@ -1146,6 +1146,11 @@ bool simple_wallet::print_fee_info(const std::vector<std::string> &args/* = std:
     return true;
   }
 
+  // proof of stake blocks take a slot each
+  uint64_t pos_start_height = 0, pos_seconds = 0;
+  bool pos = false;
+  try { pos = m_wallet->get_pos_era(pos_start_height, pos_seconds); }
+  catch (const std::exception &e) { LOG_PRINT_L1("No proof of stake information: " << e.what()); }
   for (uint32_t priority = 1; priority <= 4; ++priority)
   {
     uint64_t nblocks_low = blocks[priority - 1].first;
@@ -1157,8 +1162,8 @@ bool simple_wallet::print_fee_info(const std::vector<std::string> &args/* = std:
       {
         msg = tr(" (current)");
       }
-      uint64_t minutes_low = m_wallet->use_fork_rules(HF_VERSION_PROOF_OF_STAKE, 0) ? nblocks_low * DIFFICULTY_TARGET_V13 / 60 : m_wallet->use_fork_rules(HF_VERSION_TWO_MINUTE_BLOCK_TIME, 0) ? nblocks_low * DIFFICULTY_TARGET_V12 / 60 : nblocks_low * DIFFICULTY_TARGET_V2 / 60;
-      uint64_t minutes_high = m_wallet->use_fork_rules(HF_VERSION_PROOF_OF_STAKE, 0) ? nblocks_high * DIFFICULTY_TARGET_V13 / 60 : m_wallet->use_fork_rules(HF_VERSION_TWO_MINUTE_BLOCK_TIME, 0) ? nblocks_high * DIFFICULTY_TARGET_V12 / 60 : nblocks_high * DIFFICULTY_TARGET_V2 / 60;
+      uint64_t minutes_low = pos ? nblocks_low * pos_seconds / 60 : m_wallet->use_fork_rules(HF_VERSION_PROOF_OF_STAKE, 0) ? nblocks_low * DIFFICULTY_TARGET_V13 / 60 : m_wallet->use_fork_rules(HF_VERSION_TWO_MINUTE_BLOCK_TIME, 0) ? nblocks_low * DIFFICULTY_TARGET_V12 / 60 : nblocks_low * DIFFICULTY_TARGET_V2 / 60;
+      uint64_t minutes_high = pos ? nblocks_high * pos_seconds / 60 : m_wallet->use_fork_rules(HF_VERSION_PROOF_OF_STAKE, 0) ? nblocks_high * DIFFICULTY_TARGET_V13 / 60 : m_wallet->use_fork_rules(HF_VERSION_TWO_MINUTE_BLOCK_TIME, 0) ? nblocks_high * DIFFICULTY_TARGET_V12 / 60 : nblocks_high * DIFFICULTY_TARGET_V2 / 60;
       if (nblocks_high == nblocks_low)
         message_writer() << (boost::format(tr("%u block (%u minutes) backlog at priority %u%s")) % nblocks_low % minutes_low % priority % msg).str();
       else
@@ -7042,6 +7047,13 @@ bool simple_wallet::prompt_if_old(const std::vector<tools::wallet2::pending_tx> 
   if (!err.empty())
     return true;
 
+  // (blocks took five minutes before proof of stake, and a slot each since)
+  uint64_t pos_start_height = std::numeric_limits<uint64_t>::max(), pos_seconds = 0;
+  bool pos = false;
+  try { pos = m_wallet->get_pos_era(pos_start_height, pos_seconds); }
+  catch (const std::exception &e) { LOG_PRINT_L1("No proof of stake information: " << e.what()); }
+  if (!pos)
+    pos_start_height = std::numeric_limits<uint64_t>::max();
   int max_n_old = 0;
   for (const auto &ptx: ptx_vector)
   {
@@ -7049,7 +7061,7 @@ bool simple_wallet::prompt_if_old(const std::vector<tools::wallet2::pending_tx> 
     for (const auto i: ptx.selected_transfers)
     {
       const tools::wallet2::transfer_details &td = m_wallet->get_transfer_details(i);
-      uint64_t age = bc_height - td.m_block_height;
+      const uint64_t age = tools::wallet2::seconds_of_blocks(td.m_block_height, bc_height, pos_start_height, pos_seconds);
       if (age > OLD_AGE_WARN_THRESHOLD)
         ++n_old;
     }

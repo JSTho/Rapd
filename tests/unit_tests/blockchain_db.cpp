@@ -255,6 +255,30 @@ TYPED_TEST(BlockchainDBTest, OpenAndClose)
   ASSERT_NO_THROW(this->m_db->close());
 }
 
+// The files that the code names are the ones LMDB writes: the size of the database is that of its data file, and a
+// database file left in the folder above (where older programs kept it) stops the open.
+TYPED_TEST(BlockchainDBTest, TheFilesAreTheOnesThatLMDBWrites)
+{
+  boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+  std::string dirPath = tempPath.string();
+
+  this->set_prefix(dirPath);
+
+  ASSERT_NO_THROW(this->m_db->open(dirPath));
+  this->get_filenames();
+  ASSERT_EQ(2u, this->m_filenames.size());
+  for (const std::string &f : this->m_filenames)
+    EXPECT_TRUE(boost::filesystem::is_regular_file(f)) << f;
+  const uint64_t size = boost::filesystem::file_size(this->m_filenames.front());
+  EXPECT_GT(size, 0u);
+  EXPECT_EQ(size, this->m_db->get_database_size());
+
+  TypeParam inner;
+  ASSERT_THROW(inner.open((tempPath / "lmdb").string()), DB_ERROR);
+
+  ASSERT_NO_THROW(this->m_db->close());
+}
+
 TYPED_TEST(BlockchainDBTest, AddBlock)
 {
 

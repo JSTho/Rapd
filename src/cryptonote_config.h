@@ -210,8 +210,8 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 #define RPC_IP_FAILS_BEFORE_BLOCK                       3
 
 #define CRYPTONOTE_NAME                         "Rapidly"
-#define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "Rapidly_data.mdb"
-#define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "Rapidly_lock.mdb"
+#define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "data.mdb"   // the names of the files that LMDB writes
+#define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "lock.mdb"
 #define CRYPTONOTE_POS_STATE_FILENAME           "Rapidly_pos_state.bin"   // beside the database files: the proof of stake state for restarts
 #define P2P_NET_DATA_FILENAME                   "Rapidly_p2pstate.bin"
 #define MINER_CONFIG_FILE_NAME                  "Rapidly_miner_conf.json"

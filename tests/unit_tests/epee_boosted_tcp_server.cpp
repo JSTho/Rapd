@@ -755,11 +755,12 @@ TEST(boosted_tcp_server, shutdown)
     epee::simple_event connected;
     server.async_call(
       [&]{
-        ASSERT_TRUE(
+        // (These are milliseconds. And the test has to go on in any case: it would wait for ever otherwise)
+        EXPECT_TRUE(
           server.connect(
             endpoint.address().to_string(),
             std::to_string(endpoint.port()),
-            5,
+            5000,
             context,
             "0.0.0.0",
             epee::net_utils::ssl_support_t::e_ssl_support_disabled

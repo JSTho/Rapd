@@ -1392,6 +1392,44 @@ TEST_F(tx_pool_v5, old_transactions_can_have_rings_of_different_sizes)
   EXPECT_TRUE(add(make_signed_tx({4, 2, 1}, OUTPUTS_HEIGHT, 0)).m_added_to_pool);
 }
 
+// In the proof of stake era no transaction pays a fee. One goes into a block when the block's reward is the same with it,
+// also when the reward is an amount that a float would round up. (It was left out then: the reward with it was compared
+// with the reward without it times a float of 1.0.)
+TEST_F(tx_pool_v5, a_payment_without_a_fee_goes_into_a_block_that_it_costs_nothing)
+{
+  const uint64_t h = OUTPUTS_HEIGHT;
+  const crypto::hash id = put(make_signed_tx(), false, &h, 0);
+  restart();
+  // the coins made so far such that the reward of the next block rounds up as a float, and such that it rounds down
+  const uint64_t height = m_db->chain.size();
+  uint64_t up = 0, down = 0;
+  for (uint64_t n = 1; n < 1000 && (!up || !down); ++n)
+  {
+    const uint64_t generated = n * 12345678901ull;
+    uint64_t reward = 0;
+    ASSERT_TRUE(get_block_reward(300000, 0, generated, reward, m_version, height));
+    ASSERT_GT(reward, 1u << 24);
+    const uint64_t as_float = reward * 1.0f;
+    if (as_float > reward && !up)
+      up = generated;
+    if (as_float < reward && !down)
+      down = generated;
+  }
+  ASSERT_NE(up, 0u);
+  ASSERT_NE(down, 0u);
+  for (const uint64_t generated: {up, down})
+  {
+    block b;
+    size_t weight = 0;
+    uint64_t fee = 1, reward = 0, without = 0;
+    ASSERT_TRUE(m_node.tx_pool.fill_block_template(b, 300000, generated, weight, fee, reward, m_version, height, true));
+    EXPECT_EQ(b.tx_hashes, std::vector<crypto::hash>{id}) << (generated == up ? "rounded up" : "rounded down");
+    EXPECT_EQ(fee, 0u);
+    ASSERT_TRUE(get_block_reward(300000, 0, generated, without, m_version, height));
+    EXPECT_EQ(reward, without);
+  }
+}
+
 // After a write that failed the pool reads itself again. If that fails as well, it does not know what its transactions
 // spend: another one that spends the same could get in beside them, and then a restarted node could not read its pool.
 TEST_F(tx_pool, a_pool_that_could_not_be_read_takes_only_what_comes_with_blocks)

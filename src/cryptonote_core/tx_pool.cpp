@@ -64,7 +64,6 @@ namespace cryptonote
     //      will work correctly.
     time_t const MIN_RELAY_TIME = (60 * 5); // only start re-relaying transactions after that many seconds
     time_t const MAX_RELAY_TIME = (60 * 60 * 4); // at most that many seconds between resends
-    float const ACCEPT_THRESHOLD = 1.0f;
 
     // a kind of increasing backoff within min/max bounds
     uint64_t get_relay_delay(time_t last_relay, time_t received)
@@ -75,9 +74,13 @@ namespace cryptonote
       return d;
     }
 
+    // A transaction goes into a block when the block's reward with it is at least the one without it. (This was the
+    // amount times a float of 1.0, which rounds an amount of more than 2^24 units to the nearest float, at times above
+    // the amount. A fee covers that; in the proof of stake era no transaction pays one, and in about every second block
+    // the reward was rounded up and no transaction went in.)
     uint64_t template_accept_threshold(uint64_t amount)
     {
-      return amount * ACCEPT_THRESHOLD;
+      return amount;
     }
 
     uint64_t get_transaction_weight_limit(uint8_t version)

@@ -390,4 +390,45 @@ TYPED_TEST(BlockchainDBTest, AViewEndsWithItsGuard)
   ASSERT_EQ(2, this->m_db->height());
 }
 
+// How much room a batch takes is an estimate, or is not known before, as when the chain goes over to another branch. A write that
+// finds no room fails. If the next batch began with the same file it would fail as well
+TYPED_TEST(BlockchainDBTest, TheFileMayGrowAfterAWriteThatFoundNoRoom)
+{
+  constexpr size_t FIRST_SIZE = 1 << 30;       // what a new file may grow to, and what is added to that when it is too small
+  boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+  std::string dirPath = tempPath.string();
+  if (sizeof(void*) < 8 || boost::filesystem::space(boost::filesystem::temp_directory_path()).available < FIRST_SIZE + FIRST_SIZE / 10)
+  {
+    std::cout << "There is not enough room for this test: it takes 3 GB of addresses, and 1.1 GB on the disk have to be free" << std::endl;
+    return;
+  }
+
+  this->set_prefix(dirPath);
+
+  ASSERT_NO_THROW(this->m_db->open(dirPath));
+  this->get_filenames();
+  this->init_hard_fork();
+
+  // (nobody gets to read these bytes)
+  const std::unique_ptr<char[]> too_much(new char[FIRST_SIZE]);
+  ASSERT_TRUE(this->m_db->batch_start());
+  EXPECT_THROW(this->m_db->add_txpool_tx(crypto::cn_fast_hash("a", 1), {too_much.get(), FIRST_SIZE}, txpool_tx_meta_t{}), DB_ERROR);
+  this->m_db->batch_abort();
+
+  ASSERT_TRUE(this->m_db->batch_start());
+  ASSERT_NO_THROW(this->m_db->add_block(this->m_blocks[0], t_sizes[0], t_diffs[0], t_coins[0], this->m_txs[0]));
+  this->m_db->batch_stop();
+  ASSERT_EQ(1, this->m_db->height());
+  ASSERT_NO_THROW(this->m_db->close());
+
+  // what it may grow to now is written down in the file
+  MDB_env *env = nullptr;
+  MDB_envinfo info{};
+  ASSERT_EQ(0, mdb_env_create(&env));
+  EXPECT_EQ(0, mdb_env_open(env, dirPath.c_str(), MDB_RDONLY, 0644));
+  EXPECT_EQ(0, mdb_env_info(env, &info));
+  mdb_env_close(env);
+  EXPECT_EQ(2 * FIRST_SIZE, info.me_mapsize);
+}
+
 }  // anonymous namespace

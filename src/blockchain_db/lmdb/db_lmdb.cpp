@@ -161,8 +161,15 @@ const char* const LMDB_PROPERTIES = "properties";
 const char zerokey[8] = {0};
 const MDB_val zerokval = { sizeof(zerokey), (void *)zerokey };
 
+// A write has failed because the database file had no room left. How much room a batch takes is only an estimate, or is not
+// known at all, as when the chain goes over to another branch. The next one begins with a larger file, or it would fail the
+// same way again and again.
+std::atomic<bool> map_was_full{false};
+
 const std::string lmdb_error(const std::string& error_string, int mdb_res)
 {
+  if (mdb_res == MDB_MAP_FULL)
+    map_was_full = true;
   const std::string full_string = error_string + mdb_strerror(mdb_res);
   return full_string;
 }
@@ -554,6 +561,7 @@ void BlockchainLMDB::do_resize(uint64_t increase_size)
   int result = mdb_env_set_mapsize(m_env, new_mapsize);
   if (result)
     throw0(DB_ERROR(lmdb_error("Failed to set new mapsize: ", result).c_str()));
+  map_was_full = false;
 
   MGINFO("LMDB Mapsize increased." << "  Old: " << mei.me_mapsize / (1024 * 1024) << "MiB" << ", New: " << new_mapsize / (1024 * 1024) << "MiB");
 
@@ -585,6 +593,12 @@ bool BlockchainLMDB::need_resize(uint64_t threshold_size) const
   LOG_PRINT_L1("Size threshold:  " << threshold_size);
   float resize_percent = RESIZE_PERCENT;
   LOG_PRINT_L1(boost::format("Percent used: %.04f  Percent threshold: %.04f") % (100.*size_used/mei.me_mapsize) % (100.*resize_percent));
+
+  if (map_was_full)
+  {
+    LOG_PRINT_L1("Threshold met (a write has failed for want of room)");
+    return true;
+  }
 
   if (threshold_size > 0 && mei.me_mapsize - size_used <= threshold_size)
   {
@@ -957,8 +971,8 @@ void BlockchainLMDB::remove_transaction_data(const crypto::hash& tx_hash, const 
   }
 
   // Don't delete the tx_indices entry until the end, after we're done with val_tx_id
-  if (mdb_cursor_del(m_cur_tx_indices, 0))
-      throw1(DB_ERROR("Failed to add removal of tx index to db transaction"));
+  if ((result = mdb_cursor_del(m_cur_tx_indices, 0)))
+      throw1(DB_ERROR(lmdb_error("Failed to add removal of tx index to db transaction: ", result).c_str()));
 }
 
 uint64_t BlockchainLMDB::add_output(const crypto::hash& tx_hash,
@@ -1047,7 +1061,7 @@ void BlockchainLMDB::add_tx_amount_output_indices(const uint64_t tx_id,
 
   result = mdb_cursor_put(m_cur_tx_outputs, &k_tx_id, &v, MDB_APPEND);
   if (result)
-    throw0(DB_ERROR(std::string("Failed to add <tx hash, amount output index array> to db transaction: ").append(mdb_strerror(result)).c_str()));
+    throw0(DB_ERROR(lmdb_error("Failed to add <tx hash, amount output index array> to db transaction: ", result).c_str()));
 }
 
 void BlockchainLMDB::remove_tx_outputs(const uint64_t tx_id, const transaction& tx)

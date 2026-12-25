@@ -203,9 +203,20 @@ namespace cryptonote
     /**
      * @brief action to take periodically
      *
-     * Currently checks transaction pool for stale ("stuck") transactions
+     * Currently checks transaction pool for stale ("stuck") transactions, and for those that can never
+     * hold again
      */
     void on_idle();
+
+    /**
+     * @brief remove transactions that can never hold again
+     *
+     * A transaction names the outputs that it uses by their places in the chain. If the blocks that have
+     * them make way for others, the outputs can move, and the transaction does not hold any more. It
+     * stays in the pool for as long as these blocks can come back. After that it would only keep its
+     * sender waiting, whose wallet does not use the money again while the transaction is in the pool.
+     */
+    void remove_dead_transactions();
 
     /**
      * @brief locks the transaction pool
@@ -336,8 +347,8 @@ namespace cryptonote
     /**
      * @brief check for presence of key images in the pool
      *
-     * As in have_tx_keyimg_as_spent, a transaction that came with a block and whose inputs did not
-     * hold does not count: a wallet would take its owner's output for spent.
+     * As in have_tx_keyimg_as_spent, a transaction does not count if its inputs do not hold on the chain
+     * as it is now: a wallet would take its owner's output for spent.
      *
      * @param key_images [in] vector of key images to check
      * @param spent [out] vector of bool to return
@@ -514,11 +525,36 @@ namespace cryptonote
     bool remove_stuck_transactions();
 
     /**
+     * @brief remove transactions that spend an output of another one that holds
+     *
+     * They do not hold any more: see have_tx_keyimg_as_spent(). Of those that spend the same output
+     * only one can be in the pool, besides others that came with a block and stay for as long as it may
+     * need them.
+     *
+     * @param tx the transaction that holds
+     * @param id its hash
+     *
+     * @return false if the database could not remove one
+     */
+    bool remove_rivals(const transaction_prefix &tx, const crypto::hash &id);
+
+    /**
+     * @brief check if the key images of a transaction in the pool count as spent
+     *
+     * @param txid the transaction's hash
+     * @param meta what the pool knows about it
+     *
+     * @return true if its inputs hold on the chain as it is now
+     */
+    bool spends(const crypto::hash &txid, txpool_tx_meta_t meta) const;
+
+    /**
      * @brief check if a transaction in the pool has a given spent key image
      *
      * A transaction that came with a block and whose inputs did not hold does not count. Its
      * signatures may be made up: then it has nothing to do with the owner of the output, and
-     * must not keep the owner's transaction out.
+     * must not keep the owner's transaction out. One that held once, but does not any more since
+     * the chain has changed, does not count either: its owner has to make another one.
      *
      * @param key_im the spent key image to look for
      * @param id a transaction that does not count either: the one that it is asked for
@@ -555,6 +591,20 @@ namespace cryptonote
      * @return true if they still hold
      */
     bool inputs_still_hold(const txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob) const;
+
+    /**
+     * @brief check if the inputs of a transaction in the pool hold on the chain as it is now
+     *
+     * As inputs_still_hold(), but if that cannot tell, they are checked again, whatever has been put
+     * down about them before.
+     *
+     * @param txid the transaction's hash
+     * @param meta what the pool knows about the transaction: may be changed, for update_txpool_tx()
+     * @param txblob the transaction
+     *
+     * @return true if they hold
+     */
+    bool holds_now(const crypto::hash &txid, txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob) const;
 
     /**
      * @brief check if the chain that this node has would take a transaction that is in the pool

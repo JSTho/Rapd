@@ -206,7 +206,19 @@ namespace cryptonote
         tvc.m_no_drop_offense = true;
         return false;
       }
-      if(have_tx_keyimges_as_spent(tx, id))
+      bool spent;
+      try
+      {
+        spent = have_tx_keyimges_as_spent(tx, id);
+      }
+      catch (const std::exception &e)
+      {
+        MERROR("Failed to look for the key images of tx " << id << " in the txpool: " << e.what());
+        tvc.m_verifivation_failed = true;
+        tvc.m_no_drop_offense = true;
+        return false;
+      }
+      if(spent)
       {
         mark_double_spend(tx);
         LOG_PRINT_L1("Transaction with id= "<< id << " used already spent key images");
@@ -323,6 +335,11 @@ namespace cryptonote
       {
         if (kept_by_block)
           m_parsed_tx_cache.insert(std::make_pair(id, tx));
+        else if (!remove_rivals(tx, id))
+        {
+          tvc.m_no_drop_offense = true;
+          return false;
+        }
         CRITICAL_REGION_LOCAL1(m_blockchain);
         LockedTXN lock(m_blockchain.get_db());
         m_blockchain.remove_txpool_tx(id);
@@ -361,7 +378,17 @@ namespace cryptonote
     // are not marked as such. (Room is made when the block does not need them any more, or by the
     // next transaction that comes by itself.)
     if (!kept_by_block)
-      prune(m_txpool_max_weight);
+    {
+      try
+      {
+        prune(m_txpool_max_weight);
+      }
+      catch (const std::exception &e)
+      {
+        // (this one is in the pool all the same)
+        MERROR("Failed to make room in the txpool: " << e.what());
+      }
+    }
 
     return true;
   }
@@ -474,9 +501,12 @@ namespace cryptonote
     for(const auto& in: tx.vin)
     {
       CHECKED_GET_SPECIFIC_VARIANT(in, const txin_to_key, txin, false);
-      // (of those that spend the same output only one has come by itself)
-      const bool spent = !kept_by_block && have_tx_keyimg_as_spent(txin.k_image, id);
       std::unordered_set<crypto::hash>& kei_image_set = m_spent_key_images[txin.k_image];
+      // (of those that spend the same output only one has come by itself)
+      const bool spent = !kept_by_block && std::any_of(kei_image_set.begin(), kei_image_set.end(), [this, &id](const crypto::hash &txid) {
+        txpool_tx_meta_t meta;
+        return txid != id && (!m_blockchain.get_txpool_tx_meta(txid, meta) || !meta.kept_by_block);
+      });
       CHECK_AND_ASSERT_MES(!spent, false, "internal error: kept_by_block=" << kept_by_block
                                           << ",  kei_image_set.size()=" << kei_image_set.size() << ENDL << "txin.k_image=" << txin.k_image << ENDL
                                           << "tx_id=" << id );
@@ -611,6 +641,34 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------------------------
+  bool tx_memory_pool::remove_rivals(const transaction_prefix &tx, const crypto::hash &id)
+  {
+    CRITICAL_REGION_LOCAL(m_transactions_lock);
+    CRITICAL_REGION_LOCAL1(m_blockchain);
+    std::unordered_set<crypto::hash> rivals;
+    for (const txin_v &in: tx.vin)
+    {
+      CHECKED_GET_SPECIFIC_VARIANT(in, const txin_to_key, txin, false);
+      const key_images_container::const_iterator found = m_spent_key_images.find(txin.k_image);
+      if (found != m_spent_key_images.end())
+        rivals.insert(found->second.begin(), found->second.end());
+    }
+    rivals.erase(id);
+    for (const crypto::hash &txid: rivals)
+    {
+      txpool_tx_meta_t meta;
+      transaction rival;
+      if (m_blockchain.get_txpool_tx_meta(txid, meta) && meta.kept_by_block)
+        continue;
+      if (!take_tx(txid, rival, meta))
+        return false;
+      m_input_cache.erase(txid);
+      m_parsed_tx_cache.erase(txid);
+      MINFO("Removed tx " << txid << " from txpool: it does not hold any more, and " << id << " spends the same output");
+    }
+    return true;
+  }
+  //---------------------------------------------------------------------------------
   void tx_memory_pool::release_block_txs(const std::vector<crypto::hash> &ids)
   {
     CRITICAL_REGION_LOCAL(m_transactions_lock);
@@ -634,8 +692,9 @@ namespace cryptonote
           const cryptonote::blobdata txblob = m_blockchain.get_txpool_tx_blob(id);
           transaction tx;
           // (as in add_tx())
-          if (m_timed_out_transactions.count(id) == 0 && m_blockchain.check_fee(meta.weight, meta.fee) && inputs_hold(id, meta, txblob, time_left)
-              && parse_and_validate_tx_base_from_blob(txblob, tx) && !have_tx_keyimges_as_spent(tx, id))
+          if (m_timed_out_transactions.count(id) == 0 && m_blockchain.check_fee(meta.weight, meta.fee)
+              && (can_spend(meta) ? holds_now(id, meta, txblob) : inputs_hold(id, meta, txblob, time_left))
+              && parse_and_validate_tx_base_from_blob(txblob, tx) && !have_tx_keyimges_as_spent(tx, id) && remove_rivals(tx, id))
           {
             meta.kept_by_block = false;
             m_blockchain.update_txpool_tx(id, meta);
@@ -842,7 +901,64 @@ namespace cryptonote
         reload();
       ++m_cookie;
     }
+    remove_dead_transactions();
     return true;
+  }
+  //---------------------------------------------------------------------------------
+  void tx_memory_pool::remove_dead_transactions()
+  {
+    CRITICAL_REGION_LOCAL(m_transactions_lock);
+    CRITICAL_REGION_LOCAL1(m_blockchain);
+    if (m_needs_reload)
+      return;
+
+    // those that use an output of a block that is not on the chain any more
+    std::vector<crypto::hash> suspects;
+    m_blockchain.for_all_txpool_txes([this, &suspects](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
+      if (!meta.kept_by_block && m_blockchain.get_block_id_by_height(meta.max_used_block_height) != meta.max_used_block_id)
+        suspects.push_back(txid);
+      return true;
+    }, false);
+    if (suspects.empty())
+      return;
+
+    // (in another order each time: there may not be the time for all of them)
+    std::shuffle(suspects.begin(), suspects.end(), crypto::random_device{});
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    LockedTXN lock(m_blockchain.get_db());
+    for (const crypto::hash &txid: suspects)
+    {
+      if (std::chrono::steady_clock::now() - start > SECOND_LOOK_TIME)
+        break;
+      try
+      {
+        txpool_tx_meta_t meta;
+        if (!m_blockchain.get_txpool_tx_meta(txid, meta))
+          continue;
+        const cryptonote::blobdata txblob = m_blockchain.get_txpool_tx_blob(txid);
+        transaction tx;
+        // While its blocks can come back, it stays.
+        if (!parse_and_validate_tx_base_from_blob(txblob, tx) || m_blockchain.may_hold_elsewhere(tx))
+          continue;
+        if (holds_now(txid, meta, txblob))
+        {
+          // the outputs have stayed what they were: these blocks are there for good
+          m_blockchain.update_txpool_tx(txid, meta);
+          continue;
+        }
+        if (take_tx(txid, tx, meta))
+          MINFO("Removed tx " << txid << " from txpool: it does not hold any more since the chain has changed");
+        m_input_cache.erase(txid);
+        m_parsed_tx_cache.erase(txid);
+      }
+      catch (const std::exception &e)
+      {
+        MERROR("Failed to look at tx " << txid << " in the txpool: " << e.what());
+        // ignore error
+      }
+    }
+    if (!lock.commit())
+      reload();
   }
   //---------------------------------------------------------------------------------
   //TODO: investigate whether boolean return is appropriate
@@ -1294,6 +1410,8 @@ namespace cryptonote
 
     spent.clear();
 
+    // (a transaction is looked at once, however many of its key images somebody asks for, and however often)
+    std::unordered_map<crypto::hash, bool> looked_at;
     for (const auto& image : key_images)
     {
       const auto found = m_spent_key_images.find(image);
@@ -1306,13 +1424,18 @@ namespace cryptonote
         {
           try
           {
-            txpool_tx_meta_t meta;
-            if (!m_blockchain.get_txpool_tx_meta(tx_id_hash, meta))
+            auto known = looked_at.find(tx_id_hash);
+            if (known == looked_at.end())
             {
-              MERROR("Failed to get tx meta from txpool");
-              return false;
+              txpool_tx_meta_t meta;
+              if (!m_blockchain.get_txpool_tx_meta(tx_id_hash, meta))
+              {
+                MERROR("Failed to get tx meta from txpool");
+                return false;
+              }
+              known = looked_at.emplace(tx_id_hash, (include_sensitive_data || meta.relayed) && spends(tx_id_hash, meta)).first;
             }
-            if (can_spend(meta) && (include_sensitive_data || meta.relayed))
+            if (known->second)
             {
               is_spent = true;
               break;
@@ -1391,10 +1514,15 @@ namespace cryptonote
     for (const crypto::hash &txid: found->second)
     {
       txpool_tx_meta_t meta;
-      if (txid != id && (!m_blockchain.get_txpool_tx_meta(txid, meta) || can_spend(meta)))
+      if (txid != id && (!m_blockchain.get_txpool_tx_meta(txid, meta) || spends(txid, meta)))
         return true;
     }
     return false;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::spends(const crypto::hash &txid, txpool_tx_meta_t meta) const
+  {
+    return can_spend(meta) && holds_now(txid, meta, m_blockchain.get_txpool_tx_blob(txid));
   }
   //---------------------------------------------------------------------------------
   void tx_memory_pool::lock() const
@@ -1499,6 +1627,17 @@ namespace cryptonote
       return false;
     transaction tx;
     return parse_and_validate_tx_base_from_blob(txblob, tx) && !m_blockchain.have_tx_keyimges_as_spent(tx);
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::holds_now(const crypto::hash &txid, txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob) const
+  {
+    if (inputs_still_hold(meta, txblob))
+      return true;
+    // Whatever was put down about it was for the chain of that time.
+    meta.max_used_block_height = meta.last_failed_height = 0;
+    meta.max_used_block_id = meta.last_failed_id = null_hash;
+    transaction tx;
+    return is_transaction_ready_to_go(meta, txid, txblob, tx);
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::inputs_hold(const crypto::hash &txid, txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob, std::chrono::steady_clock::duration &time_left) const

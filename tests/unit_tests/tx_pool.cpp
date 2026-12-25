@@ -62,10 +62,12 @@ namespace
     std::vector<crypto::hash> chain;
     std::vector<output_data_t> outputs;
     mutable size_t outputs_read = 0;            // how often somebody asked for some of them
+    mutable size_t txs_read = 0;                // how often somebody asked for the contents of one of the pool's transactions
     std::chrono::milliseconds reading_takes{0}; // that
     std::unordered_map<crypto::hash, entry> pool;
     std::unordered_set<crypto::key_image> spent;
     bool chain_can_be_read = true, pool_can_be_read = true;
+    mutable size_t fails_in = 0;                // so many calls from now on, the last one of them fails
     const uint8_t version;                      // of the rules, for all blocks but the first one
 
     explicit pool_db(uint8_t version): version(version)
@@ -74,14 +76,36 @@ namespace
       for (uint64_t h = 0; h < CHAIN_HEIGHT; ++h)
         chain.push_back(crypto::cn_fast_hash(&h, sizeof(h)));
     }
+    virtual bool batch_start(uint64_t blocks = 0, uint64_t bytes = 0) override
+    {
+      call();
+      if (m_batch)
+        return false;
+      m_batch = true;
+      m_before_batch = pool;
+      return true;
+    }
+    virtual void batch_stop() override
+    {
+      try { call(); }
+      catch (...) { batch_abort(); throw; }
+      m_batch = false;
+    }
+    virtual void batch_abort() override
+    {
+      pool = m_before_batch;
+      m_batch = m_broken = false;
+    }
     virtual uint64_t height() const override
     {
+      call();
       if (!chain_can_be_read)
         throw DB_ERROR_TXN_START("no reader slots left");
       return chain.size();
     }
     virtual bool block_exists(const crypto::hash &h, uint64_t *height) const override
     {
+      call();
       if (!chain_can_be_read)
         throw DB_ERROR_TXN_START("no reader slots left");
       return false;
@@ -95,18 +119,21 @@ namespace
     }
     virtual crypto::hash get_block_hash_from_height(const uint64_t &height) const override
     {
+      call();
       if (height >= chain.size())
         throw BLOCK_DNE("no such block");
       return chain[height];
     }
     virtual bool has_key_image(const crypto::key_image &img) const override
     {
+      call();
       if (!chain_can_be_read)
         throw DB_ERROR_TXN_START("no reader slots left");
       return spent.count(img) != 0;
     }
     virtual void get_output_key(const epee::span<const uint64_t> &amounts, const std::vector<uint64_t> &offsets, std::vector<output_data_t> &found, bool allow_partial = false) const override
     {
+      call();
       ++outputs_read;
       std::this_thread::sleep_for(reading_takes);
       found.clear();
@@ -117,15 +144,17 @@ namespace
 
     virtual void add_txpool_tx(const crypto::hash &txid, const blobdata_ref &blob, const txpool_tx_meta_t &meta) override
     {
+      call(true);
       if (!pool.emplace(txid, entry{meta, blobdata(blob.data(), blob.size())}).second)
         throw DB_ERROR("the pool has it already");
     }
-    virtual void update_txpool_tx(const crypto::hash &txid, const txpool_tx_meta_t &meta) override { pool.at(txid).meta = meta; }
+    virtual void update_txpool_tx(const crypto::hash &txid, const txpool_tx_meta_t &meta) override { call(true); pool.at(txid).meta = meta; }
     virtual uint64_t get_txpool_tx_count(bool include_unrelayed_txes = true) const override { return pool.size(); }
     virtual bool txpool_has_tx(const crypto::hash &txid) const override { return pool.count(txid) != 0; }
-    virtual void remove_txpool_tx(const crypto::hash &txid) override { pool.erase(txid); }
+    virtual void remove_txpool_tx(const crypto::hash &txid) override { call(true); pool.erase(txid); }
     virtual bool get_txpool_tx_meta(const crypto::hash &txid, txpool_tx_meta_t &meta) const override
     {
+      call();
       if (!pool_can_be_read)
         throw DB_ERROR_TXN_START("no reader slots left");
       const auto found = pool.find(txid);
@@ -136,15 +165,17 @@ namespace
     }
     virtual bool get_txpool_tx_blob(const crypto::hash &txid, blobdata &bd) const override
     {
+      call();
       const auto found = pool.find(txid);
       if (found == pool.end())
         return false;
       bd = found->second.blob;
       return true;
     }
-    virtual blobdata get_txpool_tx_blob(const crypto::hash &txid) const override { return pool.at(txid).blob; }
+    virtual blobdata get_txpool_tx_blob(const crypto::hash &txid) const override { call(); ++txs_read; return pool.at(txid).blob; }
     virtual bool for_all_txpool_txes(std::function<bool(const crypto::hash&, const txpool_tx_meta_t&, const blobdata_ref*)> f, bool include_blob = false, bool include_unrelayed_txes = false) const override
     {
+      call();
       if (!pool_can_be_read)
         throw DB_ERROR_TXN_START("no reader slots left");
       for (const auto &tx: pool)
@@ -154,6 +185,22 @@ namespace
           return false;
       }
       return true;
+    }
+
+  private:
+    std::unordered_map<crypto::hash, entry> m_before_batch;
+    bool m_batch = false;
+    mutable bool m_broken = false;              // the batch, by a write that has failed: it takes nothing more
+
+    void call(bool write = false) const
+    {
+      if (m_broken)
+        throw DB_ERROR("this transaction is broken");
+      if (fails_in && --fails_in == 0)
+      {
+        m_broken = write && m_batch;
+        throw DB_ERROR("the disk gives an error");
+      }
     }
   };
 
@@ -181,6 +228,7 @@ namespace
     BlockchainAndPool m_node;
     pool_db *m_db;                  // the chain owns it
     uint64_t m_made;
+    std::unordered_map<crypto::public_key, crypto::secret_key> m_keys;      // of the outputs that make_signed_tx() has made
 
     explicit tx_pool(uint8_t version = 1): m_version(version), m_options(version), m_db(new pool_db(version)), m_made(0) {}
 
@@ -226,6 +274,7 @@ namespace
           crypto::secret_key sec;
           crypto::generate_keys(pub, sec);
           m_db->outputs.push_back(output_data_t{pub, unlock_time, height, rct::identity()});
+          m_keys[pub] = sec;
           if (i + 1 < size)
             continue;
           crypto::generate_key_image(pub, sec, in.k_image);
@@ -245,6 +294,32 @@ namespace
       return tx;
     }
     transaction make_signed_tx(uint64_t height = OUTPUTS_HEIGHT, uint64_t unlock_time = 0) { return make_signed_tx({1}, height, unlock_time); }
+
+    // another one that spends the outputs that are at these places of the chain now
+    transaction spend_again(const std::vector<uint64_t> &places)
+    {
+      transaction tx;
+      tx.version = 1;
+      tx.unlock_time = ++m_made;
+      std::vector<std::pair<crypto::public_key, crypto::secret_key>> keys;
+      for (const uint64_t place: places)
+      {
+        const crypto::public_key &pub = m_db->outputs.at(place).pubkey;
+        keys.emplace_back(pub, m_keys.at(pub));
+        txin_to_key in;
+        in.amount = HIGH_FEE;
+        in.key_offsets.assign(1, place);
+        crypto::generate_key_image(pub, keys.back().second, in.k_image);
+        tx.vin.push_back(in);
+        tx.signatures.push_back(std::vector<crypto::signature>(1));
+      }
+      for (size_t n = 0; n < places.size(); ++n)
+      {
+        const crypto::public_key *ring = &keys[n].first;
+        crypto::generate_ring_signature(get_transaction_prefix_hash(tx), boost::get<txin_to_key>(tx.vin[n]).k_image, &ring, 1, keys[n].second, 0, tx.signatures[n].data());
+      }
+      return tx;
+    }
 
     // puts one into the database as if it had been in the pool for an hour. `checked`: the height of the newest block
     // that it refers to, as found when its inputs held. (Without it they did not.)
@@ -274,19 +349,39 @@ namespace
       m_db->chain.push_back(crypto::cn_fast_hash(&h, sizeof(h)));
       ASSERT_TRUE(m_node.tx_pool.on_blockchain_inc(h + 1, m_db->chain.back()));
     }
+    // the blocks from this height on make way for others
+    void other_blocks(uint64_t height, const std::string &name)
+    {
+      for (uint64_t h = height; h < m_db->chain.size(); ++h)
+        m_db->chain[h] = crypto::cn_fast_hash((name + std::to_string(h)).data(), name.size() + std::to_string(h).size());
+      ASSERT_TRUE(m_node.tx_pool.on_blockchain_dec(height, m_db->chain[height - 1]));
+      ASSERT_TRUE(m_node.tx_pool.on_blockchain_inc(m_db->chain.size(), m_db->chain.back()));
+    }
     // the pool reads the database again
     void restart() { ASSERT_TRUE(m_node.tx_pool.init()); }
 
     bool in_pool(const crypto::hash &id) const { return m_node.tx_pool.have_tx(id) && m_db->pool.count(id); }
     // what a wallet hears that asks for this output, from its own node or from somebody else's
-    bool is_spent(uint64_t n) const
+    bool is_spent(const crypto::key_image &ki) const
     {
       std::vector<bool> spent, spent_by_relayed;
-      EXPECT_TRUE(m_node.tx_pool.check_for_key_images({image(n)}, spent));
-      EXPECT_TRUE(m_node.tx_pool.check_for_key_images({image(n)}, spent_by_relayed, false));
+      EXPECT_TRUE(m_node.tx_pool.check_for_key_images({ki}, spent));
+      EXPECT_TRUE(m_node.tx_pool.check_for_key_images({ki}, spent_by_relayed, false));
       EXPECT_EQ(spent.size(), 1);
       EXPECT_EQ(spent, spent_by_relayed);
       return spent[0];
+    }
+    bool is_spent(uint64_t n) const { return is_spent(image(n)); }
+    // whether a wallet that asks what has changed hears that this one has left the pool
+    bool has_left(const crypto::hash &id) const
+    {
+      std::vector<std::pair<crypto::hash, tx_memory_pool::tx_details>> added;
+      std::vector<crypto::hash> remaining, removed;
+      bool incremental = false;
+      EXPECT_TRUE(m_node.tx_pool.get_pool_info(time(NULL), true, 100, added, remaining, removed, incremental));
+      if (incremental)
+        return std::count(removed.begin(), removed.end(), id) != 0;
+      return std::none_of(added.begin(), added.end(), [&id](const std::pair<crypto::hash, tx_memory_pool::tx_details> &tx) { return tx.first == id; });
     }
 
     static std::unordered_set<crypto::hash> hashes(const std::vector<blobdata> &blobs)
@@ -594,6 +689,8 @@ TEST_F(tx_pool, a_made_up_transaction_keeps_nobody_out)
   EXPECT_FALSE(is_spent(1));
   EXPECT_TRUE(is_spent(2));
   EXPECT_TRUE(is_spent(3));
+  // (whoever asks for it often does not make the node check its signatures each time)
+  EXPECT_EQ(m_db->outputs_read, 0);
   // (these have no signatures: what matters is how far they get)
   tx_verification_context tvc = add(make_tx(1));
   EXPECT_FALSE(tvc.m_double_spend);
@@ -641,15 +738,350 @@ TEST_F(tx_pool, nobody_is_blamed_when_the_database_cannot_be_read)
   second.unlock_time = 1;
   second.invalidate_hashes();
   m_db->pool_can_be_read = false;
-  tx_verification_context tvc = add(second, true);
-  EXPECT_TRUE(tvc.m_verifivation_failed);
-  EXPECT_TRUE(tvc.m_no_drop_offense);
-  EXPECT_FALSE(tvc.m_added_to_pool);
+  tx_verification_context tvc;
+  for (const bool kept_by_block: {false, true})
+  {
+    tvc = add(second, kept_by_block);
+    EXPECT_TRUE(tvc.m_verifivation_failed);
+    EXPECT_TRUE(tvc.m_no_drop_offense);
+    EXPECT_FALSE(tvc.m_double_spend);
+    EXPECT_FALSE(tvc.m_added_to_pool);
+  }
   m_db->pool_can_be_read = true;
   EXPECT_EQ(m_db->pool.size(), 1);
   EXPECT_TRUE(add(second, true).m_added_to_pool);
   EXPECT_EQ(m_db->pool.size(), 2);
   EXPECT_TRUE(m_db->pool.at(get_transaction_hash(second)).meta.double_spend_seen);
+}
+
+// When the last blocks make way for others, the outputs of transactions that the new blocks have as well can get other places in
+// the chain. A payment that names the old places does not hold any more. Its sender has to make it once more, and the pool must
+// not refuse that one as a double spend for as long as the first one is there.
+TEST_F(tx_pool, a_payment_that_does_not_hold_any_more_makes_way)
+{
+  const uint64_t other = m_db->outputs.size(), place = other + 1;
+  make_signed_tx();             // (the output of somebody else)
+  const transaction first = make_signed_tx();
+  const crypto::hash first_id = get_transaction_hash(first);
+  const crypto::key_image &ki = boost::get<txin_to_key>(first.vin[0]).k_image;
+  EXPECT_TRUE(add(first).m_added_to_pool);
+  EXPECT_TRUE(is_spent(ki));
+
+  // while it holds, another one with the same output is a double spend
+  tx_verification_context tvc = add(spend_again({place}));
+  EXPECT_TRUE(tvc.m_double_spend);
+  EXPECT_TRUE(tvc.m_no_drop_offense);
+  EXPECT_TRUE(in_pool(first_id));
+
+  // A chain on which the output is where it was: it still holds. (What has been put down about it in between does not count.)
+  other_blocks(OUTPUTS_HEIGHT, "second");
+  m_db->pool.at(first_id).meta.last_failed_height = 5;
+  m_db->pool.at(first_id).meta.last_failed_id = m_db->chain[5];
+  EXPECT_TRUE(is_spent(ki));
+  EXPECT_TRUE(add(spend_again({place})).m_double_spend);
+  // (nor does it matter that this chain is shorter)
+  m_db->pool.at(first_id).meta.max_used_block_height = CHAIN_HEIGHT + 1;
+  EXPECT_TRUE(is_spent(ki));
+  EXPECT_TRUE(add(spend_again({place})).m_double_spend);
+  EXPECT_TRUE(in_pool(first_id));
+
+  // one on which it is somewhere else
+  std::swap(m_db->outputs[other], m_db->outputs[place]);
+  other_blocks(OUTPUTS_HEIGHT, "third");
+  EXPECT_FALSE(is_spent(ki));
+  const transaction of_other = spend_again({place});
+  EXPECT_TRUE(add(of_other).m_added_to_pool);
+  // (one that does not hold either changes nothing)
+  transaction bad = spend_again({other});
+  bad.signatures[0][0] = crypto::signature{};
+  tvc = add(bad);
+  EXPECT_FALSE(tvc.m_double_spend);
+  EXPECT_TRUE(tvc.m_invalid_input);
+  EXPECT_TRUE(in_pool(first_id));
+  EXPECT_FALSE(has_left(first_id));
+
+  const transaction second = spend_again({other});
+  const crypto::hash second_id = get_transaction_hash(second);
+  tvc = add(second);
+  EXPECT_FALSE(tvc.m_double_spend);
+  EXPECT_TRUE(tvc.m_added_to_pool);
+  EXPECT_TRUE(in_pool(second_id));
+  EXPECT_TRUE(is_spent(ki));
+  // the first one has gone, and the wallet that has made it hears of that
+  EXPECT_FALSE(in_pool(first_id));
+  EXPECT_TRUE(has_left(first_id));
+  EXPECT_FALSE(has_left(second_id));
+  EXPECT_EQ(complement(), (ids{second_id, get_transaction_hash(of_other)}));
+  EXPECT_EQ(m_db->pool.size(), 2);
+  // what is left is a proper pool, also for a node that starts with it
+  restart();
+  EXPECT_TRUE(is_spent(ki));
+
+  // a peer that has the old chain still passes the first one on, and does nothing wrong
+  tvc = add(first);
+  EXPECT_TRUE(tvc.m_double_spend);
+  EXPECT_TRUE(tvc.m_no_drop_offense);
+  EXPECT_TRUE(in_pool(second_id));
+
+  // and if that chain comes back, it is the other way round
+  std::swap(m_db->outputs[other], m_db->outputs[place]);
+  other_blocks(OUTPUTS_HEIGHT, "second");
+  EXPECT_FALSE(is_spent(ki));
+  EXPECT_TRUE(add(first).m_added_to_pool);
+  EXPECT_TRUE(in_pool(first_id));
+  EXPECT_FALSE(in_pool(second_id));
+  EXPECT_TRUE(is_spent(ki));
+  EXPECT_EQ(complement(), (ids{first_id}));
+  restart();
+}
+
+// The new payment can take the place of several, and some of them can be of a block that still needs them.
+TEST_F(tx_pool, what_a_block_brought_does_not_make_way)
+{
+  for (size_t i = 0; i < 4; ++i)
+    make_signed_tx();
+  const transaction first = spend_again({0, 1}), second = spend_again({2}), of_block = spend_again({2, 3});
+  EXPECT_TRUE(add(first).m_added_to_pool);
+  EXPECT_TRUE(add(second).m_added_to_pool);
+  EXPECT_TRUE(add(of_block, true).m_added_to_pool);
+  const auto is_there = [this](const transaction &tx) { return in_pool(get_transaction_hash(tx)); };
+
+  // all of the outputs move by one
+  std::rotate(m_db->outputs.begin(), m_db->outputs.begin() + 3, m_db->outputs.begin() + 4);
+  other_blocks(OUTPUTS_HEIGHT, "second");
+  EXPECT_FALSE(is_spent(boost::get<txin_to_key>(of_block.vin[1]).k_image));
+
+  // The one that a block needs can spend the same as one that has come by itself, as always.
+  const transaction with_block = spend_again({2, 3});       // (what `first` and `second` have spent)
+  EXPECT_TRUE(add(with_block, true).m_added_to_pool);
+  EXPECT_TRUE(is_there(first));
+  EXPECT_TRUE(is_there(second));
+  EXPECT_TRUE(is_there(of_block));
+  // When no block needs them any more, the one that holds stays, and takes the place of the others.
+  m_node.tx_pool.release_block_txs({get_transaction_hash(with_block)});
+  ASSERT_TRUE(is_there(with_block));
+  EXPECT_FALSE(m_db->pool.at(get_transaction_hash(with_block)).meta.kept_by_block);
+  EXPECT_FALSE(is_there(first));
+  EXPECT_FALSE(is_there(second));
+  EXPECT_TRUE(is_there(of_block));
+  m_node.tx_pool.release_block_txs({get_transaction_hash(of_block)});
+  EXPECT_FALSE(is_there(of_block));
+  EXPECT_TRUE(is_there(with_block));
+  EXPECT_EQ(m_db->pool.size(), 1);
+  restart();
+
+  // one that comes by itself does not push out what a block needs either
+  std::rotate(m_db->outputs.begin(), m_db->outputs.begin() + 3, m_db->outputs.begin() + 4);
+  other_blocks(OUTPUTS_HEIGHT, "third");
+  m_db->pool.at(get_transaction_hash(with_block)).meta.kept_by_block = true;
+  const transaction last = spend_again({3});
+  EXPECT_TRUE(add(last).m_added_to_pool);
+  EXPECT_TRUE(is_there(with_block));
+  restart();
+  m_node.tx_pool.release_block_txs({get_transaction_hash(with_block)});
+  EXPECT_FALSE(is_there(with_block));
+  EXPECT_TRUE(is_there(last));
+}
+
+// If its sender makes no other one, the pool has to find out by itself. Until then the sender's wallet waits, and does not use
+// the money again.
+TEST_F(tx_pool, a_payment_that_can_never_hold_again_leaves_the_pool)
+{
+  const uint64_t old = 5;
+  for (size_t i = 0; i < 3; ++i)
+    make_signed_tx();
+  make_signed_tx(old);
+  // three with outputs of the last blocks, one of them came with a block. And one with an old output
+  const transaction dead = spend_again({0}), holds = spend_again({1}), of_block = spend_again({2}), old_one = spend_again({3});
+  const crypto::hash holds_id = get_transaction_hash(holds);
+  EXPECT_TRUE(add(dead).m_added_to_pool);
+  EXPECT_TRUE(add(holds).m_added_to_pool);
+  EXPECT_TRUE(add(of_block, true).m_added_to_pool);
+  EXPECT_TRUE(add(old_one).m_added_to_pool);
+  const auto is_there = [this](const transaction &tx) { return in_pool(get_transaction_hash(tx)); };
+  const auto all_there = [&]() { return is_there(dead) && is_there(holds) && is_there(of_block) && is_there(old_one); };
+
+  // nothing is looked at while the chain is the same
+  size_t before = m_db->outputs_read;
+  m_node.tx_pool.remove_dead_transactions();
+  EXPECT_EQ(m_db->outputs_read, before);
+  EXPECT_TRUE(all_there());
+
+  // two of the outputs are other ones on the new chain
+  const std::vector<output_data_t> were = m_db->outputs;
+  make_signed_tx();
+  make_signed_tx();
+  m_db->outputs[0] = m_db->outputs[4];
+  m_db->outputs[2] = m_db->outputs[5];
+  m_db->outputs.resize(4);
+  other_blocks(OUTPUTS_HEIGHT, "second");
+  // For as long as the old blocks can come back, that is not the end. Somebody who has them could put the payment into a block
+  // on top of them.
+  m_node.tx_pool.remove_dead_transactions();
+  EXPECT_TRUE(all_there());
+  while (m_db->chain.size() < OUTPUTS_HEIGHT + 10)
+    new_block();
+  m_node.tx_pool.remove_dead_transactions();
+  EXPECT_TRUE(all_there());
+  EXPECT_NE(m_db->pool.at(holds_id).meta.max_used_block_id, m_db->chain[OUTPUTS_HEIGHT]);
+
+  new_block();
+  EXPECT_FALSE(has_left(get_transaction_hash(dead)));
+  m_node.tx_pool.on_idle();
+  EXPECT_FALSE(is_there(dead));
+  EXPECT_TRUE(has_left(get_transaction_hash(dead)));
+  EXPECT_TRUE(is_there(holds));
+  EXPECT_TRUE(is_there(of_block));
+  EXPECT_TRUE(is_there(old_one));
+  // what has been found out about the other one is put down: it is not looked at again
+  EXPECT_EQ(m_db->pool.at(holds_id).meta.max_used_block_id, m_db->chain[OUTPUTS_HEIGHT]);
+  before = m_db->outputs_read;
+  new_block();
+  m_node.tx_pool.remove_dead_transactions();
+  EXPECT_EQ(m_db->outputs_read, before);
+  restart();
+}
+
+// Its signatures can hold again although it was no good for a block in between. Then blocks can have it again.
+TEST_F(tx_pool, what_was_put_down_for_another_chain_does_not_last)
+{
+  const transaction tx = make_signed_tx();
+  const crypto::hash id = get_transaction_hash(tx);
+  EXPECT_TRUE(add(tx).m_added_to_pool);
+  other_blocks(OUTPUTS_HEIGHT, "second");
+  txpool_tx_meta_t &meta = m_db->pool.at(id).meta;
+  meta.last_failed_height = OUTPUTS_HEIGHT - 1;
+  meta.last_failed_id = m_db->chain[OUTPUTS_HEIGHT - 1];
+  meta.max_used_block_height = 1000;
+  while (m_db->chain.size() <= OUTPUTS_HEIGHT + 10)
+    new_block();
+  EXPECT_TRUE(complement().empty());
+  m_node.tx_pool.remove_dead_transactions();
+  ASSERT_TRUE(in_pool(id));
+  EXPECT_EQ(meta.last_failed_id, crypto::null_hash);
+  EXPECT_EQ(meta.max_used_block_height, OUTPUTS_HEIGHT);
+  EXPECT_EQ(meta.max_used_block_id, m_db->chain[OUTPUTS_HEIGHT]);
+  EXPECT_EQ(complement(), (ids{id}));
+
+  // the same for one that came with a block that is not needed any more
+  other_blocks(OUTPUTS_HEIGHT, "third");
+  meta.last_failed_height = OUTPUTS_HEIGHT - 1;
+  meta.last_failed_id = m_db->chain[OUTPUTS_HEIGHT - 1];
+  meta.max_used_block_height = 1000;
+  meta.kept_by_block = true;
+  m_node.tx_pool.release_block_txs({id});
+  ASSERT_TRUE(in_pool(id));
+  EXPECT_FALSE(meta.kept_by_block);
+  EXPECT_EQ(meta.max_used_block_id, m_db->chain[OUTPUTS_HEIGHT]);
+}
+
+// Any call of the database can fail meanwhile. That is nobody's fault, and says nothing about a payment.
+TEST_F(tx_pool, nothing_goes_wrong_if_the_database_fails_while_a_payment_makes_way)
+{
+  for (size_t i = 0; i < 5; ++i)
+    make_signed_tx();
+  for (const bool for_another: {true, false})       // (or because it can never hold again)
+    for (size_t number = 1; ; ++number)
+    {
+      SCOPED_TRACE(testing::Message() << (for_another ? "for another one" : "for good") << ", call " << number);
+      m_db->pool.clear();
+      m_db->chain.resize(CHAIN_HEIGHT);
+      other_blocks(OUTPUTS_HEIGHT, "first" + std::to_string(number));
+      restart();
+      const transaction dead = spend_again({0}), holds = spend_again({2}), second_dead = spend_again({3});
+      EXPECT_TRUE(add(dead).m_added_to_pool);
+      EXPECT_TRUE(add(holds).m_added_to_pool);
+      EXPECT_TRUE(add(second_dead).m_added_to_pool);
+      std::swap(m_db->outputs[0], m_db->outputs[1]);
+      std::swap(m_db->outputs[3], m_db->outputs[4]);
+      other_blocks(OUTPUTS_HEIGHT, "second" + std::to_string(number));
+      const transaction another = spend_again({1});
+      while (!for_another && m_db->chain.size() <= OUTPUTS_HEIGHT + 10)
+        new_block();
+      const crypto::hash dead_id = get_transaction_hash(dead), holds_id = get_transaction_hash(holds), another_id = get_transaction_hash(another);
+      const crypto::hash second_dead_id = get_transaction_hash(second_dead);
+
+      const auto work = [&]() {
+        tx_verification_context tvc{};
+        if (for_another)
+          tvc = add(another);
+        else
+          m_node.tx_pool.remove_dead_transactions();
+        return tvc;
+      };
+      m_db->fails_in = number;
+      tx_verification_context tvc{};
+      try { tvc = work(); }
+      catch (const DB_ERROR&) { EXPECT_FALSE(for_another); }
+      const bool failed = !m_db->fails_in;
+      m_db->fails_in = 0;
+      EXPECT_FALSE(tvc.m_double_spend);
+      EXPECT_FALSE(tvc.m_invalid_input);
+      EXPECT_EQ(tvc.m_no_drop_offense, tvc.m_verifivation_failed);
+      EXPECT_TRUE(in_pool(holds_id));
+      EXPECT_EQ(tvc.m_added_to_pool, in_pool(another_id));
+      EXPECT_TRUE(is_spent(boost::get<txin_to_key>(holds.vin[0]).k_image));
+      // what wallets hear is what the database holds
+      for (const crypto::hash &id: {dead_id, second_dead_id, holds_id})
+        EXPECT_EQ(has_left(id), !in_pool(id));
+
+      if (!tvc.m_added_to_pool)
+        tvc = work();
+      EXPECT_EQ(tvc.m_added_to_pool, for_another);
+      EXPECT_FALSE(in_pool(dead_id));
+      EXPECT_TRUE(in_pool(holds_id));
+      EXPECT_EQ(in_pool(second_dead_id), for_another);
+      EXPECT_EQ(m_db->pool.size(), for_another ? 3 : 1);
+      if (!for_another)
+      {
+        EXPECT_EQ(m_db->pool.at(holds_id).meta.max_used_block_id, m_db->chain[OUTPUTS_HEIGHT]);
+      }
+      restart();
+      ASSERT_FALSE(HasFailure());
+      if (!failed)
+      {
+        EXPECT_GT(number, 10);
+        break;
+      }
+    }
+}
+
+// The pool is locked meanwhile, and after a change of the chain there can be many of them.
+TEST_F(tx_pool, dead_payments_are_not_looked_for_for_long)
+{
+  std::vector<crypto::hash> txs;
+  const uint64_t h = OUTPUTS_HEIGHT;
+  for (size_t i = 0; i < 8; ++i)
+    txs.push_back(put(make_signed_tx(), false, &h));
+  restart();
+  for (output_data_t &output: m_db->outputs)
+    output.pubkey = crypto::public_key{};
+  other_blocks(OUTPUTS_HEIGHT, "second");
+  while (m_db->chain.size() <= OUTPUTS_HEIGHT + 10)
+    new_block();
+  m_db->reading_takes = std::chrono::milliseconds(20);
+  for (size_t left = txs.size(); left; left = m_db->pool.size())
+  {
+    m_node.tx_pool.remove_dead_transactions();
+    ASSERT_LT(m_db->pool.size(), left);
+    ASSERT_LE(left, m_db->pool.size() + 3);
+  }
+
+  // Those that may hold elsewhere cannot keep the others from their turn.
+  m_db->reading_takes = std::chrono::milliseconds(60);
+  const crypto::hash last = put(make_signed_tx(), false, &h);
+  m_db->outputs.back().pubkey = crypto::public_key{};
+  for (size_t i = 0; i < 4; ++i)
+  {
+    const uint64_t newer = m_db->chain.size() - 2;
+    put(make_signed_tx(newer), false, &newer);
+  }
+  restart();
+  other_blocks(OUTPUTS_HEIGHT, "third");
+  for (size_t i = 0; i < 60 && in_pool(last); ++i)
+    m_node.tx_pool.remove_dead_transactions();
+  EXPECT_FALSE(in_pool(last));
+  EXPECT_EQ(m_db->pool.size(), 4);
 }
 
 // The chain of the peer that passes a payment on can end with other blocks than this node's, or have some more. In Rapd a
@@ -862,6 +1294,39 @@ TEST_F(tx_pool, only_the_owner_hears_of_what_was_not_relayed)
   EXPECT_EQ(spent, std::vector<bool>{true});
   ASSERT_TRUE(m_node.tx_pool.check_for_key_images({image(1)}, spent, false));
   EXPECT_EQ(spent, std::vector<bool>{false});
+}
+
+// Anybody can ask a public node for thousands of key images at once, also for the same ones. To tell whether they are spent the
+// node has to read the payments that use them, and to check their signatures when the chain has changed: once for all of them.
+TEST_F(tx_pool, a_payment_is_looked_at_once_for_all_its_key_images)
+{
+  const uint64_t place = m_db->outputs.size();
+  const transaction tx = make_signed_tx({1, 1, 1}, OUTPUTS_HEIGHT, 0), other = make_signed_tx();
+  EXPECT_TRUE(add(tx).m_added_to_pool);
+  EXPECT_TRUE(add(other).m_added_to_pool);
+  std::vector<crypto::key_image> asked;
+  for (size_t n = 0; n < 100; ++n)
+  {
+    for (const txin_v &in: tx.vin)
+      asked.push_back(boost::get<txin_to_key>(in).k_image);
+    asked.push_back(boost::get<txin_to_key>(other.vin[0]).k_image);
+    asked.push_back(image(1));  // (nobody spends this one)
+  }
+  const auto look = [&](bool tx_holds) {
+    std::vector<bool> spent, expected;
+    for (size_t n = 0; n < 100; ++n)
+      for (const bool is_spent: {tx_holds, tx_holds, tx_holds, true, false})
+        expected.push_back(is_spent);
+    const size_t before = m_db->txs_read;
+    EXPECT_TRUE(m_node.tx_pool.check_for_key_images(asked, spent));
+    EXPECT_EQ(m_db->txs_read, before + 2);
+    EXPECT_EQ(spent, expected);
+  };
+  look(true);
+  // on another chain, on which one of them does not hold
+  std::swap(m_db->outputs[place], m_db->outputs[place + 1]);
+  other_blocks(OUTPUTS_HEIGHT, "second");
+  look(false);
 }
 
 // a block that fails gives back what it has taken from the pool

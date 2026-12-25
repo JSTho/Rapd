@@ -1380,10 +1380,11 @@ TEST_F(db_errors, while_a_transaction_is_taken)
 // node's pool are told of the payment once.
 TEST_F(db_errors, a_payment_of_this_node_comes_back)
 {
-  enum { alone, with_a_bad_block, with_a_block_beside_the_chain, with_a_block_of_the_chain, ways };
+  enum { alone, with_a_bad_block, with_a_block_that_is_kept_as_bad, with_a_block_beside_the_chain, with_a_block_of_the_chain, ways };
   size_t told = 0, beside = 0;
-  m_core.set_txpool_listener([&told](std::vector<txpool_event> events) {
-    told += std::count_if(events.begin(), events.end(), [](const txpool_event &event) { return event.res; });
+  crypto::hash id{};
+  m_core.set_txpool_listener([&told, &id](std::vector<txpool_event> events) {
+    told += std::count_if(events.begin(), events.end(), [&id](const txpool_event &event) { return event.res && event.hash == id; });
   });
   for (const bool do_not_relay: {false, true})
     for (const bool over_tor: {false, true})
@@ -1391,7 +1392,7 @@ TEST_F(db_errors, a_payment_of_this_node_comes_back)
       {
         SCOPED_TRACE(testing::Message() << "not to be relayed: " << do_not_relay << ", sent over Tor: " << over_tor << ", the way that it comes back: " << way);
         const transaction tx = spend(m_paid, m_paid.vout.size() - 1, 1);
-        const crypto::hash id = get_transaction_hash(tx);
+        id = get_transaction_hash(tx);
         const blobdata blob = tx_to_blob(tx);
         made with_it = make({tx});
         ASSERT_TRUE(pool().empty());
@@ -1413,6 +1414,9 @@ TEST_F(db_errors, a_payment_of_this_node_comes_back)
           EXPECT_EQ(m_core.get_pool_transactions_count(true), 1);
         };
         nobody_hears_of_it();
+        // its user sends it once more
+        EXPECT_FALSE(comes(false));
+        nobody_hears_of_it();
         switch (way)
         {
           case with_a_bad_block:
@@ -1422,6 +1426,22 @@ TEST_F(db_errors, a_payment_of_this_node_comes_back)
             EXPECT_EQ(announce(fresh({with_it})[0]), "the block does not hold");
             nobody_hears_of_it();
             break;
+          case with_a_block_that_is_kept_as_bad:
+          {
+            // (the signature of another transaction in it is made up. The node remembers such a block)
+            transaction bad = spend(m_paid, m_paid.vout.size() - 2, 1);
+            bad.signatures[0][0] = crypto::signature{};
+            bad.invalidate_hashes();
+            with_it.b.tx_hashes.push_back(get_transaction_hash(bad));
+            with_it.txs.push_back(tx_to_blob(bad));
+            const block_complete_entry bad_block = fresh({with_it})[0];
+            EXPECT_EQ(announce(bad_block), "the block does not hold");
+            int where = -1;
+            EXPECT_TRUE(m_core.have_block(id_of(bad_block), &where));
+            EXPECT_EQ(where, int(HAVE_BLOCK_INVALID));
+            nobody_hears_of_it();
+            break;
+          }
           case with_a_block_beside_the_chain:
             ASSERT_EQ(give(fresh({m_others[0]})), "");
             EXPECT_EQ(announce(fresh({with_it})[0]), "");

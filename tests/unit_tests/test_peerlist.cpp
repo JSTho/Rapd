@@ -103,7 +103,7 @@ TEST(peer_list, the_rpc_port_of_a_peer_is_not_forgotten)
   ASSERT_TRUE(plm.init(nodetool::peerlist_types{}, false));
   nodetool::peerlist_entry peer{epee::net_utils::ipv4_network_address{MAKE_IP(123, 45, 67, 89), 18080}, 1, 0};
   for (const bool is_white: {false, true})
-    for (const std::pair<uint16_t, uint16_t> &named_known: {std::make_pair(18081, 18081), {0, 18081}, {18089, 18089}, {0, 18089}})
+    for (const std::pair<uint16_t, uint16_t> named_known: {std::make_pair(18081, 18081), {0, 18081}, {18089, 18089}, {0, 18089}})
     {
       peer.rpc_port = named_known.first;
       ASSERT_TRUE(is_white ? plm.append_with_peer_white(peer) : plm.append_with_peer_gray(peer));

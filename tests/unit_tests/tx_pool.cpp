@@ -391,13 +391,20 @@ namespace
     // whether a wallet that asks what has changed hears that this one has left the pool
     bool has_left(const crypto::hash &id) const
     {
-      std::vector<std::pair<crypto::hash, tx_memory_pool::tx_details>> added;
-      std::vector<crypto::hash> remaining, removed;
-      bool incremental = false;
-      EXPECT_TRUE(m_node.tx_pool.get_pool_info(time(NULL), true, 100, added, remaining, removed, incremental));
-      if (incremental)
-        return std::count(removed.begin(), removed.end(), id) != 0;
-      return std::none_of(added.begin(), added.end(), [&id](const std::pair<crypto::hash, tx_memory_pool::tx_details> &tx) { return tx.first == id; });
+      const time_t now = time(NULL);
+      for (const time_t since: {now, now - 1})    // (the second in which it has left can be over)
+      {
+        std::vector<std::pair<crypto::hash, tx_memory_pool::tx_details>> added;
+        std::vector<crypto::hash> remaining, removed;
+        bool incremental = false;
+        EXPECT_TRUE(m_node.tx_pool.get_pool_info(since, true, 100, added, remaining, removed, incremental));
+        const bool there = std::any_of(added.begin(), added.end(), [&id](const std::pair<crypto::hash, tx_memory_pool::tx_details> &tx) { return tx.first == id; });
+        if (!incremental)
+          return !there;
+        if (std::count(removed.begin(), removed.end(), id) != 0)
+          return !there;
+      }
+      return false;
     }
 
     static std::unordered_set<crypto::hash> hashes(const std::vector<blobdata> &blobs)
@@ -780,6 +787,12 @@ TEST_F(tx_pool, a_transaction_that_timed_out_only_comes_back_for_a_block)
   m_node.tx_pool.on_idle();
   EXPECT_FALSE(in_pool(id));
   EXPECT_TRUE(in_pool(other));
+  // (a peer that still has it is not blamed)
+  transaction again;
+  ASSERT_TRUE(parse_and_validate_tx_from_blob(tx.blob, again));
+  const tx_verification_context tvc = add(again);
+  EXPECT_TRUE(tvc.m_verifivation_failed && tvc.m_no_drop_offense);
+  EXPECT_FALSE(tvc.m_fee_too_low || tvc.m_double_spend || tvc.m_invalid_input);
 
   tx.meta.receive_time = time(NULL);
   tx.meta.kept_by_block = true;
@@ -1513,9 +1526,77 @@ TEST_F(tx_pool, nobody_hears_of_a_payment_that_the_public_network_does_not_have)
   EXPECT_FALSE(others_hear_of(direct));
   EXPECT_TRUE(pass_on(direct, true));
   EXPECT_TRUE(others_hear_of(direct));
-  // (when it is sent once more over Tor, that does not make it a secret again)
+  // (when it is sent once more, over Tor or not, that is nothing new, and it does not become a secret again)
+  const uint64_t cookie_then = m_node.tx_pool.cookie();
   EXPECT_FALSE(pass_on(direct, false));
+  EXPECT_FALSE(pass_on(direct, true));
+  EXPECT_EQ(m_node.tx_pool.cookie(), cookie_then);
   EXPECT_TRUE(others_hear_of(direct));
+}
+
+// Whoever learns the hash of such a payment knows that it has been here. So it stays a secret when it leaves the pool, whatever the reason.
+TEST_F(tx_pool, nobody_hears_that_a_secret_payment_has_gone)
+{
+  time_t start = from_now_on();
+  const auto send_over_tor = [&](const transaction &tx) {
+    EXPECT_TRUE(add(tx, false, false).m_added_to_pool);
+    EXPECT_TRUE(pass_on(tx, false));
+    EXPECT_FALSE(others_hear_of(tx));
+  };
+  const auto only_its_user_hears = [&](const transaction &tx) {
+    const crypto::hash id = get_transaction_hash(tx);
+    EXPECT_FALSE(in_pool(id));
+    EXPECT_EQ(changes_since(start, true).removed.count(id), 1);
+    EXPECT_TRUE(changes_since(start, false).incremental);
+    EXPECT_EQ(changes_since(start, false).removed.count(id), 0);
+  };
+  // a block that has it does not hold: it goes, and comes back
+  const transaction first = make_signed_tx();
+  const crypto::hash id = get_transaction_hash(first);
+  send_over_tor(first);
+  transaction tx;
+  txpool_tx_meta_t meta;
+  ASSERT_TRUE(m_node.tx_pool.take_tx(id, tx, meta));
+  only_its_user_hears(first);
+  ASSERT_TRUE(m_node.tx_pool.put_back_tx(id, tx, meta));
+  EXPECT_FALSE(others_hear_of(first));
+  // it has waited for too long
+  m_db->pool.at(id).meta.receive_time -= CRYPTONOTE_MEMPOOL_TX_LIVETIME + 1;
+  m_node.tx_pool.on_idle();
+  only_its_user_hears(first);
+
+  // the database cannot write it
+  size_t unwritten = 0;
+  for (size_t call = 1; ; ++call)
+  {
+    ASSERT_LT(call, 50);
+    const transaction other = make_signed_tx();
+    m_db->fails_in = call;
+    add(other, false, false);
+    const bool failed = !m_db->fails_in;
+    m_db->fails_in = 0;
+    if (in_pool(get_transaction_hash(other)))
+    {
+      EXPECT_FALSE(others_hear_of(other));
+      EXPECT_TRUE(m_node.blockchain.flush_txes_from_pool({get_transaction_hash(other)}));
+    }
+    else
+      unwritten += changes_since(start, true).removed.count(get_transaction_hash(other));
+    EXPECT_EQ(changes_since(start, false).removed.count(get_transaction_hash(other)), 0);
+    EXPECT_EQ(changes_since(start, false).added.count(get_transaction_hash(other)), 0);
+    if (!failed)
+      break;
+  }
+  EXPECT_GE(unwritten, 1);
+
+  // the pool is full, and others pay more
+  ASSERT_TRUE(m_node.tx_pool.init(TX_WEIGHT));
+  m_node.tx_pool.validate(m_version);
+  start = from_now_on();
+  const transaction second = make_signed_tx();
+  send_over_tor(second);
+  EXPECT_TRUE(add(make_signed_tx({1, 1}, OUTPUTS_HEIGHT, 0)).m_added_to_pool);
+  only_its_user_hears(second);
 }
 
 // one that its owner keeps for himself goes into a block of this node all the same, and one that leaves the pool as a secret stays one

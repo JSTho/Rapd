@@ -83,7 +83,12 @@ public:
   bool init(const boost::program_options::variables_map& vm) {return true ;}
   bool deinit(){return true;}
   bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height, const crypto::hash& = crypto::null_hash) const { return true; }
-  bool have_block(const crypto::hash& id, int *where = NULL) const {return true;}
+  bool have_block(const crypto::hash& id, int *where = NULL) const
+  {
+    if (where)
+      *where = cryptonote::HAVE_BLOCK_MAIN_CHAIN;
+    return true;
+  }
   void get_blockchain_top(uint64_t& height, crypto::hash& top_id)const{height=0;top_id=crypto::null_hash;}
   void get_blockchain_top(uint64_t& height, crypto::hash& top_id, cryptonote::difficulty_type& cumulative_difficulty)const{height=0;top_id=crypto::null_hash;cumulative_difficulty=0;}
   bool handle_incoming_tx(const cryptonote::blobdata& tx_blob, cryptonote::tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay) { return true; }
@@ -1134,7 +1139,9 @@ TEST(ban, very_many_hosts_do_not_fill_the_memory)
     const epee::net_utils::network_address other = next_host();
     endpoint.add_host_fail(other, P2P_IP_FAILS_BEFORE_BLOCK + 1);
     if (i % 1000 == 999)
+    {
       EXPECT_FALSE(filter.is_remote_host_allowed(other));
+    }
   }
   EXPECT_LE(server.get_blocked_hosts().size(), MAX_LISTED_HOSTS + 2);
   EXPECT_TRUE(is_blocked(server, MAKE_IPV4_ADDRESS(1,2,3,4)));
@@ -5179,7 +5186,7 @@ TEST(cryptonote_protocol_handler, a_list_of_blocks_is_looked_at_while_the_chain_
     chain.cumulative_difficulty = 1;
     chain.m_block_ids = list;
     EXPECT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, peer, chain));
-    return result{p2p.fail_score, !p2p.dropped.empty(), peer.m_pos_apart, p2p.asked == std::vector<int>{cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID}};
+    return result{p2p.fail_score, !p2p.dropped.empty(), peer.m_pos_apart != 0, p2p.asked == std::vector<int>{cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID}};
   };
   const auto take = [&](surplus_blocks_test_core& core, size_t first, size_t last)
   {

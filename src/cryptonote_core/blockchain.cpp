@@ -71,6 +71,7 @@
 
 #include "blockchain_xcash.h"
 #include "pos_tx.h"
+#include "pos/pos_tax.h"
 #include "temp_consensus_validator.h"
 
 #undef XCASH_DEFAULT_LOG_CATEGORY
@@ -209,6 +210,9 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_batch_missing = false;
   m_pos_fail_reason = pos_fail_block;
   m_pos_block_time = 0;
+  m_pos_block_slot = 0;
+  m_pos_mother_known = false;
+  m_tax_context = tax_context::pool;
   m_pos_stored_block = crypto::null_hash;
   m_pos_stored_slot = 0;
   m_pos_store_failed = false;
@@ -338,7 +342,7 @@ bool Blockchain::scan_outputkeys_for_indexes(size_t tx_version, const txin_to_ke
           output_index = m_db->get_output_key(tx_in_to_key.amount, i);
 
         // call to the passed boost visitor to grab the public key for the output
-        if (!vis.handle_output(output_index.unlock_time, output_index.pubkey, output_index.commitment))
+        if (!vis.handle_output(output_index.unlock_time, output_index.pubkey, output_index.commitment, output_index.height))
         {
           MERROR_VER("Failed to handle_output for output no = " << count << ", with absolute offset " << i);
           return false;
@@ -464,11 +468,17 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   // Proof of stake starts at a block that the chain itself names (pos_chain.h). It has to be
   // found before the fork table is used: every block after it is of the proof of stake version.
   uint64_t pos_bad_height = std::numeric_limits<uint64_t>::max();
+  m_pos_mother_known = get_pos_mother_address(m_nettype, m_pos_mother_address);
   if (m_pos.enabled())
   {
     if (m_pos.config().deposit_start_height < m_hardfork->get_last_fork_height())
     {
       LOG_ERROR("The start height for proof of stake deposits must not be below the height of the last fork of the table, " << m_hardfork->get_last_fork_height());
+      return false;
+    }
+    if (!m_pos_mother_known)
+    {
+      LOG_ERROR("Proof of stake needs the address of the mother wallet, which the network tax is paid to (MOTHER_ADDRESS in cryptonote_config.h)");
       return false;
     }
     if (!rebuild_pos(pos_bad_height))
@@ -2173,7 +2183,7 @@ bool Blockchain::get_outs(const COMMAND_RPC_GET_OUTPUTS_BIN::request& req, COMMA
       return false;
     }
     for (const auto &t: data)
-      res.outs.push_back({t.pubkey, t.commitment, is_tx_spendtime_unlocked(t.unlock_time), t.height, crypto::null_hash});
+      res.outs.push_back({t.pubkey, t.commitment, is_tx_spendtime_unlocked(t.unlock_time), t.height, crypto::null_hash, get_tax_creation_slot(t.height)});
 
     if (req.get_txid)
     {
@@ -2743,7 +2753,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, uint64_t& max_used_block_heigh
 #endif
 
   TIME_MEASURE_START(a);
-  bool res = check_tx_inputs(tx, tvc, &max_used_block_height);
+  bool res = check_tx_inputs(tx, tvc, &max_used_block_height, kept_by_block);
   TIME_MEASURE_FINISH(a);
   if(m_show_time_stats)
   {
@@ -2983,7 +2993,7 @@ bool Blockchain::expand_transaction_2(transaction &tx, const crypto::hash &tx_pr
       }
     }
   }
-  else if (rv.type == rct::RCTTypeSimple || rv.type == rct::RCTTypeBulletproof)
+  else if (rv.type == rct::RCTTypeSimple || rv.type == rct::RCTTypeBulletproof || rv.type == rct::RCTTypeTax)
   {
     CHECK_AND_ASSERT_MES(!pubkeys.empty() && !pubkeys[0].empty(), false, "empty pubkeys");
     rv.mixRing.resize(pubkeys.size());
@@ -3009,7 +3019,7 @@ bool Blockchain::expand_transaction_2(transaction &tx, const crypto::hash &tx_pr
     for (size_t n = 0; n < tx.vin.size(); ++n)
       rv.p.MGs[0].II[n] = rct::ki2rct(boost::get<txin_to_key>(tx.vin[n]).k_image);
   }
-  else if (rv.type == rct::RCTTypeSimple || rv.type == rct::RCTTypeBulletproof)
+  else if (rv.type == rct::RCTTypeSimple || rv.type == rct::RCTTypeBulletproof || rv.type == rct::RCTTypeTax)
   {
     CHECK_AND_ASSERT_MES(rv.p.MGs.size() == tx.vin.size(), false, "Bad MGs size");
     for (size_t n = 0; n < tx.vin.size(); ++n)
@@ -3033,7 +3043,7 @@ bool Blockchain::expand_transaction_2(transaction &tx, const crypto::hash &tx_pr
 //        check_tx_input() rather than here, and use this function simply
 //        to iterate the inputs as necessary (splitting the task
 //        using threads, etc.)
-bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, uint64_t* pmax_used_block_height)
+bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, uint64_t* pmax_used_block_height, bool kept_by_block)
 {
   PERF_TIMER(check_tx_inputs);
   LOG_PRINT_L3("Blockchain::" << __func__);
@@ -3044,6 +3054,9 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
   crypto::hash tx_prefix_hash = get_transaction_prefix_hash(tx);
 
   const uint8_t hf_version = m_hardfork->get_current_version();
+
+  if (!tax_kind_fits(tx, tvc))
+    return false;
 
   // from hard fork 2, we require mixin at least 2 unless one output cannot mix with 2 others
   // if one output cannot mix with 2 others, we accept at most 1 output that can mix
@@ -3152,6 +3165,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
   }
 
   std::vector<std::vector<rct::ctkey>> pubkeys(tx.vin.size());
+  std::vector<std::vector<uint64_t>> ring_heights(tx.vin.size());
   std::vector < uint64_t > results;
   results.resize(tx.vin.size(), 0);
 
@@ -3185,7 +3199,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
 
     // make sure that output being spent matches up correctly with the
     // signature spending it.
-    if (!check_tx_input(tx.version, in_to_key, tx_prefix_hash, tx.version == 1 ? tx.signatures[sig_index] : std::vector<crypto::signature>(), tx.rct_signatures, pubkeys[sig_index], pmax_used_block_height))
+    if (!check_tx_input(tx.version, in_to_key, tx_prefix_hash, tx.version == 1 ? tx.signatures[sig_index] : std::vector<crypto::signature>(), tx.rct_signatures, pubkeys[sig_index], ring_heights[sig_index], pmax_used_block_height))
     {
       MERROR_VER("Failed to check ring signature for tx " << get_transaction_hash(tx) << "  vin key with k_image: " << in_to_key.k_image << "  sig_index: " << sig_index);
       if (pmax_used_block_height) // a default value of NULL is used when called from Blockchain::handle_block_to_main_chain()
@@ -3253,6 +3267,11 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
       MERROR_VER("Failed to expand rct signatures!");
       return false;
     }
+    if (tx.rct_signatures.type == rct::RCTTypeTax && !check_tx_tax(tx, pubkeys, ring_heights, kept_by_block))
+    {
+      tvc.m_verifivation_failed = true;
+      return false;
+    }
 
     // from version 2, check ringct signatures
     // obviously, the original and simple rct APIs use a mixRing that's indexes
@@ -3267,6 +3286,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     }
     case rct::RCTTypeSimple:
     case rct::RCTTypeBulletproof:
+    case rct::RCTTypeTax:
     {
       // check all this, either reconstructed (so should really pass), or not
       {
@@ -3596,7 +3616,7 @@ bool Blockchain::is_pos_tx_unlocked_at(const transaction &tx, uint64_t block_tim
   {
     const Blockchain &m_bch;
     explicit unlock_visitor(const Blockchain &bch): m_bch(bch) {}
-    bool handle_output(uint64_t unlock_time, const crypto::public_key &pubkey, const rct::key &commitment)
+    bool handle_output(uint64_t unlock_time, const crypto::public_key &pubkey, const rct::key &commitment, uint64_t height)
     {
       return m_bch.is_tx_spendtime_unlocked(unlock_time);
     }
@@ -3622,10 +3642,171 @@ bool Blockchain::is_pos_tx_unlocked_at(const transaction &tx, uint64_t block_tim
   return true;
 }
 //------------------------------------------------------------------
+bool Blockchain::is_tax_era() const
+{
+  switch (m_tax_context)
+  {
+    case tax_context::old_block: return false;
+    case tax_context::pos_block: return true;
+    default: return m_pos.started();
+  }
+}
+//------------------------------------------------------------------
+bool Blockchain::tax_kind_fits(const transaction &tx, tx_verification_context &tvc) const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  const bool tax_era = is_tax_era();
+  const bool tax_type = tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax;
+  if (tax_era == tax_type && (!tax_type || tx.rct_signatures.txnFee == 0))
+    return true;
+  if (tax_type && tax_era)
+    MERROR_VER("Tx " << get_transaction_hash(tx) << " pays a fee: the proof of stake era has none");
+  else if (tax_era)
+    MERROR_VER("Tx " << get_transaction_hash(tx) << " does not pay the network tax of the proof of stake era");
+  else
+    MERROR_VER("Tx " << get_transaction_hash(tx) << " pays the network tax, which is only in force from the start of proof of stake");
+  tvc.m_verifivation_failed = true;
+  tvc.m_wrong_tax_kind = true;
+  // For the pool what counts is the next block: a node that is a block behind or ahead of this one, at the start of proof of
+  // stake, sees it the other way.
+  if (m_tax_context == tax_context::pool && (!tax_type || tx.rct_signatures.txnFee == 0))
+    tvc.m_no_drop_offense = true;
+  return false;
+}
+//------------------------------------------------------------------
+bool Blockchain::fee_fits(size_t tx_weight, uint64_t fee) const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (is_tax_era())
+    return fee == 0;
+  return check_fee(tx_weight, fee);
+}
+//------------------------------------------------------------------
+bool Blockchain::relays_without_fee() const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  return is_tax_era();
+}
+//------------------------------------------------------------------
+uint64_t Blockchain::tax_pool_lifetime() const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (!is_tax_era())
+    return 0;
+  const pos::config &c = m_pos.config();
+  return (c.tax_window_slots + 2) * c.seconds_per_slot;
+}
+//------------------------------------------------------------------
+uint64_t Blockchain::get_tax_creation_slot(uint64_t height) const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  uint64_t slot = 0;
+  if (!m_pos.started() || height <= m_pos.anchor().height || height >= m_db->height())
+    return 0;
+  if (!pos::tax_creation_slot(height, m_pos.anchor().height, m_db->get_block_timestamp(height), m_pos.anchor().timestamp, m_pos.config().seconds_per_slot, slot))
+    return 0;
+  return slot;
+}
+//------------------------------------------------------------------
+bool Blockchain::tax_slot_fits(const transaction &tx, uint64_t slot, bool pool) const
+{
+  if (tx.version < 2 || tx.rct_signatures.type != rct::RCTTypeTax)
+    return false;
+  const uint64_t tax_slot = tx.rct_signatures.taxSlot, window = m_pos.config().tax_window_slots;
+  // the pool takes one counted to the next slot: the clocks of nodes differ by some milliseconds
+  if (tax_slot > slot + (pool ? 1 : 0))
+    return false;
+  return slot <= tax_slot || slot - tax_slot <= window;
+}
+//------------------------------------------------------------------
+bool Blockchain::check_tx_tax(transaction &tx, const std::vector<std::vector<rct::ctkey>> &pubkeys, const std::vector<std::vector<uint64_t>> &heights, bool kept_by_block)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  const pos::config &c = m_pos.config();
+  rct::rctSig &rv = tx.rct_signatures;
+  const crypto::hash txid = get_transaction_hash(tx);
+
+  // The slot that it counts its tax to: in a block, the block's slot or one of the window before it; in the pool, the current
+  // one. One that comes with a block is checked when the block is.
+  if (m_tax_context == tax_context::pos_block)
+  {
+    if (!tax_slot_fits(tx, m_pos_block_slot, false))
+    {
+      MERROR_VER("Tx " << txid << " counts its tax to slot " << rv.taxSlot << ", which does not fit a block of slot " << m_pos_block_slot);
+      return false;
+    }
+  }
+  else if (!kept_by_block)
+  {
+    const pos::fork_choice *fc = m_pos.fork_choice();
+    const uint64_t current = fc ? fc->current_slot() : 0;
+    if (!tax_slot_fits(tx, current, true))
+    {
+      MERROR_VER("Tx " << txid << " counts its tax to slot " << rv.taxSlot << ", which does not fit the current slot " << current);
+      return false;
+    }
+  }
+  if (rv.taxSlot > (UINT64_MAX / 1000) / c.seconds_per_slot)
+  {
+    MERROR_VER("Tx " << txid << " counts its tax to a slot out of range");
+    return false;
+  }
+
+  // the last output pays the tax to the mother wallet
+  if (tx.vout.empty() || rv.outPk.size() != tx.vout.size() || tx.vout.back().target.type() != typeid(txout_to_key)
+      || !is_mother_output(boost::get<txout_to_key>(tx.vout.back().target).key, rv.outPk.back().mask, m_pos_mother_address.m_spend_public_key))
+  {
+    MERROR_VER("Tx " << txid << " does not pay its tax to the mother wallet");
+    return false;
+  }
+
+  // The share that is left of every ring member's amount: all of a mother output's; of another one, what its age since its
+  // block (since the start of proof of stake, for blocks before it) leaves.
+  const uint64_t anchor_height = m_pos.anchor().height, genesis_time = m_pos.anchor().timestamp;
+  if (pubkeys.size() != heights.size() || pubkeys.size() != rv.mixRing.size())
+  {
+    MERROR_VER("Tx " << txid << ": internal error: rings and their heights do not match");
+    return false;
+  }
+  rv.taxFactors.assign(pubkeys.size(), rct::keyV());
+  for (size_t k = 0; k < pubkeys.size(); ++k)
+  {
+    if (pubkeys[k].size() != heights[k].size())
+    {
+      MERROR_VER("Tx " << txid << ": internal error: a ring and its heights do not match");
+      return false;
+    }
+    rct::keyV &factors = rv.taxFactors[k];
+    factors.resize(pubkeys[k].size());
+    for (size_t i = 0; i < pubkeys[k].size(); ++i)
+    {
+      pos::tax_factor factor = pos::TAX_FACTOR_ONE;
+      if (!is_mother_output(rct::rct2pk(pubkeys[k][i].dest), pubkeys[k][i].mask, m_pos_mother_address.m_spend_public_key))
+      {
+        const uint64_t height = heights[k][i];
+        uint64_t created = 0;
+        if (!pos::tax_creation_slot(height, anchor_height, height <= anchor_height ? 0 : m_db->get_block_timestamp(height), genesis_time, c.seconds_per_slot, created))
+        {
+          MERROR_VER("Tx " << txid << ": internal error: the block of a ring member at height " << height << " has no slot");
+          return false;
+        }
+        if (created > rv.taxSlot)
+        {
+          MERROR_VER("Tx " << txid << " has a ring member of slot " << created << ", after the slot that it counts its tax to, " << rv.taxSlot);
+          return false;
+        }
+        factor = pos::tax_factor_after((rv.taxSlot - created) * c.seconds_per_slot, c.tax_rate_per_trillion);
+      }
+      factors[i] = rct::tax_factor_key(factor);
+    }
+  }
+  return true;
+}
+//------------------------------------------------------------------
 // This function locates all outputs associated with a given input (mixins)
 // and validates that they exist and are usable.  It also checks the ring
 // signature for each input.
-bool Blockchain::check_tx_input(size_t tx_version, const txin_to_key& txin, const crypto::hash& tx_prefix_hash, const std::vector<crypto::signature>& sig, const rct::rctSig &rct_signatures, std::vector<rct::ctkey> &output_keys, uint64_t* pmax_related_block_height)
+bool Blockchain::check_tx_input(size_t tx_version, const txin_to_key& txin, const crypto::hash& tx_prefix_hash, const std::vector<crypto::signature>& sig, const rct::rctSig &rct_signatures, std::vector<rct::ctkey> &output_keys, std::vector<uint64_t> &output_heights, uint64_t* pmax_related_block_height)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
 
@@ -3636,12 +3817,13 @@ bool Blockchain::check_tx_input(size_t tx_version, const txin_to_key& txin, cons
   struct outputs_visitor
   {
     std::vector<rct::ctkey >& m_output_keys;
+    std::vector<uint64_t> &m_output_heights;
     const Blockchain& m_bch;
-    outputs_visitor(std::vector<rct::ctkey>& output_keys, const Blockchain& bch) :
-      m_output_keys(output_keys), m_bch(bch)
+    outputs_visitor(std::vector<rct::ctkey>& output_keys, std::vector<uint64_t> &output_heights, const Blockchain& bch) :
+      m_output_keys(output_keys), m_output_heights(output_heights), m_bch(bch)
     {
     }
-    bool handle_output(uint64_t unlock_time, const crypto::public_key &pubkey, const rct::key &commitment)
+    bool handle_output(uint64_t unlock_time, const crypto::public_key &pubkey, const rct::key &commitment, uint64_t height)
     {
       //check tx unlock time
       if (!m_bch.is_tx_spendtime_unlocked(unlock_time))
@@ -3656,14 +3838,16 @@ bool Blockchain::check_tx_input(size_t tx_version, const txin_to_key& txin, cons
       // Blockchain*::add_output
 
       m_output_keys.push_back(rct::ctkey({rct::pk2rct(pubkey), commitment}));
+      m_output_heights.push_back(height);
       return true;
     }
   };
 
   output_keys.clear();
+  output_heights.clear();
 
   // collect output keys
-  outputs_visitor vi(output_keys, *this);
+  outputs_visitor vi(output_keys, output_heights, *this);
   if (!scan_outputkeys_for_indexes(tx_version, txin, vi, tx_prefix_hash, pmax_related_block_height))
   {
     MERROR_VER("Failed to get output keys for tx with amount = " << print_money(txin.amount) << " and count indexes " << txin.key_offsets.size());
@@ -3853,6 +4037,13 @@ leave:
     pos_block_time_guard(uint64_t &t, uint64_t value): time(t) { time = value; }
     ~pos_block_time_guard() { time = 0; }
   } pos_time_guard(m_pos_block_time, pos_block ? bl.timestamp : 0);
+  // and what its transactions are checked as: of the proof of stake era, with the block's slot for their tax, or not
+  struct tax_context_guard
+  {
+    Blockchain &bch;
+    tax_context_guard(Blockchain &b, bool pos, uint64_t slot): bch(b) { bch.m_tax_context = pos ? tax_context::pos_block : tax_context::old_block; bch.m_pos_block_slot = pos ? slot : 0; }
+    ~tax_context_guard() { bch.m_tax_context = tax_context::pool; bch.m_pos_block_slot = 0; }
+  } tax_guard(*this, pos_block, bl.pos_slot);
 
   // warn users if they're running an old version
   if (!seen_future_version && bl.major_version > m_hardfork->get_ideal_version())

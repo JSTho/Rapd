@@ -135,6 +135,12 @@ namespace pos
     c.proposer_score_boost = 40;
     c.attestation_due_bps = 3333;
     c.maximum_clock_disparity_ms = c.seconds_per_slot * 500 / 12;
+
+    // Every output pays 0.0000003359% of its amount a second, compounded, to the mother wallet: of a year's balance
+    // 89.94% is left (10.06% taxed). A transaction counts its tax to a slot (the slot its wallet saw last) and may go
+    // into a block of that slot or of the slots in the 10 minutes after it.
+    c.tax_rate_per_trillion = 3359;
+    c.tax_window_slots = 600 / c.seconds_per_slot;
     return c;
   }
 
@@ -153,6 +159,7 @@ namespace pos
     c.inactivity_penalty_quotient = 26844;
     c.min_partial_withdrawal = 5;
     c.maximum_clock_disparity_ms = 500;
+    c.tax_window_slots = 600 / c.seconds_per_slot;
     return c;
   }
 
@@ -211,6 +218,8 @@ namespace pos
       {"proposer_score_boost", &config::proposer_score_boost},
       {"attestation_due_bps", &config::attestation_due_bps},
       {"maximum_clock_disparity_ms", &config::maximum_clock_disparity_ms},
+      {"tax_rate_per_trillion", &config::tax_rate_per_trillion},
+      {"tax_window_slots", &config::tax_window_slots},
     };
     // every number of the configuration is in the table, see config_hash()
     static_assert(sizeof(config) == sizeof(config::network_id) + sizeof(uint64_t) * (sizeof(field_names) / sizeof(field_names[0])), "a field of the proof of stake configuration is not in the table of names");
@@ -323,6 +332,8 @@ namespace pos
     POS_CONFIG_CHECK(c.proposer_score_boost <= 100);
     POS_CONFIG_CHECK(c.attestation_due_bps >= 1 && c.attestation_due_bps < 10000);
     POS_CONFIG_CHECK(c.maximum_clock_disparity_ms < c.seconds_per_slot * 1000);
+    POS_CONFIG_CHECK(c.tax_rate_per_trillion < UINT64_C(1000000000000));
+    POS_CONFIG_CHECK(c.tax_window_slots >= 1 && c.tax_window_slots <= 86400 / c.seconds_per_slot);
     return true;
   }
 

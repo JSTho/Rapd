@@ -162,6 +162,11 @@ namespace pos
     uint64_t attestation_due_bps;           // part of a slot after which validators attest
     uint64_t maximum_clock_disparity_ms;
 
+    // network tax (pos_tax.h): the share of every output's amount that is taken each second, in millionths of a
+    // millionth, and how many slots after the slot that a transaction counts its tax to it may be in a block
+    uint64_t tax_rate_per_trillion;
+    uint64_t tax_window_slots;
+
     uint64_t seconds_per_epoch() const { return seconds_per_slot * slots_per_epoch; }
     // The unit of state::balance_fractions: the base reward of an epoch is a whole number of these,
     // and so is each share of it (WEIGHT_DENOMINATOR) and each share of the proposer's part of it.

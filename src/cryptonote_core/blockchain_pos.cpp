@@ -1420,6 +1420,9 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
       // lies between the two is not for this block.
       if (!is_pos_tx_unlocked_at(tx, b.timestamp))
         continue;
+      // and the slot it counts its tax to has to fit the block's, which the pool did not look at
+      if (!tax_slot_fits(tx, slot, false))
+        continue;
       c.weight = meta.weight;
       c.fee = meta.fee;
       c.has_deposit = get_pos_deposit_from_tx(tx, m_pos.config(), c.deposit);

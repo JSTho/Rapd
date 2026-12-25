@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 15
+#define CORE_RPC_VERSION_MINOR 16
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -479,6 +479,8 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       bool unlocked;
       uint64_t height;
       crypto::hash txid;
+      uint64_t tax_slot;      // the slot that the output's age counts from for the network tax (pos/pos_tax.h): 0 for the
+                              // blocks before proof of stake, else the slot of its block
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE_VAL_POD_AS_BLOB(key)
@@ -486,6 +488,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(unlocked)
         KV_SERIALIZE(height)
         KV_SERIALIZE_VAL_POD_AS_BLOB(txid)
+        KV_SERIALIZE_OPT(tax_slot, (uint64_t)0)
       END_KV_SERIALIZE_MAP()
     };
 
@@ -576,6 +579,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       bool overspend;
       bool fee_too_low;
       bool sanity_check_failed;
+      bool wrong_tax_kind;      // see tx_verification_context::m_wrong_tax_kind
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(status)
@@ -589,6 +593,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(overspend)
         KV_SERIALIZE(fee_too_low)
         KV_SERIALIZE(sanity_check_failed)
+        KV_SERIALIZE_OPT(wrong_tax_kind, false)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;
@@ -2327,6 +2332,11 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       uint64_t min_stake;               // what a validator needs to become active
       uint64_t max_stake;               // the most that one validator's stake counts
       uint64_t min_genesis_validators;  // proof of stake starts with this many validators with a full stake
+      // the network tax of the proof of stake era: the share of an output's amount taken each second, in millionths of a
+      // millionth; how many slots after a transaction's tax slot it may go into a block; the address it goes to
+      uint64_t tax_rate_per_trillion;
+      uint64_t tax_window_slots;
+      std::string mother_address;
       // before the start
       uint64_t deposits_before_start;
       uint64_t validators_before_start;
@@ -2371,6 +2381,9 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(min_stake)
         KV_SERIALIZE(max_stake)
         KV_SERIALIZE(min_genesis_validators)
+        KV_SERIALIZE(tax_rate_per_trillion)
+        KV_SERIALIZE(tax_window_slots)
+        KV_SERIALIZE(mother_address)
         KV_SERIALIZE(deposits_before_start)
         KV_SERIALIZE(validators_before_start)
         KV_SERIALIZE(anchor_height)

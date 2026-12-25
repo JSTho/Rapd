@@ -104,4 +104,33 @@ namespace cryptonote
   // is paid how much.
   bool construct_pos_miner_tx(uint64_t height, const crypto::hash &prev_id, const std::vector<pos::withdrawal> &withdrawals, uint64_t fee_amount, const pos::withdrawal_address &fee_address, transaction &tx);
   crypto::secret_key get_pos_miner_tx_key(uint64_t height, const crypto::hash &prev_id);
+
+  // ---- the network tax: the mother wallet ----
+
+  // The tax of the proof of stake era (pos/pos_tax.h) goes to the mother wallet, which pays none. Its
+  // outputs ("mother outputs") have the key
+  //
+  //   H_s("Rapd mother output" || C) G + B
+  //
+  // where C is the output's commitment and B the mother wallet's public spend key, so that every node
+  // can tell one from its key and commitment alone, and only the mother wallet can spend it: its secret
+  // key is the hash plus the mother wallet's secret spend key. The last output of every transaction of
+  // the proof of stake era is one, which holds the transaction's tax. The amount and mask of a mother
+  // output are encrypted as those of any output to the mother wallet's address.
+  //
+  // The address on the main network is ::config::MOTHER_ADDRESS, a standard address; until it is set,
+  // proof of stake cannot be turned on there. The test networks (testnet, stagenet and regtest chains)
+  // use a test wallet whose secret keys are known (get_pos_test_mother_keys).
+  bool get_pos_mother_address(network_type nettype, account_public_address &address);
+  // The test networks' mother wallet: the spend secret key is H_s("Rapd test mother wallet"), the view
+  // secret key the one a wallet restored from that spend key has.
+  void get_pos_test_mother_keys(crypto::secret_key &spend, crypto::secret_key &view);
+  // H_s("Rapd mother output" || C): what the mother wallet adds to its secret spend key to spend the output.
+  crypto::secret_key get_mother_output_secret_offset(const rct::key &commitment);
+  crypto::public_key get_mother_output_key(const rct::key &commitment, const crypto::public_key &mother_spend);
+  // false also for a key or a mother spend key that is no point of the curve
+  bool is_mother_output(const crypto::public_key &key, const rct::key &commitment, const crypto::public_key &mother_spend);
+  // Whether a wallet of this public spend key is a mother wallet, whose outputs include mother outputs: the one of the
+  // network's mother address, or the test networks' one (also on a regtest chain, whose wallets read as main network ones).
+  bool is_pos_mother_spend_key(network_type nettype, const crypto::public_key &spend);
 }

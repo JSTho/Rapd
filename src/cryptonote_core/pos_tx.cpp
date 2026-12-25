@@ -32,6 +32,7 @@
 #include "pos_tx.h"
 #include "pos/pos_state.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
+#include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_config.h"
 #include "ringct/rctOps.h"
@@ -54,6 +55,8 @@ namespace cryptonote
     const char stake_spend_text[] = "Rapd proof of stake: stake address, spend key";
     const char stake_view_text[] = "Rapd proof of stake: stake address, view key";
     const char miner_tx_key_text[] = "Rapd proof of stake: miner transaction key";
+    const char mother_output_text[] = "Rapd mother output";
+    const char test_mother_text[] = "Rapd test mother wallet";
 
     // the first bytes of a deposit's extra: nonce tag, length 209 as a varint, deposit tag
     const uint8_t deposit_prefix[4] = {TX_EXTRA_NONCE, 0xd1, 0x01, TX_EXTRA_NONCE_STAKE_DEPOSIT};
@@ -105,7 +108,7 @@ namespace cryptonote
         return out.amount;
 
       const rct::rctSig &rv = tx.rct_signatures;
-      if (rv.type != rct::RCTTypeFull && rv.type != rct::RCTTypeSimple && rv.type != rct::RCTTypeBulletproof)
+      if (rv.type != rct::RCTTypeFull && rv.type != rct::RCTTypeSimple && rv.type != rct::RCTTypeBulletproof && rv.type != rct::RCTTypeTax)
         return 0;
       if (index >= rv.ecdhInfo.size() || index >= rv.outPk.size())
         return 0;
@@ -272,5 +275,66 @@ namespace cryptonote
 
     tx.invalidate_hashes();
     return true;
+  }
+  //---------------------------------------------------------------
+  void get_pos_test_mother_keys(crypto::secret_key &spend, crypto::secret_key &view)
+  {
+    crypto::hash_to_scalar(test_mother_text, sizeof(test_mother_text) - 1, spend);
+    // as account_base::generate makes the view key of a wallet that is restored from its spend key
+    crypto::hash_to_scalar(&spend, sizeof(spend), view);
+  }
+  //---------------------------------------------------------------
+  bool get_pos_mother_address(network_type nettype, account_public_address &address)
+  {
+    if (nettype == MAINNET)
+    {
+      address_parse_info info;
+      if (::config::MOTHER_ADDRESS[0] == 0 || !get_account_address_from_str(info, MAINNET, ::config::MOTHER_ADDRESS) || info.is_subaddress || info.has_payment_id)
+        return false;
+      address = info.address;
+      return true;
+    }
+    crypto::secret_key spend, view;
+    get_pos_test_mother_keys(spend, view);
+    const bool ok = crypto::secret_key_to_public_key(spend, address.m_spend_public_key) && crypto::secret_key_to_public_key(view, address.m_view_public_key);
+    memwipe(&spend, sizeof(spend));
+    memwipe(&view, sizeof(view));
+    return ok;
+  }
+  //---------------------------------------------------------------
+  crypto::secret_key get_mother_output_secret_offset(const rct::key &commitment)
+  {
+    unsigned char data[sizeof(mother_output_text) - 1 + sizeof(commitment.bytes)];
+    memcpy(data, mother_output_text, sizeof(mother_output_text) - 1);
+    memcpy(data + sizeof(mother_output_text) - 1, commitment.bytes, sizeof(commitment.bytes));
+    crypto::secret_key offset;
+    crypto::hash_to_scalar(data, sizeof(data), offset);
+    return offset;
+  }
+  //---------------------------------------------------------------
+  crypto::public_key get_mother_output_key(const rct::key &commitment, const crypto::public_key &mother_spend)
+  {
+    const rct::key offset = rct::scalarmultBase(rct::sk2rct(get_mother_output_secret_offset(commitment)));
+    return rct::rct2pk(rct::addKeys(offset, rct::pk2rct(mother_spend)));
+  }
+  //---------------------------------------------------------------
+  bool is_mother_output(const crypto::public_key &key, const rct::key &commitment, const crypto::public_key &mother_spend)
+  {
+    try
+    {
+      return get_mother_output_key(commitment, mother_spend) == key;
+    }
+    catch (const std::exception &e)
+    {
+      return false;
+    }
+  }
+  //---------------------------------------------------------------
+  bool is_pos_mother_spend_key(network_type nettype, const crypto::public_key &spend)
+  {
+    account_public_address address;
+    if (get_pos_mother_address(nettype, address) && address.m_spend_public_key == spend)
+      return true;
+    return get_pos_mother_address(TESTNET, address) && address.m_spend_public_key == spend;
   }
 }

@@ -314,7 +314,8 @@ namespace cryptonote
       }
       tvc.m_added_to_pool = true;
 
-      if(meta.fee > 0 && !do_not_relay)
+      // (in the proof of stake era none pays a fee)
+      if((meta.fee > 0 || m_blockchain.relays_without_fee()) && !do_not_relay)
         tvc.m_should_be_relayed = true;
     }
 
@@ -367,7 +368,12 @@ namespace cryptonote
       return false;
     }
 
-    if (!m_blockchain.check_fee(weight, fee))
+    // from the start of proof of stake every transaction pays the network tax, before none can (first: one of the wrong kind
+    // is not refused for its fee)
+    if (!m_blockchain.tax_kind_fits(tx, tvc))
+      return false;
+
+    if (!m_blockchain.fee_fits(weight, fee))
     {
       tvc.m_verifivation_failed = true;
       tvc.m_fee_too_low = true;
@@ -735,7 +741,7 @@ namespace cryptonote
           const cryptonote::blobdata txblob = m_blockchain.get_txpool_tx_blob(id);
           transaction tx;
           // (as in add_tx())
-          if (m_timed_out_transactions.count(id) == 0 && meta.weight <= weight_limit && m_blockchain.check_fee(meta.weight, meta.fee)
+          if (m_timed_out_transactions.count(id) == 0 && meta.weight <= weight_limit && m_blockchain.fee_fits(meta.weight, meta.fee)
               && (can_spend(meta) ? holds_now(id, meta, txblob) : inputs_hold(id, meta, txblob, time_left))
               && parse_and_validate_tx_base_from_blob(txblob, tx) && !have_tx_keyimges_as_spent(tx, id) && remove_rivals(tx, id))
           {
@@ -897,12 +903,15 @@ namespace cryptonote
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
     const uint64_t now = time(nullptr);
+    // (in the proof of stake era a transaction that has been here longer has a tax slot that no block can take)
+    const uint64_t tax_lifetime = m_blockchain.tax_pool_lifetime();
     std::list<std::pair<crypto::hash, uint64_t>> remove;
-    m_blockchain.for_all_txpool_txes([this, &remove, now](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
+    m_blockchain.for_all_txpool_txes([this, &remove, now, tax_lifetime](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
       const uint64_t tx_age = now >= meta.receive_time ? now - meta.receive_time : 0;
 
       if((tx_age > CRYPTONOTE_MEMPOOL_TX_LIVETIME && !meta.kept_by_block) ||
-         (tx_age > CRYPTONOTE_MEMPOOL_TX_FROM_ALT_BLOCK_LIVETIME && meta.kept_by_block) )
+         (tx_age > CRYPTONOTE_MEMPOOL_TX_FROM_ALT_BLOCK_LIVETIME && meta.kept_by_block) ||
+         (tax_lifetime != 0 && tx_age > tax_lifetime))
       {
         LOG_PRINT_L1("Tx " << txid << " removed from tx pool due to outdated, age: " << tx_age );
         remove_tx_from_transient_lists(find_tx_in_sorted_container(txid), txid, meta.is_sensitive());
@@ -1012,9 +1021,10 @@ namespace cryptonote
     CRITICAL_REGION_LOCAL1(m_blockchain);
     const uint64_t now = time(NULL);
     std::vector<std::pair<crypto::hash, txpool_tx_meta_t>> due;
-    m_blockchain.for_all_txpool_txes([now, &due](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref *){
-      // 0 fee transactions are never relayed
-      if(meta.fee > 0 && !meta.do_not_relay && now - meta.last_relayed_time > get_relay_delay(meta.last_relayed_time, meta.receive_time))
+    const bool without_fee = m_blockchain.relays_without_fee();
+    m_blockchain.for_all_txpool_txes([now, without_fee, &due](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref *){
+      // 0 fee transactions are never relayed (but in the proof of stake era, which has no fees)
+      if((meta.fee > 0 || without_fee) && !meta.do_not_relay && now - meta.last_relayed_time > get_relay_delay(meta.last_relayed_time, meta.receive_time))
       {
         // if the tx is older than half the max lifetime, we don't re-relay it, to avoid a problem
         // mentioned by smooth where nodes would flush txes at slightly different times, causing

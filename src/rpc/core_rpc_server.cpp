@@ -1062,6 +1062,8 @@ namespace cryptonote
         add_reason(res.reason, "overspend");
       if ((res.fee_too_low = tvc.m_fee_too_low))
         add_reason(res.reason, "fee too low");
+      if ((res.wrong_tax_kind = tvc.m_wrong_tax_kind))
+        add_reason(res.reason, "not of the kind of the network tax (from the start of proof of stake every transaction pays it and no fee, before none can)");
       const std::string punctuation = res.reason.empty() ? "" : ": ";
       if (tvc.m_verifivation_failed)
       {
@@ -2122,6 +2124,11 @@ namespace cryptonote
   {
     PERF_TIMER(on_get_base_fee_estimate);
     res.fee = m_core.get_blockchain_storage().get_dynamic_base_fee_estimate(req.grace_blocks);
+    // in the proof of stake era transactions pay no fee, but the network tax
+    bool pos_started = false;
+    m_core.get_blockchain_storage().with_pos([&](const pos_chain &p) { pos_started = p.started(); });
+    if (pos_started)
+      res.fee = 0;
     res.quantization_mask = Blockchain::get_fee_quantization_mask();
     res.status = CORE_RPC_STATUS_OK;
     return true;
@@ -2458,6 +2465,8 @@ namespace cryptonote
       res.min_stake = c.min_activation_balance;
       res.max_stake = c.max_effective_balance;
       res.min_genesis_validators = c.min_genesis_active_validator_count;
+      res.tax_rate_per_trillion = c.tax_rate_per_trillion;
+      res.tax_window_slots = c.tax_window_slots;
       res.deposits_before_start = p.old_deposit_count();
       res.validators_before_start = p.old_validator_count();
       if (!p.started())
@@ -2504,6 +2513,9 @@ namespace cryptonote
         res.finalized_height = height;
     }
     res.stake_address = get_account_address_as_str(nettype, false, get_pos_stake_address());
+    account_public_address mother;
+    if (get_pos_mother_address(nettype, mother))
+      res.mother_address = get_account_address_as_str(nettype, false, mother);
     res.nettype = get_network_type_name(nettype);
     res.status = CORE_RPC_STATUS_OK;
     return true;

@@ -442,6 +442,11 @@ namespace rpc
         if (!res.error_details.empty()) res.error_details += " and ";
         res.error_details += "fee too low";
       }
+      if (tvc.m_wrong_tax_kind)
+      {
+        if (!res.error_details.empty()) res.error_details += " and ";
+        res.error_details += "not of the kind of the network tax";
+      }
       if (res.error_details.empty())
       {
         res.error_details = "an unknown issue was found with the transaction";

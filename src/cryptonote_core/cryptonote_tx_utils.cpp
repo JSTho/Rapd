@@ -46,6 +46,7 @@ using namespace epee;
 #include "misc_language.h"
 #include "ringct/rctSigs.h"
 #include "scope_guard.h"
+#include "pos_tx.h"
 
 using namespace crypto;
 
@@ -222,7 +223,7 @@ namespace cryptonote
     return addr.m_view_public_key;
   }
   //---------------------------------------------------------------
-  bool construct_tx_with_tx_key(const account_keys& sender_account_keys, const std::unordered_map<crypto::public_key, subaddress_index>& subaddresses, std::vector<tx_source_entry>& sources, std::vector<tx_destination_entry>& destinations, const boost::optional<cryptonote::account_public_address>& change_addr, const std::vector<uint8_t> &extra, transaction& tx, uint64_t unlock_time, std::string tx_privacy_settings, uint8_t network_type_settings, const crypto::secret_key &tx_key, const std::vector<crypto::secret_key> &additional_tx_keys, bool rct, rct::RangeProofType range_proof_type, rct::multisig_out *msout, bool shuffle_outs, std::vector<rct::key> *amount_keys_out)
+  bool construct_tx_with_tx_key(const account_keys& sender_account_keys, const std::unordered_map<crypto::public_key, subaddress_index>& subaddresses, std::vector<tx_source_entry>& sources, std::vector<tx_destination_entry>& destinations, const boost::optional<cryptonote::account_public_address>& change_addr, const std::vector<uint8_t> &extra, transaction& tx, uint64_t unlock_time, std::string tx_privacy_settings, uint8_t network_type_settings, const crypto::secret_key &tx_key, const std::vector<crypto::secret_key> &additional_tx_keys, bool rct, rct::RangeProofType range_proof_type, rct::multisig_out *msout, bool shuffle_outs, std::vector<rct::key> *amount_keys_out, const tx_tax_data *tax)
   {
     hw::device &hwdev = sender_account_keys.get_device();
 
@@ -231,6 +232,39 @@ namespace cryptonote
       LOG_ERROR("Empty sources");
       return false;
     }
+
+    // The network tax: the last destination pays it to the mother wallet and every ring member has its factor. The
+    // signature is made in software: no hardware wallet knows the tax signature, nor the keys of mother outputs.
+    if (tax)
+    {
+      if (!rct || msout)
+      {
+        LOG_ERROR("The network tax needs a ringct transaction that one wallet signs");
+        return false;
+      }
+      if (hwdev.get_type() != hw::device::device_type::SOFTWARE)
+      {
+        LOG_ERROR("Hardware wallets cannot sign transactions with the network tax");
+        return false;
+      }
+      if (destinations.empty() || !(destinations.back().addr == tax->mother) || destinations.back().is_subaddress)
+      {
+        LOG_ERROR("The last destination of a transaction with the network tax is not the mother wallet");
+        return false;
+      }
+      for (const tx_source_entry &src: sources)
+      {
+        if (src.tax_factors.size() != src.outputs.size())
+        {
+          LOG_ERROR("A source has no tax factor for every ring member");
+          return false;
+        }
+      }
+    }
+    // the mother outputs among the destinations: the tax, and whatever else goes to the mother wallet's address
+    const auto is_mother_destination = [tax](const tx_destination_entry &d) {
+      return tax && d.addr == tax->mother && !d.is_subaddress;
+    };
 
     std::optional<cryptonote::subaddress_index> recognized_change_index;
     if (change_addr)
@@ -261,7 +295,9 @@ namespace cryptonote
         if (get_encrypted_payment_id_from_tx_extra_nonce(extra_nonce.nonce, payment_id))
         {
           LOG_PRINT_L2("Encrypting payment id " << payment_id);
-          crypto::public_key view_key_pub = get_destination_view_key_pub(destinations, change_addr);
+          // (the tax is not one of the destinations that the payment ID is for)
+          const std::vector<tx_destination_entry> paid(destinations.begin(), destinations.end() - (tax ? 1 : 0));
+          crypto::public_key view_key_pub = get_destination_view_key_pub(paid, change_addr);
           if (view_key_pub == null_pkey)
           {
             LOG_ERROR("Destinations have to have exactly one output to support encrypted payment ids");
@@ -316,7 +352,24 @@ namespace cryptonote
       keypair& in_ephemeral = in_contexts.back().in_ephemeral;
       crypto::key_image img;
       const auto& out_key = reinterpret_cast<const crypto::public_key&>(src_entr.outputs[src_entr.real_output].second.dest);
-      if(!generate_key_image_helper(sender_account_keys, subaddresses, out_key, src_entr.real_out_tx_key, src_entr.real_out_additional_tx_keys, src_entr.real_output_in_tx_index, in_ephemeral,img, hwdev))
+      if (src_entr.mother_output)
+      {
+        // x = H_s("Rapd mother output" || C) + b
+        if (!tax)
+        {
+          LOG_ERROR("A mother output is spent in a transaction without the network tax");
+          return false;
+        }
+        const crypto::secret_key offset = get_mother_output_secret_offset(src_entr.outputs[src_entr.real_output].second.mask);
+        sc_add((unsigned char*)&in_ephemeral.sec, (const unsigned char*)&offset, (const unsigned char*)&sender_account_keys.m_spend_secret_key);
+        if (!crypto::secret_key_to_public_key(in_ephemeral.sec, in_ephemeral.pub))
+        {
+          LOG_ERROR("Key image generation failed!");
+          return false;
+        }
+        crypto::generate_key_image(in_ephemeral.pub, in_ephemeral.sec, img);
+      }
+      else if(!generate_key_image_helper(sender_account_keys, subaddresses, out_key, src_entr.real_out_tx_key, src_entr.real_out_additional_tx_keys, src_entr.real_output_in_tx_index, in_ephemeral,img, hwdev))
       {
         LOG_ERROR("Key image generation failed!");
         return false;
@@ -348,7 +401,8 @@ namespace cryptonote
 
     if (shuffle_outs)
     {
-      std::shuffle(destinations.begin(), destinations.end(), crypto::random_device{});
+      // the tax stays the last output
+      std::shuffle(destinations.begin(), destinations.end() - (tax ? 1 : 0), crypto::random_device{});
     }
 
     // sort ins by their key image
@@ -386,8 +440,8 @@ namespace cryptonote
     // add the data to the transaction if the user has chosen a public transaction
     if (tx_privacy_settings == "public")
     {
-      // check if this is a valid public transaction with only the from address and one to address
-      if (destinations.size() != 2)
+      // check if this is a valid public transaction with only the from address and one to address (and the tax)
+      if (destinations.size() != (tax ? 3u : 2u))
       {
         LOG_ERROR("Invalid public transaction. Public transactions can only be sent to one address.");
         return false;
@@ -408,8 +462,9 @@ namespace cryptonote
       const std::string tx_key_data = std::string(XCASH_SIGN_DATA_PREFIX) + tools::base58::encode(std::string((const char *)&signature, sizeof(signature)));
       add_extra_nonce_to_tx_extra(tx.extra,"|" + t_serializable_object_to_blob(tx_key) + "|");
       add_extra_nonce_to_tx_extra(tx.extra,"|" + tx_key_data + "|");
-      for (const auto &addresses: destinations)
+      for (size_t n = 0; n + (tax ? 1 : 0) < destinations.size(); ++n)
       {
+        const tx_destination_entry &addresses = destinations[n];
         add_extra_nonce_to_tx_extra(tx.extra,"|" + get_account_address_as_str((cryptonote::network_type)network_type_settings, addresses.is_subaddress, addresses.addr) + "|");
       } 
     }
@@ -427,6 +482,8 @@ namespace cryptonote
       CHECK_AND_ASSERT_MES(destinations.size() == additional_tx_keys.size(), false, "Wrong amount of additional tx keys");
 
     uint64_t summary_outs_money = 0;
+    // with the tax the masks of the outputs are chosen here: the key of a mother output is made from its commitment
+    rct::keyV out_masks;
     //fill outputs
     size_t output_index = 0;
     for(const tx_destination_entry& dst_entr: destinations)
@@ -476,8 +533,17 @@ namespace cryptonote
         hwdev.derivation_to_scalar(derivation, output_index, scalar1);
         amount_keys.push_back(rct::sk2rct(scalar1));
       }
-      r = hwdev.derive_public_key(derivation, output_index, dst_entr.addr.m_spend_public_key, out_eph_public_key);
-      CHECK_AND_ASSERT_MES(r, false, "at creation outs: failed to derive_public_key(" << derivation << ", " << output_index << ", "<< dst_entr.addr.m_spend_public_key << ")");
+      if (tax)
+        out_masks.push_back(rct::skGen());
+      if (is_mother_destination(dst_entr))
+      {
+        out_eph_public_key = get_mother_output_key(rct::commit(dst_entr.amount, out_masks.back()), dst_entr.addr.m_spend_public_key);
+      }
+      else
+      {
+        r = hwdev.derive_public_key(derivation, output_index, dst_entr.addr.m_spend_public_key, out_eph_public_key);
+        CHECK_AND_ASSERT_MES(r, false, "at creation outs: failed to derive_public_key(" << derivation << ", " << output_index << ", "<< dst_entr.addr.m_spend_public_key << ")");
+      }
 
       hwdev.add_output_key_mapping(dst_entr.addr.m_view_public_key, dst_entr.addr.m_spend_public_key, dst_entr.is_subaddress, output_index, amount_keys.back(), out_eph_public_key);
 
@@ -509,6 +575,12 @@ namespace cryptonote
     if(summary_outs_money > summary_inputs_money )
     {
       LOG_ERROR("Transaction inputs money ("<< summary_inputs_money << ") less than outputs money (" << summary_outs_money << ")");
+      return false;
+    }
+    // (a transaction with the network tax pays no fee: the tax is one of its outputs)
+    if (tax && summary_outs_money != summary_inputs_money)
+    {
+      LOG_ERROR("Transaction inputs money (" << summary_inputs_money << ") differs from its outputs money (" << summary_outs_money << "), but it pays no fee");
       return false;
     }
 
@@ -562,7 +634,7 @@ namespace cryptonote
 
       // the non-simple version is slightly smaller, but assumes all real inputs
       // are on the same index, so can only be used if there just one ring.
-      bool use_simple_rct = sources.size() > 1 || range_proof_type != rct::RangeProofBorromean;
+      bool use_simple_rct = sources.size() > 1 || range_proof_type != rct::RangeProofBorromean || tax;
 
       if (!use_simple_rct)
       {
@@ -659,7 +731,25 @@ namespace cryptonote
       crypto::hash tx_prefix_hash;
       get_transaction_prefix_hash(tx, tx_prefix_hash);
       rct::ctkeyV outSk;
-      if (use_simple_rct)
+      if (tax)
+      {
+        std::vector<rct::keyV> tax_factors;
+        for (const tx_source_entry &src: sources)
+          tax_factors.push_back(src.tax_factors);
+        try
+        {
+          tx.rct_signatures = rct::genRctTax(rct::hash2rct(tx_prefix_hash), inSk, destinations, inamounts, outamounts, out_masks, mixRing, tax_factors, tax->tax_slot, amount_keys, index, outSk, hwdev);
+        }
+        catch (const std::exception &e)
+        {
+          memwipe(inSk.data(), inSk.size() * sizeof(rct::ctkey));
+          memwipe(out_masks.data(), out_masks.size() * sizeof(rct::key));
+          LOG_ERROR("Failed to make the tax signature: " << e.what());
+          return false;
+        }
+        memwipe(out_masks.data(), out_masks.size() * sizeof(rct::key));
+      }
+      else if (use_simple_rct)
         tx.rct_signatures = rct::genRctSimple(rct::hash2rct(tx_prefix_hash), inSk, destinations, inamounts, outamounts, amount_in - amount_out, mixRing, amount_keys, msout ? &kLRki : NULL, msout, index, outSk, range_proof_type, hwdev);
       else
         tx.rct_signatures = rct::genRct(rct::hash2rct(tx_prefix_hash), inSk, destinations, outamounts, mixRing, amount_keys, msout ? &kLRki[0] : NULL, msout, sources[0].real_output, outSk, hwdev); // same index assumption
@@ -675,7 +765,7 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------
-  bool construct_tx_and_get_tx_key(const account_keys& sender_account_keys, const std::unordered_map<crypto::public_key, subaddress_index>& subaddresses, std::vector<tx_source_entry>& sources, std::vector<tx_destination_entry>& destinations, const boost::optional<cryptonote::account_public_address>& change_addr, const std::vector<uint8_t> &extra, transaction& tx, uint64_t unlock_time, std::string tx_privacy_settings, uint8_t network_type_settings, crypto::secret_key &tx_key, std::vector<crypto::secret_key> &additional_tx_keys, bool rct, rct::RangeProofType range_proof_type, rct::multisig_out *msout)
+  bool construct_tx_and_get_tx_key(const account_keys& sender_account_keys, const std::unordered_map<crypto::public_key, subaddress_index>& subaddresses, std::vector<tx_source_entry>& sources, std::vector<tx_destination_entry>& destinations, const boost::optional<cryptonote::account_public_address>& change_addr, const std::vector<uint8_t> &extra, transaction& tx, uint64_t unlock_time, std::string tx_privacy_settings, uint8_t network_type_settings, crypto::secret_key &tx_key, std::vector<crypto::secret_key> &additional_tx_keys, bool rct, rct::RangeProofType range_proof_type, rct::multisig_out *msout, const tx_tax_data *tax)
   {
     hw::device &hwdev = sender_account_keys.get_device();
     hwdev.open_tx(tx_key);
@@ -698,7 +788,7 @@ namespace cryptonote
       }
     }
 
-    bool r = construct_tx_with_tx_key(sender_account_keys, subaddresses, sources, destinations, change_addr, extra, tx, unlock_time, tx_privacy_settings, network_type_settings, tx_key, additional_tx_keys, rct, range_proof_type, msout);
+    bool r = construct_tx_with_tx_key(sender_account_keys, subaddresses, sources, destinations, change_addr, extra, tx, unlock_time, tx_privacy_settings, network_type_settings, tx_key, additional_tx_keys, rct, range_proof_type, msout, true, NULL, tax);
     return r;
   }
   //---------------------------------------------------------------

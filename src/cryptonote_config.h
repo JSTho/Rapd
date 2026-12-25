@@ -386,6 +386,10 @@ namespace config
   // 0: never. The chain then keeps the rules that it had before. A height that is set must be in
   // the future for every node of the network, and not below the height of the last fork.
   uint64_t const POS_DEPOSIT_START_HEIGHT = 0;
+  // The public address of the mother wallet, which the network tax of the proof of stake era is paid to
+  // (pos/pos_tax.h, cryptonote_core/pos_tx.h): a standard address of this network. Empty: not set, and proof
+  // of stake cannot be turned on. The test networks use a test wallet instead (get_pos_test_mother_keys).
+  const char MOTHER_ADDRESS[] = "";
 
   // Hash domain separators
   const char HASH_KEY_BULLETPROOF_EXPONENT[] = "bulletproof";

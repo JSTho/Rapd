@@ -600,6 +600,25 @@ namespace cryptonote
     bool check_tx_inputs(transaction& tx, uint64_t& pmax_used_block_height, crypto::hash& max_used_block_id, tx_verification_context &tvc, bool kept_by_block = false);
 
     /**
+     * @brief whether a transaction is of the kind that the network tax asks for (pos/pos_tax.h): from the start of proof
+     * of stake every transaction has ring signatures of the tax type and pays no fee, and before there is no such type.
+     * For the pool what counts is the next block. Sets tvc.
+     */
+    bool tax_kind_fits(const transaction &tx, tx_verification_context &tvc) const;
+
+    /**
+     * @brief whether a transaction of the tax type may go into a block of a slot: its tax slot is that slot or one of the
+     * tax window before it (pool: also the next slot)
+     */
+    bool tax_slot_fits(const transaction &tx, uint64_t slot, bool pool) const;
+
+    /**
+     * @brief the slot that the age of an output of the block at a height counts from, for the network tax: 0 for the
+     * blocks before proof of stake, else the block's slot
+     */
+    uint64_t get_tax_creation_slot(uint64_t height) const;
+
+    /**
      * @brief whether the inputs of a transaction can hold on the chain as it is now, by what can be seen without its signatures
      *
      * check_tx_inputs finds the same, and more. But by then the range proofs have been checked, and that and the signatures
@@ -687,6 +706,25 @@ namespace cryptonote
      * @return true if the fee is enough, false otherwise
      */
     bool check_fee(size_t tx_weight, uint64_t fee) const;
+
+    /**
+     * @brief whether a fee is the one that the next block's rules ask for: none from the start of proof of stake on (the
+     * network tax takes its place), and what check_fee() asks for before
+     */
+    bool fee_fits(size_t tx_weight, uint64_t fee) const;
+
+    /**
+     * @brief whether the pool passes on transactions that pay no fee: from the start of proof of stake on, when none pays
+     * one (the network tax takes its place); before, as in Monero, one without a fee stays with this node
+     */
+    bool relays_without_fee() const;
+
+    /**
+     * @brief how long a transaction can stay in the pool: 0 (no limit of the network tax) before proof of stake; after its
+     * start, the seconds of the tax window and two slots, after which the slot that a transaction received then counts its
+     * tax to is too old for every block
+     */
+    uint64_t tax_pool_lifetime() const;
 
     /**
      * @brief check that a transaction's outputs conform to current standards
@@ -1300,6 +1338,9 @@ namespace cryptonote
     pos_fail m_pos_fail_reason;             // why handle_block_to_main_chain last failed
     std::unordered_map<crypto::hash, pos_fail> m_pos_dropped;   // the blocks that the last update_pos_head() could not add to the main chain, and why
     uint64_t m_pos_block_time;              // the timestamp of the proof of stake block that is being checked, or 0
+    uint64_t m_pos_block_slot;              // its slot, or the slot of the block that a template is made for (0: none)
+    cryptonote::account_public_address m_pos_mother_address;   // where the network tax goes (pos_tx.h)
+    bool m_pos_mother_known;
     pos::checkpoint m_pos_pruned_checkpoint; // the final checkpoint that the fork choice was last pruned for
     std::unordered_set<crypto::hash> m_pos_before_final; // blocks that were refused since then because they do not build on that checkpoint
     std::string m_pos_state_file;           // where the proof of stake state is stored for a restart, see store_pos_state(); empty: nowhere
@@ -1405,11 +1446,36 @@ namespace cryptonote
      * @param sig the input signature
      * @param output_keys return-by-reference the public keys of the outputs in the input set
      * @param rct_signatures the ringCT signatures, which are only valid if tx version > 1
+     * @param output_heights return-by-reference the heights of the blocks of the outputs in the input set
      * @param pmax_related_block_height return-by-pointer the height of the most recent block in the input set
      *
      * @return false if any output is not yet unlocked, or is missing, otherwise true
      */
-    bool check_tx_input(size_t tx_version,const txin_to_key& txin, const crypto::hash& tx_prefix_hash, const std::vector<crypto::signature>& sig, const rct::rctSig &rct_signatures, std::vector<rct::ctkey> &output_keys, uint64_t* pmax_related_block_height);
+    bool check_tx_input(size_t tx_version,const txin_to_key& txin, const crypto::hash& tx_prefix_hash, const std::vector<crypto::signature>& sig, const rct::rctSig &rct_signatures, std::vector<rct::ctkey> &output_keys, std::vector<uint64_t> &output_heights, uint64_t* pmax_related_block_height);
+
+    /**
+     * @brief checks the network tax of a transaction of the proof of stake era (pos/pos_tax.h)
+     *
+     * Its ring signatures have to be of the tax type and pay no fee, its tax slot has to fit the slot
+     * of the block (for the pool: the current slot; for a transaction that comes with a block only in
+     * the block), its last output has to be the mother wallet's, and no ring member may be younger than
+     * the tax slot. Sets the tax factor of every ring member, which the ring signatures are checked with.
+     *
+     * @param tx the transaction, its rct signatures expanded
+     * @param pubkeys the keys and commitments of the ring members
+     * @param heights the heights of their blocks
+     * @param kept_by_block whether the transaction comes with a block (pool only)
+     *
+     * @return false if a rule of the tax does not hold
+     */
+    bool check_tx_tax(transaction &tx, const std::vector<std::vector<rct::ctkey>> &pubkeys, const std::vector<std::vector<uint64_t>> &heights, bool kept_by_block);
+    // whether the transactions that are checked now have to pay the network tax: those of proof of stake blocks, and those of
+    // the pool once proof of stake has started
+    bool is_tax_era() const;
+    // what the transactions that are checked now are for: the pool (the next block, which is a proof of stake block
+    // once proof of stake has started), a block of the old kind, or a proof of stake block of slot m_pos_block_slot
+    enum class tax_context { pool, old_block, pos_block };
+    tax_context m_tax_context;
 
     /**
      * @brief validate a transaction's inputs and their keys
@@ -1431,7 +1497,7 @@ namespace cryptonote
      *
      * @return false if any validation step fails, otherwise true
      */
-    bool check_tx_inputs(transaction& tx, tx_verification_context &tvc, uint64_t* pmax_used_block_height = NULL);
+    bool check_tx_inputs(transaction& tx, tx_verification_context &tvc, uint64_t* pmax_used_block_height = NULL, bool kept_by_block = false);
 
     /**
      * @brief performs a blockchain reorganization according to the longest chain rule

@@ -66,6 +66,7 @@
 #include "pos/bls.h"
 #include "pos/pos_config.h"
 #include "pos/pos_state.h"
+#include "pos/pos_tax.h"
 #include "rpc/core_rpc_server.h"
 #include "rpc/daemon_handler.h"
 #include "scope_guard.h"
@@ -394,10 +395,12 @@ namespace
       return m;
     }
     // The miner pays this much out of a miner transaction that was not spent yet. The ring is made of the oldest ones, or
-    // of that one and the newest outputs that can be used.
+    // of that one and the newest outputs that can be used. Once proof of stake has started there is no fee: the network tax
+    // goes to the mother wallet (the test one), counted to the newest slot of the ring.
     transaction pay(uint64_t amount, const account_public_address &to, const std::vector<uint8_t> &extra, bool newest = false, uint64_t fee = 10 * COIN,
         rct::RangeProofType range_proof = rct::RangeProofPaddedBulletproof)
     {
+      const bool tax = m_chain.pos_started();
       const transaction from = m_db->get_block_from_height(++m_spent).miner_tx;
       const account_keys &keys = m_miner.get_keys();
       tx_source_entry source{};
@@ -420,13 +423,36 @@ namespace
       source.amount = from.vout[0].amount;
       source.rct = true;
       source.mask = rct::identity();
-      std::vector<tx_source_entry> sources{source};
       std::vector<tx_destination_entry> destinations{{amount, to, false}, {source.amount - amount - fee, keys.m_account_address, false}};
+      tx_tax_data tax_data{};
+      if (tax)
+      {
+        std::vector<uint64_t> created;
+        for (const auto &member: source.outputs)
+        {
+          created.push_back(m_chain.get_tax_creation_slot(m_db->get_output_key(0, member.first, true).height));
+          tax_data.tax_slot = std::max(tax_data.tax_slot, created.back());
+        }
+        const pos::config rules = m_chain.with_pos([](const pos_chain &p) { return p.config(); });
+        pos::tax_factor real = pos::TAX_FACTOR_ONE;
+        for (size_t i = 0; i < created.size(); ++i)
+        {
+          const pos::tax_factor factor = pos::tax_factor_after((tax_data.tax_slot - created[i]) * rules.seconds_per_slot, rules.tax_rate_per_trillion);
+          source.tax_factors.push_back(rct::tax_factor_key(factor));
+          if (i == source.real_output)
+            real = factor;
+        }
+        rct::xmr_amount left = 0;
+        EXPECT_TRUE(rct::tax_decayed_total({source.amount}, {real}, left));
+        EXPECT_TRUE(get_pos_mother_address(FAKECHAIN, tax_data.mother));
+        destinations = {{amount, to, false}, {left - amount, keys.m_account_address, false}, {source.amount - left, tax_data.mother, false}};
+      }
+      std::vector<tx_source_entry> sources{source};
       transaction tx;
       crypto::secret_key tx_key;
       std::vector<crypto::secret_key> additional_tx_keys;
       EXPECT_TRUE(construct_tx_and_get_tx_key(keys, {{keys.m_account_address.m_spend_public_key, {0, 0}}}, sources, destinations, keys.m_account_address, extra, tx, 0,
-          "private", 0, tx_key, additional_tx_keys, true, range_proof));
+          "private", 0, tx_key, additional_tx_keys, true, range_proof, NULL, tax ? &tax_data : NULL));
       return tx;
     }
     static block_complete_entry entry(const made &m) { return {block_to_blob(m.b), m.txs}; }
@@ -1959,11 +1985,18 @@ TEST_F(payment_rings, are_looked_at_before_the_proofs)
     EXPECT_FALSE(tvc.m_costly);
     return tvc;
   };
-  // it pays too little
+  // it pays a fee, which no payment does in the proof of stake era (and one of the tax's kind cannot before): it is refused at a
+  // glance, and the peer is to blame, as such a payment holds nowhere
   transaction cheap = without_proof(m_payments[0]);
   cheap.rct_signatures.txnFee = 1;
   cheap.invalidate_hashes();
-  EXPECT_TRUE(refused_at_a_glance(cheap).m_fee_too_low);
+  {
+    const tx_verification_context tvc = hear_of(cheap);
+    EXPECT_TRUE(tvc.m_verifivation_failed);
+    EXPECT_TRUE(tvc.m_wrong_tax_kind);
+    EXPECT_FALSE(tvc.m_no_drop_offense);
+    EXPECT_FALSE(tvc.m_costly);
+  }
   // it spends what another one in the pool does
   EXPECT_TRUE(hear_of(m_payments[0]).m_added_to_pool);
   EXPECT_TRUE(refused_at_a_glance(without_proof(m_payments[0])).m_double_spend);
@@ -2019,6 +2052,8 @@ TEST_F(payment_rings, of_different_sizes)
   tx.vin.push_back(in);
   tx.rct_signatures.p.pseudoOuts.push_back(rct::identity());
   tx.rct_signatures.p.MGs.push_back(tx.rct_signatures.p.MGs[0]);
+  if (tx.rct_signatures.type == rct::RCTTypeTax)
+    tx.rct_signatures.p.scaledOuts.push_back(rct::identity());
   tx.invalidate_hashes();
 
   const size_t before = m_db->ring_members();

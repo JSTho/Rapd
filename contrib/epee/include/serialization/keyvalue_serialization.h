@@ -30,8 +30,8 @@
 #include "misc_log_ex.h"
 #include "keyvalue_serialization_overloads.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "serialization"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "serialization"
 
 namespace epee
 {

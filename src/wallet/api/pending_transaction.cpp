@@ -44,7 +44,7 @@
 
 using namespace std;
 
-namespace XCash {
+namespace Rapidly {
 
 PendingTransaction::~PendingTransaction() {}
 

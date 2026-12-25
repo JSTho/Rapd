@@ -46,7 +46,7 @@ bool DummyProtocol::is_chain_synchronized() const {
 CoreEnv::CoreEnv() {
   const auto temp_dir = boost::filesystem::temp_directory_path();
   do {
-    data_dir = temp_dir / boost::filesystem::unique_path("xcash-fuzz-rpc-%%%%-%%%%-%%%%-%%%%");
+    data_dir = temp_dir / boost::filesystem::unique_path("rapidly-fuzz-rpc-%%%%-%%%%-%%%%-%%%%");
   } while (!boost::filesystem::create_directory(data_dir));
 }
 

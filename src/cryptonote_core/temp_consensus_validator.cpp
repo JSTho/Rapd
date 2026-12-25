@@ -33,8 +33,8 @@
 #include "misc_language.h"
 #include <sodium.h>
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "temp_consensus"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "temp_consensus"
 
 namespace cryptonote
 {

@@ -37,8 +37,8 @@
 #include "common/dns_utils.h"
 #include "version.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "debugtools.dnschecks"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "debugtools.dnschecks"
 
 namespace po = boost::program_options;
 
@@ -121,13 +121,13 @@ int main(int argc, char* argv[])
 
   if (command_line::get_arg(vm, command_line::arg_help))
   {
-    std::cout << "X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")" << ENDL << ENDL;
+    std::cout << "Rapidly '" << RAPIDLY_RELEASE_NAME << "' (v" << RAPIDLY_VERSION_FULL << ")" << ENDL << ENDL;
     std::cout << desc_options << std::endl;
     return 1;
   }
 
   mlog_configure("", true);
-  mlog_set_categories("+" XCASH_DEFAULT_LOG_CATEGORY ":INFO");
+  mlog_set_categories("+" RAPIDLY_DEFAULT_LOG_CATEGORY ":INFO");
 
   // the names the daemon and the wallet look up (src/common/updates.cpp, src/checkpoints/checkpoints.cpp);
   // the seed nodes are plain host names, not a DNS seed list, and there is no segregation height record

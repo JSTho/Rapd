@@ -36,8 +36,8 @@
 #include <chrono>
 #include <thread>
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "temp_consensus"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "temp_consensus"
 
 namespace cryptonote
 {
@@ -222,7 +222,7 @@ bool temp_consensus_leader_service::generate_block(uint64_t slot_timestamp)
   // - tag (TX_EXTRA_TAG_LEADER_INFO): 1 byte
   // - size varint: ~2 bytes (for sizes < 253)
   // - leader_id string length varint: 1-2 bytes
-  // - leader_id string: 97 bytes (X-CASH public address)
+  // - leader_id string: 97 bytes (Rapd public address)
   // - signature: 64 bytes (Ed25519)
   // Total: ~165 bytes, use 170 to be safe
   const size_t LEADER_INFO_RESERVED_SIZE = 170;
@@ -274,7 +274,7 @@ bool temp_consensus_leader_service::generate_block(uint64_t slot_timestamp)
   
   // remove_field_from_tx_extra cannot take the placeholder out: add_extra_nonce_to_tx_extra writes its
   // length (170) as one byte, which is no valid varint, so the template's extra does not parse. The reader
-  // of the original XCash software ignored a failed varint read, took the placeholder for a 42 byte nonce
+  // of the upstream software ignored a failed varint read, took the placeholder for a 42 byte nonce
   // followed by padding, and removing the nonce and then the padding left the tx public key alone. That
   // extra is built here directly. The padding get_block_template may add for size alignment goes with it;
   // it must be gone before signing because the verifier will not have it.

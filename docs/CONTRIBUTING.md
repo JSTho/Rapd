@@ -1,6 +1,6 @@
-# Contributing to Xcash Tech Core
+# Contributing to Rapidly Tech Core
 
-Thank you for your interest in contributing to Xcash Tech Core! We welcome contributions from the community.
+Thank you for your interest in contributing to Rapidly Tech Core! We welcome contributions from the community.
 
 ## 🌟 How to Contribute
 
@@ -31,7 +31,7 @@ We love new ideas! To suggest a feature:
    ```bash
    # Click "Fork" on GitHub, then:
    git clone https://github.com/YOUR_USERNAME/xcash-tech-core.git
-   cd xcash-tech-core
+   cd rapidly-tech-core
    ```
 
 2. **Create a feature branch**
@@ -205,7 +205,7 @@ Contributors are recognized in:
 - Release notes
 - Community acknowledgments
 
-Thank you for making Xcash Tech better! 🚀
+Thank you for making Rapidly Tech better! 🚀
 
 ---
 

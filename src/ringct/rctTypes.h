@@ -62,7 +62,7 @@ extern "C" {
 #define DP(x)
 #endif
 
-//atomic units of xcashs
+//atomic units of Rapd
 #define ATOMS 64
 
 //for printing large ints
@@ -134,7 +134,7 @@ namespace rct {
         BEGIN_SERIALIZE_OBJECT()
           FIELD(mask)
           FIELD(amount)
-          // FIELD(senderPk) // not serialized, as we do not use it in xcash currently
+          // FIELD(senderPk) // not serialized, as we do not use it in Rapidly currently
         END_SERIALIZE()
     };
 

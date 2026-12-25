@@ -58,10 +58,10 @@ endif()
 set(device_private_headers)
 
 
-xcash_private_headers(device
+rapidly_private_headers(device
   ${device_private_headers})
 
-xcash_add_library(device
+rapidly_add_library(device
   ${device_sources}
   ${device_headers}
   ${device_private_headers})

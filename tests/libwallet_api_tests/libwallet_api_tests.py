@@ -42,7 +42,7 @@ import urllib.request
 from signal import SIGTERM
 
 
-USAGE = "usage: libwallet_api_tests.py <builddir> <xcashd_exe> <libwallet_api_tests_exe>"
+USAGE = "usage: libwallet_api_tests.py <builddir> <rapidlyd_exe> <libwallet_api_tests_exe>"
 MINED_BLOCKS = 90
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -148,10 +148,10 @@ def main():
         return 1
 
     builddir = os.path.abspath(sys.argv[1])
-    xcashd = os.path.abspath(sys.argv[2])
+    rapidlyd = os.path.abspath(sys.argv[2])
     test_exe = os.path.abspath(sys.argv[3])
 
-    for executable in (xcashd, test_exe):
+    for executable in (rapidlyd, test_exe):
         if not os.path.exists(executable):
             print("missing executable: {}".format(executable))
             return 1
@@ -169,7 +169,7 @@ def main():
     os.makedirs(log_dir, exist_ok=True)
 
     rpc_port, p2p_port, zmq_rpc_port, zmq_pub_port = reserve_ports(4)
-    daemon_log_path = os.path.join(log_dir, "xcashd-regtest.log")
+    daemon_log_path = os.path.join(log_dir, "rapidlyd-regtest.log")
     daemon_log = open(daemon_log_path, "ab")
     daemon = None
     block_pulse_stop = threading.Event()
@@ -178,7 +178,7 @@ def main():
     try:
         daemon = subprocess.Popen(
             [
-                xcashd,
+                rapidlyd,
                 "--regtest",
                 "--fixed-difficulty",
                 "1",

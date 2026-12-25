@@ -633,7 +633,7 @@ TEST(wallet_pool, retries_pool_after_stopped_refresh)
 TEST(wallet_pool, restores_hashchain_after_incomplete_rebuild)
 {
     const auto path = boost::filesystem::temp_directory_path() /
-        boost::filesystem::unique_path("monero-hashchain-%%%%-%%%%");
+        boost::filesystem::unique_path("rapidly-hashchain-%%%%-%%%%");
     const epee::scope_guard cleanup([&] {
         boost::filesystem::remove(path);
         boost::filesystem::remove(path.string() + ".keys");

@@ -48,8 +48,8 @@
 #include "scope_guard.h"
 #include "misc_log_ex.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "pos"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "pos"
 
 #define MERROR_VER(x) MCERROR("verify", x)
 

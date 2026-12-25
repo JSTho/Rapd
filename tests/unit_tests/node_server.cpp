@@ -1777,8 +1777,8 @@ TEST(cryptonote_protocol_handler, public_peer_retains_sync_target)
     i2p_id.data[0] = 2;
     public_id.data[0] = 3;
     closing_id.data[0] = 4;
-    set_test_address(tor, tor_id, XCASH_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080)));
-    set_test_address(i2p, i2p_id, XCASH_UNWRAP(net::i2p_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopn.b32.i2p")));
+    set_test_address(tor, tor_id, RAPIDLY_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080)));
+    set_test_address(i2p, i2p_id, RAPIDLY_UNWRAP(net::i2p_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopn.b32.i2p")));
     set_test_address(public_peer, public_id, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
     set_test_address(closing, closing_id, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
     tor.m_state = cryptonote::cryptonote_connection_context::state_normal;
@@ -1809,8 +1809,8 @@ TEST(cryptonote_protocol_handler, higher_hidden_peer_does_not_block_known_public
   i2p_id.data[0] = 2;
   public_id.data[0] = 3;
   closing_id.data[0] = 4;
-  set_test_address(tor, tor_id, XCASH_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080)));
-  set_test_address(i2p, i2p_id, XCASH_UNWRAP(net::i2p_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopn.b32.i2p")));
+  set_test_address(tor, tor_id, RAPIDLY_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080)));
+  set_test_address(i2p, i2p_id, RAPIDLY_UNWRAP(net::i2p_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopn.b32.i2p")));
   set_test_address(public_peer, public_id, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
   set_test_address(closing, closing_id, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
   tor.m_state = cryptonote::cryptonote_connection_context::state_normal;
@@ -1853,7 +1853,7 @@ TEST(cryptonote_protocol_handler, public_sync_below_hidden_height_restarts_bulk_
   hidden_id.data[0] = 1;
   closing_id.data[0] = 2;
   public_id.data[0] = 3;
-  set_test_address(hidden, hidden_id, XCASH_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080)));
+  set_test_address(hidden, hidden_id, RAPIDLY_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080)));
   set_test_address(closing, closing_id, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
   set_test_address(public_peer, public_id, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
   hidden.m_state = cryptonote::cryptonote_connection_context::state_normal;
@@ -4236,7 +4236,7 @@ TEST(cryptonote_protocol_handler, blocks_whose_parent_does_not_come_do_not_stay_
     set_test_peer(second, 2, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
     set_test_peer(other, 3, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 3, 18080));
     // (no chain is fetched over a hidden network)
-    set_test_peer(hidden, 4, XCASH_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080)));
+    set_test_peer(hidden, 4, RAPIDLY_UNWRAP(net::tor_address::make("vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion", 18080)));
     other.m_remote_blockchain_height = hidden.m_remote_blockchain_height = 10;
     p2p.connections = {&hidden, &other, &first, &second};
     std::vector<crypto::hash> asked_for;

@@ -33,8 +33,8 @@
 #include "net/http_client.h"
 #include "download.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net.dl"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net.dl"
 
 namespace tools
 {

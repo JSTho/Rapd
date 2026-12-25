@@ -18,8 +18,8 @@
 #include "string_tools.h"
 #include "unit_tests_utils.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "cn"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "cn"
 
 
 namespace test

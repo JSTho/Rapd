@@ -31,8 +31,8 @@ source_group(p2p FILES ${P2P})
 
 #add_library(p2p ${P2P})
 
-#xcash_private_headers(p2p ${P2P})
-xcash_add_library(p2p ${P2P})
+#rapidly_private_headers(p2p ${P2P})
+rapidly_add_library(p2p ${P2P})
 target_link_libraries(p2p
   PUBLIC
     version

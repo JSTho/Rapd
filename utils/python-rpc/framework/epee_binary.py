@@ -194,7 +194,7 @@ class Serializer:
 
     def __serialize_array(self, x):
         # Cannot determine the serialization type of a dynamically typed empty array
-        # Thankfully, monero deserialization code allows coercing empty arrays to any type
+        # Thankfully, Rapidly deserialization code allows coercing empty arrays to any type
         if len(x) == 0:
             EMPTY_U8_ARRAY_FLAG = SERIALIZE_FLAG_ARRAY | SERIALIZE_TYPE_UINT8
             self.__serialize_fixed_int(EMPTY_U8_ARRAY_FLAG, signed = False, byte_size = 1, include_type = False) #type

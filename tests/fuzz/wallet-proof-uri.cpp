@@ -26,7 +26,7 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// Fuzzes wallet input that comes from third parties: xcash: payment URIs (parse_uri/make_uri)
+// Fuzzes wallet input that comes from third parties: rapd: payment URIs (parse_uri/make_uri)
 // and transaction proofs (get_tx_proof/check_tx_proof on a given transaction, no daemon).
 
 #include <cstdio>
@@ -69,7 +69,7 @@ static crypto::public_key tx_pub_key_for(const crypto::secret_key &r, const cryp
 }
 
 //----------------------------------------------------------------------------------------------------------------------
-// xcash: URIs
+// rapd: URIs
 //----------------------------------------------------------------------------------------------------------------------
 static std::string consume_uri_value(FuzzedDataProvider &fdp)
 {
@@ -80,9 +80,9 @@ static std::string consume_uri_value(FuzzedDataProvider &fdp)
 static std::string build_uri(FuzzedDataProvider &fdp)
 {
   if (fdp.ConsumeIntegralInRange<int>(0, 7) == 0)
-    return "xcash:" + fdp.ConsumeRandomLengthString(512);
+    return "rapd:" + fdp.ConsumeRandomLengthString(512);
 
-  static const char *const schemes[] = {"xcash:", "xcash:", "xcash:", "Xcash:", "bitcoin:", ""};
+  static const char *const schemes[] = {"rapd:", "rapd:", "rapd:", "Rapd:", "bitcoin:", ""};
   std::string uri = fdp.PickValueInArray(schemes);
   uri += uri_addresses[fdp.ConsumeIntegralInRange<size_t>(0, uri_addresses.size() - 1)];
 

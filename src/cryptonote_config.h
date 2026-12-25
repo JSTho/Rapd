@@ -40,7 +40,7 @@
 #define CRYPTONOTE_MAX_BLOCK_NUMBER                     500000000
 #define CRYPTONOTE_MAX_BLOCK_SIZE                       500000000  // block header blob limit, never used!
 #define CRYPTONOTE_MAX_TX_SIZE                          1000000000
-#define CRYPTONOTE_MAX_RELAYED_TX_SIZE                  1000000 // pre-parse cap for txs not received inside a block (Monero's CRYPTONOTE_MAX_TX_SIZE)
+#define CRYPTONOTE_MAX_RELAYED_TX_SIZE                  1000000 // pre-parse cap for txs not received inside a block (upstream's CRYPTONOTE_MAX_TX_SIZE)
 #define CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW            60
 #define CURRENT_TRANSACTION_VERSION                     2
 #define CURRENT_BLOCK_MAJOR_VERSION                     1
@@ -53,7 +53,7 @@
 // MONEY_SUPPLY - total number coins to be generated
 #define MONEY_SUPPLY                                    ((uint64_t)(100000000000000000))
 #define EMISSION_SPEED_FACTOR_PER_MINUTE                (19)
-#define FINAL_SUBSIDY_PER_MINUTE                        ((uint64_t)2000000000) // 2000 X-CASH per minute, creates 1051200000 X-CASH per year, which is an annual inflation of 1.05%. The start date will be around 16/06/2025
+#define FINAL_SUBSIDY_PER_MINUTE                        ((uint64_t)2000000000) // 2000 Rapd per minute, creates 1051200000 Rapd per year, which is an annual inflation of 1.05%. The start date will be around 16/06/2025
 
 #define CRYPTONOTE_REWARD_BLOCKS_WINDOW                 100
 #define CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2    60000 //size of block (bytes) after which reward for block calculated using block size
@@ -209,12 +209,12 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 
 #define RPC_IP_FAILS_BEFORE_BLOCK                       3
 
-#define CRYPTONOTE_NAME                         "X-CASH"
-#define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "X-CASH_data.mdb"
-#define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "X-CASH_lock.mdb"
-#define CRYPTONOTE_POS_STATE_FILENAME           "X-CASH_pos_state.bin"   // beside the database files: the proof of stake state for restarts
-#define P2P_NET_DATA_FILENAME                   "X-CASH_p2pstate.bin"
-#define MINER_CONFIG_FILE_NAME                  "X-CASH_miner_conf.json"
+#define CRYPTONOTE_NAME                         "Rapidly"
+#define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "Rapidly_data.mdb"
+#define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "Rapidly_lock.mdb"
+#define CRYPTONOTE_POS_STATE_FILENAME           "Rapidly_pos_state.bin"   // beside the database files: the proof of stake state for restarts
+#define P2P_NET_DATA_FILENAME                   "Rapidly_p2pstate.bin"
+#define MINER_CONFIG_FILE_NAME                  "Rapidly_miner_conf.json"
 
 #define THREAD_STACK_SIZE                       5 * 1024 * 1024
 
@@ -253,23 +253,23 @@ full_addrs.insert(SEED_NODE_5);
 
 
 
-// XCASH DPOPS
+// RAPIDLY DPOPS
 
 // Blockchain
 #define HF_VERSION_PROOF_OF_STAKE 13
 // The fork version of the validator proof of stake after Ethereum's design (src/pos): blocks carry a
-// slot, a proposer, votes and a state root, and are chosen by votes instead of by XCash's delegates.
+// slot, a proposer, votes and a state root, and are chosen by votes instead of by the delegates of the old consensus.
 // The height of this fork is not a constant: it follows from the deposits (see pos_chain.h).
 #define HF_VERSION_ETH_POS 14
-#define HF_BLOCK_HEIGHT_PROOF_OF_STAKE 800000 // The first block of the X-CASH proof of stake
+#define HF_BLOCK_HEIGHT_PROOF_OF_STAKE 800000 // The first block of the delegated proof of private stake (DPOPS)
 #define BLOCK_TIME 5 // the block time in minutes
 #define BLOCKS_PER_DAY_FIVE_MINUTE_BLOCK_TIME 288 // The blocks per day with a 5 minute block time
 #define MAXIMUM_RESERVE_BYTES_LEGNTH 4096 // The maximum size in bytes for the reserve bytes in the block header
 #define BLOCK_TEMPLATE_BUFFER_SIZE 5000
-#define XCASH_WALLET_LENGTH 98 // The length of a XCA address
-#define XCASH_WALLET_PREFIX "XCA" // The prefix of a XCA address 
-#define XCASH_SIGN_DATA_PREFIX "SigV1" // The prefix of a xcash_proof_of_stake_signature for the signed data
-#define XCASH_SIGN_DATA_LENGTH 93 // The length of a xcash_proof_of_stake_signature for the signed data
+#define RAPD_WALLET_LENGTH 98 // The length of a XCA address
+#define RAPD_WALLET_PREFIX "XCA" // The prefix of a XCA address 
+#define RAPIDLY_SIGN_DATA_PREFIX "SigV1" // The prefix of a rapidly_proof_of_stake_signature for the signed data
+#define RAPIDLY_SIGN_DATA_LENGTH 93 // The length of a rapidly_proof_of_stake_signature for the signed data
 #define BUFFER_SIZE_RESERVE_PROOF 25000 // The maximum length of a reserve proof
 #define STEALTH_ADDRESS_OUTPUT_LENGTH 64 // The length of the stealth address output
 
@@ -290,7 +290,7 @@ full_addrs.insert(SEED_NODE_5);
 #define SOCKET_CONNECTION_MAXIMUM_BUFFER_SETTINGS 10000 // The maximum time in milliseconds, to wait before sending the data at the start time interval, since not all servers will have the same time
 #define SOCKET_END_STRING "|END|" // End string when sending data between nodes, to signal the end of sending data
 
-// XCASH DPOPS
+// RAPIDLY DPOPS
 #define BLOCK_VERIFIERS_TOTAL_AMOUNT 100 // The total amount of block verifiers
 #define BLOCK_VERIFIERS_AMOUNT 50 // The amount of block verifiers in a round
 #define BLOCK_VERIFIERS_VALID_AMOUNT 3 // The amount of block verifiers that need to vote true for the part of the round to be valid.

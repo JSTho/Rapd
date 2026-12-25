@@ -35,12 +35,12 @@
 
 #include <string>
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "daemon"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "daemon"
 
 namespace daemonize
 {
-  std::string const t_executor::NAME = "X-CASH Daemon";
+  std::string const t_executor::NAME = "Rapidly Daemon";
 
   void t_executor::init_options(
       boost::program_options::options_description & configurable_options
@@ -58,7 +58,7 @@ namespace daemonize
       boost::program_options::variables_map const & vm
     )
   {
-    LOG_PRINT_L0("X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ") Daemonised");
+    LOG_PRINT_L0("Rapidly '" << RAPIDLY_RELEASE_NAME << "' (v" << RAPIDLY_VERSION_FULL << ") Daemonised");
     return t_daemon{vm, public_rpc_port};
   }
 

@@ -158,7 +158,7 @@ namespace
   }
 }
 
-// These results were taken from the original X-CASH program. The chain depends on them.
+// These results were taken from the upstream program. The chain depends on them.
 TEST(difficulty_v8, results_of_the_chain)
 {
   ASSERT_EQ(next_v8(std::vector<int64_t>(120, 60)), 29700000);

@@ -36,7 +36,7 @@ if(APPLE)
   endif()
 endif()
 
-xcash_add_library(cryptonote_format_utils_basic
+rapidly_add_library(cryptonote_format_utils_basic
   cryptonote_format_utils_basic.cpp
 )
 target_link_libraries(cryptonote_format_utils_basic
@@ -54,11 +54,11 @@ set(cryptonote_basic_sources
 
 set(cryptonote_basic_headers)
 
-xcash_find_all_headers(cryptonote_basic_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(cryptonote_basic_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(cryptonote_basic
+rapidly_private_headers(cryptonote_basic
   ${cryptonote_basic_private_headers})
-xcash_add_library(cryptonote_basic
+rapidly_add_library(cryptonote_basic
   ${cryptonote_basic_sources}
   ${cryptonote_basic_headers}
   ${cryptonote_basic_private_headers})

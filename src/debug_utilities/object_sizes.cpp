@@ -44,8 +44,8 @@
 #include "wallet/api/unsigned_transaction.h"
 #include "wallet/api/pending_transaction.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "debugtools.objectsizes"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "debugtools.objectsizes"
 
 class size_logger
 {
@@ -108,12 +108,12 @@ int main(int argc, char* argv[])
   SL(tools::wallet2::unsigned_tx_set);
   SL(tools::wallet2::signed_tx_set);
 
-  SL(XCash::WalletImpl);
-  SL(XCash::AddressBookRow);
-  SL(XCash::TransactionInfoImpl);
-  SL(XCash::TransactionHistoryImpl);
-  SL(XCash::PendingTransactionImpl);
-  SL(XCash::UnsignedTransactionImpl);
+  SL(Rapidly::WalletImpl);
+  SL(Rapidly::AddressBookRow);
+  SL(Rapidly::TransactionInfoImpl);
+  SL(Rapidly::TransactionHistoryImpl);
+  SL(Rapidly::PendingTransactionImpl);
+  SL(Rapidly::UnsignedTransactionImpl);
 
   return 0;
 }

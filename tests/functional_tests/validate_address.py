@@ -88,7 +88,7 @@ class AddressValidationTest():
 
     def check_openalias_addresses(self):
         print('Validating openalias addresses')
-        # No domain is known to publish an "oa1:xcash" record, so a lookup never yields an address here:
+        # No domain is known to publish an "oa1:rapd" record, so a lookup never yields an address here:
         # the name stays invalid with and without DNS, and a plain address stays valid in every wallet
         addresses = [
             ['donate@example.invalid', '888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H']

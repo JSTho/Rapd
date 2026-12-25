@@ -55,8 +55,8 @@ namespace
 
   // try with blocks ~ 1GB. Passing 2 GB will break on 32 bit systems
 
-  // The fee per kB of versions 6 to 9. X-CASH's base is 2000 atomic units per kB for a block reward of 1 X-CASH.
-  TEST_F(fee, 10xcash)
+  // The fee per kB of versions 6 to 9. Rapd's base is 2000 atomic units per kB for a block reward of 1 Rapd.
+  TEST_F(fee, 10rapd)
   {
     // CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 and lower are clamped
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(20000));
@@ -72,7 +72,7 @@ namespace
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 20000ull, 3), 0);
   }
 
-  TEST_F(fee, 1xcash)
+  TEST_F(fee, 1rapd)
   {
     // CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 and lower are clamped
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(2000));
@@ -86,7 +86,7 @@ namespace
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(1000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 * 1000, 3), clamp_fee(2000 / 1000));
   }
 
-  TEST_F(fee, dot3xcash)
+  TEST_F(fee, dot3rapd)
   {
     // CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2 and lower are clamped
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(300000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V2, 3), clamp_fee(600));
@@ -103,11 +103,11 @@ namespace
   // The fee per byte, in force from version 10 on: reward * 3000 / 300000 / median / 5.
   TEST_F(fee, per_byte)
   {
-    // 152587.890625 X-CASH, the reward of a five minute block with 60% of all coins made
+    // 152587.890625 Rapd, the reward of a five minute block with 60% of all coins made
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(152587890625, 1, 13), 1017);
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(152587890625, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5, 13), 1017);
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(152587890625, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5 * 2, 13), 508);
-    // the lowest reward of a five minute block, 10000 X-CASH
+    // the lowest reward of a five minute block, 10000 Rapd
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5, 13), 66);
     ASSERT_EQ(Blockchain::get_dynamic_base_fee(10000000000, CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5, 10), 66);
   }
@@ -117,7 +117,7 @@ namespace
     return fabs(y - x) < 0.001;
   }
 
-  // Monero's is 166. X-CASH's base fee is ten times Monero's share of the block reward, so a tenth of the
+  // Upstream's is 166. Rapd's base fee is ten times upstream's share of the block reward, so a tenth of the
   // multiplier makes the fees of a full block as large as the reward it loses.
   static const double MAX_MULTIPLIER = 16.6;
 

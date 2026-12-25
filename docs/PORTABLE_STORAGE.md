@@ -2,7 +2,7 @@
 
 ## Background
 
-Monero makes use of a set of helper classes from a small library named
+Rapidly makes use of a set of helper classes from a small library named
 [epee](https://github.com/monero-project/monero/tree/master/contrib/epee). Part
 of this library implements a networking protocol called
 [Levin](https://github.com/monero-project/monero/blob/master/contrib/epee/include/net/levin_base.h),
@@ -215,7 +215,7 @@ c7 71 ac b5 af 98 32 9a                         // UINT64 value (111111111111111
 
 ```
 
-## Monero specifics
+## Rapidly specifics
 
 ### Entry values
 
@@ -228,7 +228,7 @@ These are stored as strings, `SERIALIZE_TYPE_STRING`.
 These can be arrays of standard integer types, strings or
 `SERIALIZE_TYPE_OBJECT`'s for structs.
 
-#### Links to some Monero struct definitions
+#### Links to some Rapidly struct definitions
 
 - [Core RPC
   definitions](https://github.com/monero-project/monero/blob/master/src/rpc/core_rpc_server_commands_defs.h)

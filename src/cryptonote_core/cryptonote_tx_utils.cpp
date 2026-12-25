@@ -459,7 +459,7 @@ namespace cryptonote
         crypto::generate_signature(hash, sender_account_keys.m_account_address.m_spend_public_key, sender_account_keys.m_spend_secret_key, signature);
       else
         memset(&signature, 0, sizeof(signature));
-      const std::string tx_key_data = std::string(XCASH_SIGN_DATA_PREFIX) + tools::base58::encode(std::string((const char *)&signature, sizeof(signature)));
+      const std::string tx_key_data = std::string(RAPIDLY_SIGN_DATA_PREFIX) + tools::base58::encode(std::string((const char *)&signature, sizeof(signature)));
       add_extra_nonce_to_tx_extra(tx.extra,"|" + t_serializable_object_to_blob(tx_key) + "|");
       add_extra_nonce_to_tx_extra(tx.extra,"|" + tx_key_data + "|");
       for (size_t n = 0; n + (tax ? 1 : 0) < destinations.size(); ++n)

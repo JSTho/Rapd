@@ -1,16 +1,16 @@
-# X-CASH
+# Rapidly
 
 Copyright (c) 2018 X-CASH Project, Derived from 2014-2018, The Monero Project
 
 ## Crypto Ops Builder
 
-In order to ensure the safest implementation of the cryptography in use by X-CASH we have opted to use the SUPERCOP ref10 implementations wherever possible. The main reason is that SUPERCOP ref10 is old, well tested, and primarily the work of Daniel J. Bernstein and Tanja Lange (among others, see ```designers``` in the ref10 folder). This is particularly relevant, as the team that designed Curve25519 and EdDSA, both of which are at X-CASH's core, is the same team that created the SUPERCOP implementation.
+In order to ensure the safest implementation of the cryptography in use by Rapidly we have opted to use the SUPERCOP ref10 implementations wherever possible. The main reason is that SUPERCOP ref10 is old, well tested, and primarily the work of Daniel J. Bernstein and Tanja Lange (among others, see ```designers``` in the ref10 folder). This is particularly relevant, as the team that designed Curve25519 and EdDSA, both of which are at Rapidly's core, is the same team that created the SUPERCOP implementation.
 
-SUPERCOP ref10 is a fairly secure implementation that focuses on things like constant-time algorithms, to reduce side-channel attacks, sometimes at the cost of performance. However, we consider this a fair trade-off, especially considering that X-CASH is not that performance sensitive at this stage. In future we may consider faster implementations that still have a measure of safety against side-channel attacks.
+SUPERCOP ref10 is a fairly secure implementation that focuses on things like constant-time algorithms, to reduce side-channel attacks, sometimes at the cost of performance. However, we consider this a fair trade-off, especially considering that Rapidly is not that performance sensitive at this stage. In future we may consider faster implementations that still have a measure of safety against side-channel attacks.
 
 ## Additional Cryptography
 
-Unfortunately SUPERCOP ref10 does not contain every function X-CASH's ```crypto-ops``` class needs. Thus there are several new files in the ```ref10CommentedCombined``` folder which allow for the class to be built during compilation. The original ref10 is included in the source tree in order to allow for a comparison to be made between the two, and also to allow for a quick comparison to be made between our in-source copy of SUPERCOP ref10 and an independently downloaded copy.
+Unfortunately SUPERCOP ref10 does not contain every function Rapidly's ```crypto-ops``` class needs. Thus there are several new files in the ```ref10CommentedCombined``` folder which allow for the class to be built during compilation. The original ref10 is included in the source tree in order to allow for a comparison to be made between the two, and also to allow for a quick comparison to be made between our in-source copy of SUPERCOP ref10 and an independently downloaded copy.
 
 ## Usage
 

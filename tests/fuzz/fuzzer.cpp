@@ -36,7 +36,7 @@
 #ifndef OSSFUZZ
 
 #ifndef __AFL_LOOP
-static int monero_fuzz_loop(int)
+static int rapidly_fuzz_loop(int)
 {
   static int once = 0;
   if (once)
@@ -45,7 +45,7 @@ static int monero_fuzz_loop(int)
   return 1;
 }
 #else
-#define monero_fuzz_loop(n) __AFL_LOOP(n)
+#define rapidly_fuzz_loop(n) __AFL_LOOP(n)
 #endif
 
 int run_fuzzer(int argc, const char **argv, Fuzzer &fuzzer)
@@ -67,7 +67,7 @@ int run_fuzzer(int argc, const char **argv, Fuzzer &fuzzer)
     return ret;
 
   const std::string filename = argv[1];
-  while (monero_fuzz_loop(1000))
+  while (rapidly_fuzz_loop(1000))
   {
     ret = fuzzer.run(filename);
     if (ret)

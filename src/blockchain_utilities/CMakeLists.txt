@@ -38,7 +38,7 @@ set(blockchain_import_private_headers
   bootstrap_serialization.h
   )
 
-xcash_private_headers(blockchain_import
+rapidly_private_headers(blockchain_import
 	  ${blockchain_import_private_headers})
 
 set(blockchain_export_sources
@@ -53,7 +53,7 @@ set(blockchain_export_private_headers
   bootstrap_serialization.h
   )
 
-xcash_private_headers(blockchain_export
+rapidly_private_headers(blockchain_export
 	  ${blockchain_export_private_headers})
 
 
@@ -63,7 +63,7 @@ set(blockchain_usage_sources
 
 set(blockchain_usage_private_headers)
 
-xcash_private_headers(blockchain_usage
+rapidly_private_headers(blockchain_usage
 	  ${blockchain_usage_private_headers})
 
 
@@ -74,7 +74,7 @@ set(blockchain_prune_known_spent_data_sources
 
 set(blockchain_prune_known_spent_data_private_headers)
 
-xcash_private_headers(blockchain_prune_known_spent_data
+rapidly_private_headers(blockchain_prune_known_spent_data
 	  ${blockchain_prune_known_spent_data_private_headers})
 
 
@@ -85,7 +85,7 @@ set(blockchain_ancestry_sources
 
 set(blockchain_ancestry_private_headers)
 
-xcash_private_headers(blockchain_ancestry
+rapidly_private_headers(blockchain_ancestry
 	  ${blockchain_ancestry_private_headers})
 
 
@@ -96,7 +96,7 @@ set(blockchain_depth_sources
 
 set(blockchain_depth_private_headers)
 
-xcash_private_headers(blockchain_depth
+rapidly_private_headers(blockchain_depth
 	  ${blockchain_depth_private_headers})
 
 set(blockchain_stats_sources
@@ -105,11 +105,11 @@ set(blockchain_stats_sources
 
 set(blockchain_stats_private_headers)
 
-xcash_private_headers(blockchain_stats
+rapidly_private_headers(blockchain_stats
 	  ${blockchain_stats_private_headers})
 
 
-xcash_add_executable(blockchain_import
+rapidly_add_executable(blockchain_import
   ${blockchain_import_sources}
   ${blockchain_import_private_headers})
 
@@ -133,10 +133,10 @@ endif()
 
 set_property(TARGET blockchain_import
 	PROPERTY
-	OUTPUT_NAME "xcash-blockchain-import")
+	OUTPUT_NAME "rapidly-blockchain-import")
 install(TARGETS blockchain_import DESTINATION bin)
 
-xcash_add_executable(blockchain_export
+rapidly_add_executable(blockchain_export
   ${blockchain_export_sources}
   ${blockchain_export_private_headers})
 
@@ -154,10 +154,10 @@ target_link_libraries(blockchain_export
 
 set_property(TARGET blockchain_export
 	PROPERTY
-	OUTPUT_NAME "xcash-blockchain-export")
+	OUTPUT_NAME "rapidly-blockchain-export")
 install(TARGETS blockchain_export DESTINATION bin)
 
-xcash_add_executable(blockchain_usage
+rapidly_add_executable(blockchain_usage
   ${blockchain_usage_sources}
   ${blockchain_usage_private_headers})
 
@@ -175,10 +175,10 @@ target_link_libraries(blockchain_usage
 
 set_property(TARGET blockchain_usage
 	PROPERTY
-	OUTPUT_NAME "xcash-blockchain-usage")
+	OUTPUT_NAME "rapidly-blockchain-usage")
 install(TARGETS blockchain_usage DESTINATION bin)
 
-xcash_add_executable(blockchain_ancestry
+rapidly_add_executable(blockchain_ancestry
   ${blockchain_ancestry_sources}
   ${blockchain_ancestry_private_headers})
 
@@ -196,10 +196,10 @@ target_link_libraries(blockchain_ancestry
 
 set_property(TARGET blockchain_ancestry
 	PROPERTY
-	OUTPUT_NAME "xcash-blockchain-ancestry")
+	OUTPUT_NAME "rapidly-blockchain-ancestry")
 install(TARGETS blockchain_ancestry DESTINATION bin)
 
-xcash_add_executable(blockchain_depth
+rapidly_add_executable(blockchain_depth
   ${blockchain_depth_sources}
   ${blockchain_depth_private_headers})
 
@@ -217,10 +217,10 @@ target_link_libraries(blockchain_depth
 
 set_property(TARGET blockchain_depth
 	PROPERTY
-	OUTPUT_NAME "xcash-blockchain-depth")
+	OUTPUT_NAME "rapidly-blockchain-depth")
 install(TARGETS blockchain_depth DESTINATION bin)
 
-xcash_add_executable(blockchain_stats
+rapidly_add_executable(blockchain_stats
   ${blockchain_stats_sources}
   ${blockchain_stats_private_headers})
 
@@ -238,10 +238,10 @@ target_link_libraries(blockchain_stats
 
 set_property(TARGET blockchain_stats
 	PROPERTY
-	OUTPUT_NAME "xcash-blockchain-stats")
+	OUTPUT_NAME "rapidly-blockchain-stats")
 install(TARGETS blockchain_stats DESTINATION bin)
 
-xcash_add_executable(blockchain_prune_known_spent_data
+rapidly_add_executable(blockchain_prune_known_spent_data
   ${blockchain_prune_known_spent_data_sources}
   ${blockchain_prune_known_spent_data_private_headers})
 
@@ -260,5 +260,5 @@ target_link_libraries(blockchain_prune_known_spent_data
 
 set_property(TARGET blockchain_prune_known_spent_data
 	PROPERTY
-	OUTPUT_NAME "xcash-blockchain-prune-known-spent-data")
+	OUTPUT_NAME "rapidly-blockchain-prune-known-spent-data")
 install(TARGETS blockchain_prune_known_spent_data DESTINATION bin)

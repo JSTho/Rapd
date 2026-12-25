@@ -60,7 +60,7 @@ namespace
     TEST_ALREADY_GENERATED_COINS(UINT64_C(50000000000000000), UINT64_C(95367431640));
   }
 
-  // the reward of each kind of block that the X-CASH chain has: a change here splits the chain
+  // the reward of each kind of block that the Rapd chain has: a change here splits the chain
   TEST_F(block_reward_and_already_generated_coins, follows_the_rules_of_each_version)
   {
     #define TEST_REWARD(version, height, already_generated_coins, expected_reward)                              \
@@ -76,7 +76,7 @@ namespace
     TEST_REWARD(12, 281000, UINT64_C(60000000000000000), UINT64_C(76293945312));
     // five minute blocks from version 13 on, with twice the share
     TEST_REWARD(13, 800000, UINT64_C(60000000000000000), UINT64_C(152587890625));
-    // the lower bound is 2000 X-CASH per minute
+    // the lower bound is 2000 Rapd per minute
     TEST_REWARD(11, 280999, MONEY_SUPPLY, UINT64_C(2000000000));
     TEST_REWARD(12, 281000, MONEY_SUPPLY, UINT64_C(4000000000));
     TEST_REWARD(13, 800000, MONEY_SUPPLY, UINT64_C(10000000000));

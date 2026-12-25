@@ -1,6 +1,6 @@
-# Production Deployment Guide - X-CASH Migration Network
+# Production Deployment Guide - Rapidly Migration Network
 
-This guide explains how to deploy X-CASH nodes with temporary leader consensus on production servers.
+This guide explains how to deploy Rapidly nodes with temporary leader consensus on production servers.
 
 ## Architecture Overview
 
@@ -44,14 +44,14 @@ NODE_NAME=seed1
 NODE_ROLE=leader
 DELEGATE_PUBLIC_ADDRESS=YOUR_DELEGATE_PUBLIC_ADDRESS
 DELEGATE_SECRET_KEY=YOUR_DELEGATE_SECRET_KEY
-DATA_DIR=/var/lib/xcash
+DATA_DIR=/var/lib/rapidly
 ```
 
 **For Follower Node (seed2/3/4):**
 ```bash
 NODE_NAME=seed2
 NODE_ROLE=follower
-DATA_DIR=/var/lib/xcash
+DATA_DIR=/var/lib/rapidly
 ```
 
 ### 3. Prepare the Data Directory
@@ -60,8 +60,8 @@ The program in the container runs as user id 1000 and has to own the data direct
 belongs in its subdirectory `bc/lmdb`.
 
 ```bash
-sudo mkdir -p /var/lib/xcash
-sudo chown -R 1000:1000 /var/lib/xcash
+sudo mkdir -p /var/lib/rapidly
+sudo chown -R 1000:1000 /var/lib/rapidly
 ```
 
 ### 4. Start Node
@@ -154,10 +154,10 @@ curl http://localhost:18281/get_info
 
 ```bash
 # Follow logs
-docker logs -f xcash-migration-seed1
+docker logs -f rapidly-migration-seed1
 
 # View specific log files
-tail -f /var/lib/xcash/logs/xcash-migration.log
+tail -f /var/lib/rapidly/logs/rapidly-migration.log
 ```
 
 ### Key Metrics to Monitor
@@ -178,7 +178,7 @@ tail -f /var/lib/xcash/logs/xcash-migration.log
 4. Review logs for signature test failures (log level 1: `LOG_LEVEL=1` in `.env`)
 
 ```bash
-docker logs xcash-migration-seed1 | grep "Signature test"
+docker logs rapidly-migration-seed1 | grep "Signature test"
 ```
 
 ### Follower Rejecting Blocks
@@ -188,7 +188,7 @@ docker logs xcash-migration-seed1 | grep "Signature test"
 3. Check logs for signature verification errors
 
 ```bash
-docker logs xcash-migration-seed2 | grep "REJECT"
+docker logs rapidly-migration-seed2 | grep "REJECT"
 ```
 
 ### Data Directory Issues
@@ -199,10 +199,10 @@ docker logs xcash-migration-seed2 | grep "REJECT"
 
 ```bash
 # Check disk usage
-df -h /var/lib/xcash
+df -h /var/lib/rapidly
 
 # Check permissions
-ls -lan /var/lib/xcash
+ls -lan /var/lib/rapidly
 ```
 
 ## Security Considerations
@@ -243,10 +243,10 @@ ufw allow from TRUSTED_IP to any port 18282
 docker compose -f docker-compose.migration.prod.yml down
 
 # Backup LMDB
-tar -czf xcash-lmdb-backup-$(date +%Y%m%d).tar.gz -C /var/lib/xcash .
+tar -czf rapidly-lmdb-backup-$(date +%Y%m%d).tar.gz -C /var/lib/rapidly .
 
 # Restore LMDB
-tar -xzf xcash-lmdb-backup-YYYYMMDD.tar.gz -C /var/lib/xcash
+tar -xzf rapidly-lmdb-backup-YYYYMMDD.tar.gz -C /var/lib/rapidly
 
 # Start node
 docker compose -f docker-compose.migration.prod.yml up -d

@@ -36,8 +36,8 @@
 #include "net_parse_helpers.h"
 #include "time_helper.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net.http"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net.http"
 
 #define HTTP_MAX_URI_LEN		 9000 
 #define HTTP_MAX_HEADER_LEN		 100000
@@ -675,7 +675,7 @@ namespace net_utils
 
     LOG_PRINT_L3("HTTP_RESPONSE_HEAD: << \r\n" << response_data);
 		
-		// The header and the body go out as two writes, as the original XCash programs send them. The
+		// The header and the body go out as two writes, as the upstream programs send them. The
 		// delegate software (xcash-dpops) reads a reply with its own loop of non-blocking recv calls:
 		// it drops a piece that holds the end of the header unless that piece also holds the end of
 		// the body, so a large reply whose first piece carries the header together with the start of
@@ -685,7 +685,7 @@ namespace net_utils
 			return false;
 		if(!response.m_body.empty() && query_info.m_http_method != http::http_method_head)
 		{
-			// The original XCash programs start the body write from the completion handler of the
+			// The upstream programs start the body write from the completion handler of the
 			// header write, on another thread; here that handler runs right after this function
 			// returns, and a reader then gets the header and the start of a large body together more
 			// often. A short pause gives the header the same head start. A body up to the size

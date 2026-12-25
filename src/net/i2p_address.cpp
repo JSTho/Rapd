@@ -148,7 +148,7 @@ namespace net
         boost::string_ref host = address.substr(0, address.rfind(':'));
         std::string normalized_host{host};
         net::canonicalize_host(normalized_host);
-        XCASH_CHECK(host_check(normalized_host));
+        RAPIDLY_CHECK(host_check(normalized_host));
 
         static_assert(sizeof(i2p_address::host_) >= b32_length + sizeof(tld_b32) &&
                       sizeof(i2p_address::host_) >= i2p_name_max_length + sizeof(tld_i2p));

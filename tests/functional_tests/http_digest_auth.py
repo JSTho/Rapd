@@ -72,13 +72,13 @@ class HttpDigestAuthTest():
         assert(rejected)
 
     def test_restricted_daemon_login(self):
-        xcashd = os.path.join(os.environ['FUNCTIONAL_TESTS_DIRECTORY'],
-                               '..', '..', 'bin', 'xcashd')
+        rapidlyd = os.path.join(os.environ['FUNCTIONAL_TESTS_DIRECTORY'],
+                               '..', '..', 'bin', 'rapidlyd')
         processes = []
         with tempfile.TemporaryDirectory() as data_dir:
             try:
                 for idx in (5, 6):
-                    cmd = [xcashd, '--regtest', '--offline', '--non-interactive',
+                    cmd = [rapidlyd, '--regtest', '--offline', '--non-interactive',
                            '--rpc-bind-port', str(18180 + idx),
                            '--rpc-restricted-bind-port', str(18190 + idx),
                            '--rpc-restricted-no-login', '--p2p-bind-port', str(18280 + idx),
@@ -91,7 +91,7 @@ class HttpDigestAuthTest():
                     else:
                         cmd += ['--rpc-login', 'md5_lover:Z1ON0101', '--restricted-rpc']
                     log_path = os.path.join(os.environ['FUNCTIONAL_TESTS_DIRECTORY'],
-                                            'xcashd_rpc_auth_{}.log'.format(idx))
+                                            'rapidlyd_rpc_auth_{}.log'.format(idx))
                     with open(log_path, 'a') as log:
                         processes.append(subprocess.Popen(cmd, stdout=log, stderr=log, env=env))
 
@@ -143,10 +143,10 @@ class HttpDigestAuthTest():
         assert restricted.status_code != 200 or 'error' in restricted.json()
 
     def test_restricted_no_login_requires_port(self):
-        xcashd = os.path.join(os.environ['FUNCTIONAL_TESTS_DIRECTORY'],
-                               '..', '..', 'bin', 'xcashd')
+        rapidlyd = os.path.join(os.environ['FUNCTIONAL_TESTS_DIRECTORY'],
+                               '..', '..', 'bin', 'rapidlyd')
         with tempfile.TemporaryDirectory() as data_dir:
-            result = subprocess.run([xcashd, '--regtest', '--offline', '--non-interactive',
+            result = subprocess.run([rapidlyd, '--regtest', '--offline', '--non-interactive',
                                      '--rpc-restricted-no-login', '--rpc-bind-port', '18187',
                                      '--p2p-bind-port', '18287', '--zmq-rpc-bind-port', '18387',
                                      '--rpc-ssl', 'disabled', '--data-dir', data_dir],

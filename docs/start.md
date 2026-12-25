@@ -1,6 +1,6 @@
-# Getting Started with Xcash Tech Core Migration Network
+# Getting Started with Rapidly Tech Core Migration Network
 
-This guide covers the architecture, configuration, monitoring, and security of the Xcash Tech Core Migration Network.
+This guide covers the architecture, configuration, monitoring, and security of the Rapidly Tech Core Migration Network.
 
 ## 🏗️ Architecture
 
@@ -76,7 +76,7 @@ DELEGATE_PUBLIC_ADDRESS=<your-delegate-public-address>
 DELEGATE_SECRET_KEY=<your-delegate-secret-key>
 
 # Data directory (the log file is in its subdirectory logs)
-DATA_DIR=/var/lib/xcash
+DATA_DIR=/var/lib/rapidly
 
 # Optional: other ports on the host
 # P2P_BIND_PORT=18280
@@ -92,7 +92,7 @@ NODE_NAME=seed2
 NODE_ROLE=follower
 
 # Data directory (the log file is in its subdirectory logs)
-DATA_DIR=/var/lib/xcash
+DATA_DIR=/var/lib/rapidly
 
 # No delegate credentials needed for followers
 ```
@@ -105,8 +105,8 @@ For production deployment, use `docker-compose.migration.prod.yml`:
 
 ```bash
 # The program in the container runs as user id 1000 and has to own the data directory
-sudo mkdir -p /var/lib/xcash
-sudo chown -R 1000:1000 /var/lib/xcash
+sudo mkdir -p /var/lib/rapidly
+sudo chown -R 1000:1000 /var/lib/rapidly
 
 # Build the image from this source tree
 docker compose -f docker-compose.migration.prod.yml build
@@ -121,14 +121,14 @@ docker compose -f docker-compose.migration.prod.yml logs -f
 docker compose -f docker-compose.migration.prod.yml down
 ```
 
-#### xcashd Configuration
+#### rapidlyd Configuration
 
-Direct `xcashd` configuration file (optional):
+Direct `rapidlyd` configuration file (optional):
 
 ```conf
-# /etc/xcashd.conf
-data-dir=/var/lib/xcash
-log-file=/var/log/xcash/xcashd.log
+# /etc/rapidlyd.conf
+data-dir=/var/lib/rapidly
+log-file=/var/log/rapidly/rapidlyd.log
 log-level=1
 max-concurrency=4
 p2p-bind-port=18280
@@ -139,7 +139,7 @@ zmq-rpc-bind-port=18282
 Run with config file:
 
 ```bash
-./xcashd --config-file /etc/xcashd.conf
+./rapidlyd --config-file /etc/rapidlyd.conf
 ```
 
 ### Delegate Key Generation
@@ -177,10 +177,10 @@ Check daemon status directly:
 
 ```bash
 # If running from source
-./build/release/bin/xcashd status
+./build/release/bin/rapidlyd status
 
 # Docker
-docker exec xcash-migration-seed1 xcashd status
+docker exec rapidly-migration-seed1 rapidlyd status
 ```
 
 #### Log Monitoring
@@ -190,16 +190,16 @@ Monitor logs in real-time. The messages about blocks and about the consensus are
 
 ```bash
 # Docker logs
-docker logs -f xcash-migration-seed1
+docker logs -f rapidly-migration-seed1
 
 # File logs
-tail -f /var/lib/xcash/logs/xcash-migration.log
+tail -f /var/lib/rapidly/logs/rapidly-migration.log
 
 # Filter for errors
-tail -f /var/lib/xcash/logs/xcash-migration.log | grep ERROR
+tail -f /var/lib/rapidly/logs/rapidly-migration.log | grep ERROR
 
 # Filter for consensus events
-tail -f /var/lib/xcash/logs/xcash-migration.log | grep -i "consensus\|leader\|signature"
+tail -f /var/lib/rapidly/logs/rapidly-migration.log | grep -i "consensus\|leader\|signature"
 ```
 
 ### Key Metrics to Monitor
@@ -212,7 +212,7 @@ tail -f /var/lib/xcash/logs/xcash-migration.log | grep -i "consensus\|leader\|si
 
 ```bash
 # Watch for block generation
-tail -f /var/lib/xcash/logs/xcash-migration.log | grep "Block generated"
+tail -f /var/lib/rapidly/logs/rapidly-migration.log | grep "Block generated"
 ```
 
 #### Block Validation (Follower)
@@ -223,7 +223,7 @@ tail -f /var/lib/xcash/logs/xcash-migration.log | grep "Block generated"
 
 ```bash
 # Watch for block validation
-tail -f /var/lib/xcash/logs/xcash-migration.log | grep "Block ACCEPTED\|REJECT"
+tail -f /var/lib/rapidly/logs/rapidly-migration.log | grep "Block ACCEPTED\|REJECT"
 ```
 
 #### Network Health
@@ -246,10 +246,10 @@ curl -s http://localhost:18281/json_rpc -d '{"jsonrpc":"2.0","id":"0","method":"
 
 ```bash
 # Docker stats
-docker stats xcash-migration-seed1
+docker stats rapidly-migration-seed1
 
 # System resources
-top -p $(pgrep xcashd)
+top -p $(pgrep rapidlyd)
 ```
 
 ### Monitoring Tools
@@ -305,12 +305,12 @@ fi
 
 ```bash
 # Store secret in Vault
-vault kv put secret/xcash/seed1 \
+vault kv put secret/rapidly/seed1 \
   delegate_public_address="XCA1..." \
   delegate_secret_key="7a88c31f..."
 
 # Retrieve and use in environment
-export DELEGATE_SECRET_KEY=$(vault kv get -field=delegate_secret_key secret/xcash/seed1)
+export DELEGATE_SECRET_KEY=$(vault kv get -field=delegate_secret_key secret/rapidly/seed1)
 ```
 
 ### Network Security
@@ -325,14 +325,14 @@ sudo ufw default deny incoming
 sudo ufw default allow outgoing
 
 # Allow P2P from anywhere (required for blockchain sync)
-sudo ufw allow 18280/tcp comment "Xcash P2P"
+sudo ufw allow 18280/tcp comment "Rapidly P2P"
 
 # Allow RPC only from trusted IPs
-sudo ufw allow from 10.0.0.0/8 to any port 18281 comment "Xcash RPC - Internal"
-sudo ufw allow from 203.0.113.0/24 to any port 18281 comment "Xcash RPC - Office"
+sudo ufw allow from 10.0.0.0/8 to any port 18281 comment "Rapidly RPC - Internal"
+sudo ufw allow from 203.0.113.0/24 to any port 18281 comment "Rapidly RPC - Office"
 
 # Allow ZMQ only from monitoring/internal systems
-sudo ufw allow from 10.0.0.0/8 to any port 18282 comment "Xcash ZMQ - Internal"
+sudo ufw allow from 10.0.0.0/8 to any port 18282 comment "Rapidly ZMQ - Internal"
 
 # Enable firewall
 sudo ufw enable
@@ -353,7 +353,7 @@ firewall-cmd --reload
 The RPC server of the daemon has TLS built in:
 
 ```bash
-xcashd --rpc-ssl enabled --rpc-ssl-certificate /path/fullchain.pem --rpc-ssl-private-key /path/privkey.pem
+rapidlyd --rpc-ssl enabled --rpc-ssl-certificate /path/fullchain.pem --rpc-ssl-private-key /path/privkey.pem
 ```
 
 A reverse proxy in front of it works as well:
@@ -385,7 +385,7 @@ PermitRootLogin no
 PasswordAuthentication no
 PubkeyAuthentication yes
 Port 2222  # Non-standard port
-AllowUsers xcash-admin
+AllowUsers rapidly-admin
 ```
 
 #### Audit Logging
@@ -396,11 +396,11 @@ Enable system audit logging:
 # Install auditd
 sudo apt install auditd
 
-# Monitor xcashd binary
-sudo auditctl -w /usr/local/bin/xcashd -p x -k xcash-execution
+# Monitor rapidlyd binary
+sudo auditctl -w /usr/local/bin/rapidlyd -p x -k rapidly-execution
 
 # Monitor config files
-sudo auditctl -w /etc/xcashd.conf -p wa -k xcash-config
+sudo auditctl -w /etc/rapidlyd.conf -p wa -k rapidly-config
 ```
 
 ### Security Monitoring
@@ -411,7 +411,7 @@ Monitor for suspicious connection patterns:
 
 ```bash
 # Watch for connection failures
-tail -f /var/lib/xcash/logs/xcash-migration.log | grep -i "connect failed\|handshake failed\|blocked"
+tail -f /var/lib/rapidly/logs/rapidly-migration.log | grep -i "connect failed\|handshake failed\|blocked"
 ```
 
 #### Unauthorized Block Attempts
@@ -420,7 +420,7 @@ Alert on unauthorized leader blocks:
 
 ```bash
 # Monitor for signature validation failures
-tail -f /var/lib/xcash/logs/xcash-migration.log | grep "REJECT\|Invalid signature"
+tail -f /var/lib/rapidly/logs/rapidly-migration.log | grep "REJECT\|Invalid signature"
 ```
 
 ### Incident Response
@@ -438,7 +438,7 @@ Signs of potential compromise:
 
 1. **Immediate Actions**
    - Isolate affected node from network
-   - Stop the `xcashd` process
+   - Stop the `rapidlyd` process
    - Preserve logs for forensic analysis
 
 2. **Investigation**
@@ -476,4 +476,4 @@ We aim to respond within 48 hours and will work with you to address the issue.
 ---
 
 **Last Updated**: December 2025  
-**Xcash Tech Core Version**: Migration Network Branch
+**Rapidly Tech Core Version**: Migration Network Branch

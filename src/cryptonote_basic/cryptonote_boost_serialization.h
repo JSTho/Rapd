@@ -263,7 +263,7 @@ namespace boost
   {
     a & x.mask;
     a & x.amount;
-    // a & x.senderPk; // not serialized, as we do not use it in xcash currently
+    // a & x.senderPk; // not serialized, as we do not use it in Rapidly currently
   }
 
   template <class Archive>

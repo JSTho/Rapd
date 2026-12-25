@@ -58,8 +58,8 @@
 using namespace std;
 using namespace cryptonote;
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "WalletAPI"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "WalletAPI"
 
 #define LOCK_REFRESH() \
     bool refresh_enabled = m_refreshEnabled; \
@@ -95,7 +95,7 @@ using namespace cryptonote;
     } \
   } while (0)
 
-namespace XCash {
+namespace Rapidly {
 
 namespace {
     // copy-pasted from simplewallet
@@ -110,7 +110,7 @@ namespace {
     std::string get_default_ringdb_path(cryptonote::network_type nettype)
     {
       boost::filesystem::path dir = tools::get_default_data_dir();
-      // remove .bitxcash, replace with .shared-ringdb
+      // remove .rapidly, replace with .shared-ringdb
       dir = dir.remove_filename();
       dir /= ".shared-ringdb";
       if (nettype == cryptonote::TESTNET)
@@ -370,19 +370,19 @@ void Wallet::init(const char *argv0, const char *default_log_base_name, const st
 }
 
 void Wallet::debug(const std::string &category, const std::string &str) {
-    MCDEBUG(category.empty() ? XCASH_DEFAULT_LOG_CATEGORY : category.c_str(), str);
+    MCDEBUG(category.empty() ? RAPIDLY_DEFAULT_LOG_CATEGORY : category.c_str(), str);
 }
 
 void Wallet::info(const std::string &category, const std::string &str) {
-    MCINFO(category.empty() ? XCASH_DEFAULT_LOG_CATEGORY : category.c_str(), str);
+    MCINFO(category.empty() ? RAPIDLY_DEFAULT_LOG_CATEGORY : category.c_str(), str);
 }
 
 void Wallet::warning(const std::string &category, const std::string &str) {
-    MCWARNING(category.empty() ? XCASH_DEFAULT_LOG_CATEGORY : category.c_str(), str);
+    MCWARNING(category.empty() ? RAPIDLY_DEFAULT_LOG_CATEGORY : category.c_str(), str);
 }
 
 void Wallet::error(const std::string &category, const std::string &str) {
-    MCERROR(category.empty() ? XCASH_DEFAULT_LOG_CATEGORY : category.c_str(), str);
+    MCERROR(category.empty() ? RAPIDLY_DEFAULT_LOG_CATEGORY : category.c_str(), str);
 }
 
 ///////////////////////// WalletImpl implementation ////////////////////////
@@ -2720,7 +2720,7 @@ void sync_minutes_and_seconds(const int SETTINGS)
   }
 
   // wait for the minutes in which the block verifiers take the message, then a random 5 to 10 seconds
-  xcash_net::wait_for_valid_data_time(SETTINGS);
+  rapidly_net::wait_for_valid_data_time(SETTINGS);
 }
 
 std::string WalletImpl::delegate_register(const  std::string &delegate_name,const  std::string &delegate_IP_address,const  std::string &block_verifier_messages_public_key) {
@@ -2746,7 +2746,7 @@ std::string WalletImpl::delegate_register(const  std::string &delegate_name,cons
   sync_minutes_and_seconds(0);
   
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     return "Failed to register the delegate with timeout"; 
   }
@@ -2781,7 +2781,7 @@ std::string WalletImpl::delegate_register(const  std::string &delegate_name,cons
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     return "Failed to register the delegate\nInvalid public address. Only XCA addresses are allowed";  
   }
@@ -2889,7 +2889,7 @@ std::string WalletImpl::delegate_register(const  std::string &delegate_name,cons
     sync_minutes_and_seconds(0);
 
     // get the current block verifiers list
-    if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+    if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
     {
       return "Failed to update the delegates information with timeout"; 
     }
@@ -2924,7 +2924,7 @@ std::string WalletImpl::delegate_register(const  std::string &delegate_name,cons
       };
       print_address_sub();
   
-    if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+    if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
     {
     return "Failed to update the delegate\nInvalid public address. Only XCA addresses are allowed";  
     }
@@ -3005,7 +3005,7 @@ std::string WalletImpl::delegate_register(const  std::string &delegate_name,cons
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     return "Failed to send the vote\nInvalid public address. Only XCA addresses are allowed";  
   }
@@ -3030,7 +3030,7 @@ std::string WalletImpl::delegate_register(const  std::string &delegate_name,cons
   sync_minutes_and_seconds(1);
 
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     return "Failed to send the vote with timeout"; 
   }
@@ -3110,7 +3110,7 @@ std::string WalletImpl::delegate_recover(const  std::string &domain_name) {
   sync_minutes_and_seconds(0);
   
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     return "Failed to recover the delegate with timeout"; 
   }
@@ -3196,7 +3196,7 @@ std::string WalletImpl::vote_status() {
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     return "Failed to send the vote\nInvalid public address. Only XCA addresses are allowed"; 
   }
@@ -3205,7 +3205,7 @@ std::string WalletImpl::vote_status() {
   data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
 
   // ask the network data nodes, in random order, until one of them sends the vote of this wallet
-  string = xcash_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
+  string = rapidly_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
 
   if (string.empty())
   {
@@ -3263,7 +3263,7 @@ std::string WalletImpl::revote() {
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     return "Failed to revote\nInvalid public address. Only XCA addresses are allowed";  
   }
@@ -3272,7 +3272,7 @@ std::string WalletImpl::revote() {
   data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
 
   // ask the network data nodes, in random order, until one of them sends the vote of this wallet
-  string = xcash_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
+  string = rapidly_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
 
   if (string.empty())
   {
@@ -3291,7 +3291,7 @@ std::string WalletImpl::revote() {
   sync_minutes_and_seconds(1);
 
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     return "Failed to revote";
   }

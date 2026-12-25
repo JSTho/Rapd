@@ -72,8 +72,8 @@
   #include <unistd.h>
 #endif
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "miner"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "miner"
 
 #define AUTODETECT_WINDOW 10 // seconds
 #define AUTODETECT_GAIN_THRESHOLD 1.02f  // 2%
@@ -193,7 +193,7 @@ namespace cryptonote
       m_background_mining_thread.interrupt();
       m_background_mining_thread.join();
 
-      LOG_ERROR("Stopped mining, since X-CASH is now using the X-CASH proof of stake consensus mechanism");
+      LOG_ERROR("Stopped mining, since Rapd is now using a proof of stake consensus mechanism");
       m_threads.clear();
       return false;      
     }

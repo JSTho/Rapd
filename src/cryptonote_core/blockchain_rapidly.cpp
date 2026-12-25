@@ -4,7 +4,7 @@
 #include <string>
 #include <tuple>
 
-#include "blockchain_xcash.h"
+#include "blockchain_rapidly.h"
 
 #include "cryptonote_config.h"
 #include "cryptonote_core.h"
@@ -54,7 +54,7 @@ bool check_block_validity(const block bl, const std::size_t block_height) {
       };
 
       // if syncing from trusted nodes, no need to verify the block
-      if (block_height <= xcash_trusted_sync_block) {
+      if (block_height <= rapidly_trusted_sync_block) {
         return true;
       }
 
@@ -67,7 +67,7 @@ bool check_block_validity(const block bl, const std::size_t block_height) {
 
 
     std::vector<std::string> hashes;
-    xcash_net::get_block_hashes(block_height, servers, hashes);
+    rapidly_net::get_block_hashes(block_height, servers, hashes);
 
     std::string network_block_string = epee::string_tools::buff_to_hex_nodelimer(t_serializable_object_to_blob(bl));
     std::string data_hash = network_block_string.substr(network_block_string.find(BLOCKCHAIN_RESERVED_BYTES_START)+sizeof(BLOCKCHAIN_RESERVED_BYTES_START)-1,DATA_HASH_LENGTH);

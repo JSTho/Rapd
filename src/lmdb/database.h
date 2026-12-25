@@ -118,7 +118,7 @@ namespace lmdb
                 if (!txn)
                     return txn.error();
 
-                XCASH_PRECOND(*txn != nullptr);
+                RAPIDLY_PRECOND(*txn != nullptr);
                 const auto wrote = f(*(*txn));
                 if (wrote)
                 {
@@ -132,7 +132,7 @@ namespace lmdb
                     return wrote;
 
                 txn->reset();
-                XCASH_CHECK(this->resize());
+                RAPIDLY_CHECK(this->resize());
             }
             return {lmdb::error(MDB_MAP_FULL)};
         }

@@ -39,7 +39,7 @@ TEST(AddressFromTXT, Success)
 {
   std::string addr = "XCA1hVzVdYV4SSVG4nPvQY3SFBdHA2HbdGWPsTQsMfYehXVu5ESLsDtMg9WZozzBpR3pPcEnW2iMBVKRP1nkm3TD52Kkyq1Qrt";
 
-  std::string txtr = "oa1:xcash";
+  std::string txtr = "oa1:rapd";
   txtr += " recipient_address=";
   txtr += addr;
   txtr += ";";
@@ -58,7 +58,7 @@ TEST(AddressFromTXT, Success)
 
   EXPECT_STREQ(addr.c_str(), res.c_str());
 
-  std::string txtr3 = "foobar oa1:xcash tx_description=\"Donation to X-CASH Team\"; ";
+  std::string txtr3 = "foobar oa1:rapd tx_description=\"Donation to Rapidly Team\"; ";
   txtr3 += "recipient_address=";
   txtr3 += addr;
   txtr3 += "; foobar";
@@ -70,7 +70,7 @@ TEST(AddressFromTXT, Success)
 
 TEST(AddressFromTXT, Failure)
 {
-  std::string txtr = "oa1:xcash recipient_address=not a real address";
+  std::string txtr = "oa1:rapd recipient_address=not a real address";
 
   std::string res = tools::dns_utils::address_from_txt_record(txtr);
 
@@ -84,10 +84,10 @@ TEST(AddressFromTXT, Failure)
   // right length, but contains terminal escape sequences
   for (const size_t length: {95, 98, 106, 110})
   {
-    std::string payload = "\x1b[1A\r\x1b[2KFor URL: x, DNSSEC validation passed\n X-Cash Address = ";
+    std::string payload = "\x1b[1A\r\x1b[2KFor URL: x, DNSSEC validation passed\n Rapd Address = ";
     payload.resize(length, 'X');
     ASSERT_EQ(length, payload.size());
-    res = tools::dns_utils::address_from_txt_record("oa1:xcash recipient_address=" + payload + ";");
+    res = tools::dns_utils::address_from_txt_record("oa1:rapd recipient_address=" + payload + ";");
     ASSERT_STREQ("", res.c_str());
   }
 
@@ -95,12 +95,12 @@ TEST(AddressFromTXT, Failure)
   std::string addr = "XCA1hVzVdYV4SSVG4nPvQY3SFBdHA2HbdGWPsTQsMfYehXVu5ESLsDtMg9WZozzBpR3pPcEnW2iMBVKRP1nkm3TD52Kkyq1Qrt";
   const char right = addr[10];
   addr[10] = '0';
-  res = tools::dns_utils::address_from_txt_record("oa1:xcash recipient_address=" + addr + ";");
+  res = tools::dns_utils::address_from_txt_record("oa1:rapd recipient_address=" + addr + ";");
   ASSERT_STREQ("", res.c_str());
 
   // right length and characters, but not an address
   addr[10] = right == 'X' ? 'Y' : 'X';
-  res = tools::dns_utils::address_from_txt_record("oa1:xcash recipient_address=" + addr + ";");
+  res = tools::dns_utils::address_from_txt_record("oa1:rapd recipient_address=" + addr + ";");
   ASSERT_STREQ("", res.c_str());
 }
 
@@ -108,7 +108,7 @@ TEST(AddressFromTXT, KindsOfAddress)
 {
   const auto resolve = [](const std::string &addr)
   {
-    return tools::dns_utils::address_from_txt_record("oa1:xcash recipient_address=" + addr + "; recipient_name=x;");
+    return tools::dns_utils::address_from_txt_record("oa1:rapd recipient_address=" + addr + "; recipient_name=x;");
   };
 
   cryptonote::account_base account;

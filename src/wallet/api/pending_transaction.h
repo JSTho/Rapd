@@ -35,7 +35,7 @@
 #include <vector>
 
 
-namespace XCash {
+namespace Rapidly {
 
 class WalletImpl;
 class PendingTransactionImpl : public PendingTransaction

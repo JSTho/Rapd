@@ -105,7 +105,7 @@ TEST_pos(0, 00_00000000);
 TEST_pos(0, 00_000000000);
 TEST_pos(0, 00_00000000000000000000000000000000);
 
-// X-CASH amounts have 6 decimal places
+// Rapd amounts have 6 decimal places
 TEST_pos(1, 0_000001);
 TEST_pos(1, 0_0000010);
 TEST_pos(1, 0_0000010000000000000000000000000);

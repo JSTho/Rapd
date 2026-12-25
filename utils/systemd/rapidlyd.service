@@ -1,21 +1,21 @@
 [Unit]
-Description=X-CASH Daemon
+Description=Rapidly Daemon
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/xcashd --config-file /etc/xcash/xcashd.conf --non-interactive
+ExecStart=/usr/local/bin/rapidlyd --config-file /etc/rapidly/rapidlyd.conf --non-interactive
 
 Restart=always
 RestartSec=30
 LimitNOFILE=65536
 
-User=xcash
-Group=xcash
-StateDirectory=xcash
+User=rapidly
+Group=rapidly
+StateDirectory=rapidly
 StateDirectoryMode=0750
-LogsDirectory=xcash
+LogsDirectory=rapidly
 LogsDirectoryMode=0750
 
 StandardOutput=journal
@@ -38,7 +38,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RemoveIPC=yes
-# xcashd aborts at startup without AF_NETLINK
+# rapidlyd aborts at startup without AF_NETLINK
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
 SystemCallFilter=@system-service

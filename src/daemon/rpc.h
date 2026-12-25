@@ -35,8 +35,8 @@
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
 #include "p2p.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "daemon"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "daemon"
 
 namespace daemonize
 {

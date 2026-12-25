@@ -38,10 +38,10 @@ set(pos_sources
 
 set(pos_headers)
 
-xcash_find_all_headers(pos_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(pos_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(pos ${pos_private_headers})
-xcash_add_library(pos
+rapidly_private_headers(pos ${pos_private_headers})
+rapidly_add_library(pos
   ${pos_sources}
   ${pos_headers}
   ${pos_private_headers})

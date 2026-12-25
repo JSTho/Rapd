@@ -174,7 +174,7 @@ namespace zmq
     expect<std::string> receive(void* const socket, const int flags)
     {
         std::string payload{};
-        XCASH_CHECK(retry_op(do_receive{}, payload, socket, flags));
+        RAPIDLY_CHECK(retry_op(do_receive{}, payload, socket, flags));
         return {std::move(payload)};
     }
 
@@ -190,7 +190,7 @@ namespace zmq
         auto buffer = payload.take_buffer(); // clears `payload` from callee
 
         zmq_msg_t msg{};
-        XCASH_ZMQ_CHECK(zmq_msg_init_data(std::addressof(msg), data, size, epee::release_byte_slice::call, buffer.get()));
+        RAPIDLY_ZMQ_CHECK(zmq_msg_init_data(std::addressof(msg), data, size, epee::release_byte_slice::call, buffer.get()));
         buffer.release(); // zmq will now decrement byte_slice ref-count
 
         expect<void> sent = retry_op(zmq_msg_send, std::addressof(msg), socket, flags);

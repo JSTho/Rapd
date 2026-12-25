@@ -467,7 +467,7 @@ BEGIN_INIT_SIMPLE_FUZZER()
   server_t::init_options(desc);
 
   // The data dir is never created: init only tries to read p2pstate.bin from it.
-  const std::string data_dir = (boost::filesystem::temp_directory_path() / "xcash-p2p-commands-fuzz").string();
+  const std::string data_dir = (boost::filesystem::temp_directory_path() / "rapidly-p2p-commands-fuzz").string();
   const std::vector<std::string> args{
     "--regtest",
     "--offline",

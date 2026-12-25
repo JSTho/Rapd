@@ -57,11 +57,11 @@ namespace cryptonote
      const std::pair<uint8_t, uint64_t> *hard_forks;
    };
 
-  extern const command_line::arg_descriptor<size_t> arg_xcash_trusted_sync_block;
-  extern const command_line::arg_descriptor<std::string> arg_xcash_dpops_backup_ip_address;
-  extern const command_line::arg_descriptor<std::string> arg_xcash_dpops_delegates_ip_address;
-  extern const command_line::arg_descriptor<std::string> arg_xcash_dpops_delegates_public_address;
-  extern const command_line::arg_descriptor<std::string> arg_xcash_dpops_delegates_secret_key;
+  extern const command_line::arg_descriptor<size_t> arg_rapidly_trusted_sync_block;
+  extern const command_line::arg_descriptor<std::string> arg_rapidly_dpops_backup_ip_address;
+  extern const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_ip_address;
+  extern const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_public_address;
+  extern const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_secret_key;
 
   extern const command_line::arg_descriptor<std::string, false, true, 3> arg_data_dir;
   extern const command_line::arg_descriptor<bool, false> arg_testnet_on;
@@ -71,11 +71,11 @@ namespace cryptonote
   extern const command_line::arg_descriptor<bool> arg_offline;
 
 
-  extern std::size_t xcash_trusted_sync_block;
-  extern std::string xcash_dpops_backup_ip_address;
-  extern std::string xcash_dpops_delegates_ip_address;
-  extern std::string xcash_dpops_delegates_public_address;
-  extern std::string xcash_dpops_delegates_secret_key;
+  extern std::size_t rapidly_trusted_sync_block;
+  extern std::string rapidly_dpops_backup_ip_address;
+  extern std::string rapidly_dpops_delegates_ip_address;
+  extern std::string rapidly_dpops_delegates_public_address;
+  extern std::string rapidly_dpops_delegates_secret_key;
 
   // Forward declaration for temp consensus (Phase 2)
   class temp_consensus_validator;

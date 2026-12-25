@@ -32,7 +32,7 @@
 #include "crypto/crypto.h"
 #include "crypto/crypto-ops.h"  // For sc_reduce32
 #include "cryptonote_basic/cryptonote_format_utils.h"
-#include "cryptonote_core/cryptonote_core.h"  // For arg_xcash_dpops_delegates_*
+#include "cryptonote_core/cryptonote_core.h"  // For arg_rapidly_dpops_delegates_*
 #include "cryptonote_config.h"  // For NETWORK_DATA_NODE_PUBLIC_ADDRESS_*
 #include <sodium.h>  // For crypto_sign_seed_keypair
 
@@ -64,8 +64,8 @@ t_temp_consensus::t_temp_consensus(
   MINFO("Node role: " << (m_is_leader ? "LEADER" : "FOLLOWER"));
 
   // Get DPoS delegate configuration (reused for temp consensus)
-  std::string delegate_public_address = command_line::get_arg(vm, cryptonote::arg_xcash_dpops_delegates_public_address);
-  std::string delegate_secret_key = command_line::get_arg(vm, cryptonote::arg_xcash_dpops_delegates_secret_key);
+  std::string delegate_public_address = command_line::get_arg(vm, cryptonote::arg_rapidly_dpops_delegates_public_address);
+  std::string delegate_secret_key = command_line::get_arg(vm, cryptonote::arg_rapidly_dpops_delegates_secret_key);
 
   if (delegate_public_address.empty() && !m_is_leader)
   {
@@ -78,7 +78,7 @@ t_temp_consensus::t_temp_consensus(
 
   if (delegate_public_address.empty())
   {
-    MERROR("Leader mode enabled but --xcash-dpops-delegates-public-address not provided");
+    MERROR("Leader mode enabled but --rapidly-dpops-delegates-public-address not provided");
     m_enabled = false;
     m_config_error = true;
     return;
@@ -136,7 +136,7 @@ t_temp_consensus::t_temp_consensus(
   {
     if (delegate_secret_key.empty())
     {
-      MERROR("Leader mode enabled but --xcash-dpops-delegates-secret-key not provided");
+      MERROR("Leader mode enabled but --rapidly-dpops-delegates-secret-key not provided");
       m_enabled = false;
       m_config_error = true;
       return;
@@ -216,7 +216,7 @@ t_temp_consensus::t_temp_consensus(
     
     // CRITICAL: libsodium's 64-byte secret key format is [secret(32)][public(32)]
     // But we need to store the FULL 64-byte key to use with libsodium signing
-    // Monero's crypto structures expect 32 bytes, so we'll store the seed part
+    // Rapidly's crypto structures expect 32 bytes, so we'll store the seed part
     // and use libsodium functions directly for signing
     
     // Store the original seed (used to derive the keypair)
@@ -224,9 +224,9 @@ t_temp_consensus::t_temp_consensus(
     memcpy(leader_seckey.data, seed, 32);
     
     // Note: We'll need to use libsodium's crypto_sign_detached with the full 64-byte key
-    // for actual block signing, not Monero's crypto::generate_signature
+    // for actual block signing, not Rapidly's crypto::generate_signature
     MINFO("✓ Ed25519 keypair ready for signing (via libsodium)");
-    MINFO("X-CASH address pubkey: " << epee::string_tools::pod_to_hex(leader_pubkey));
+    MINFO("Rapd address pubkey: " << epee::string_tools::pod_to_hex(leader_pubkey));
     MINFO("(Address pubkey is different - used only for miner rewards)");
     
     // Security: Verify that the derived Ed25519 pubkey matches the expected one for this seed node
@@ -318,17 +318,17 @@ t_temp_consensus::t_temp_consensus(
     
     MINFO("✓ Signature test PASSED with libsodium!");
     
-    // Also test with Monero's crypto::check_signature
-    crypto::signature monero_sig;
-    memcpy(&monero_sig, sig_bytes, 64);
+    // Also test with Rapidly's crypto::check_signature
+    crypto::signature rapidly_sig;
+    memcpy(&rapidly_sig, sig_bytes, 64);
     
-    if (crypto::check_signature(test_hash, expected_pubkey, monero_sig))
+    if (crypto::check_signature(test_hash, expected_pubkey, rapidly_sig))
     {
-      MINFO("✓ Monero crypto can also verify libsodium signatures!");
+      MINFO("✓ Rapidly crypto can also verify libsodium signatures!");
     }
     else
     {
-      MWARNING("⚠ Monero crypto cannot verify libsodium signatures");
+      MWARNING("⚠ Rapidly crypto cannot verify libsodium signatures");
       MWARNING("Will need to use libsodium for both signing and verification");
     }
 
@@ -338,7 +338,7 @@ t_temp_consensus::t_temp_consensus(
     // Create leader service configuration
     cryptonote::temp_consensus_leader_service::config leader_cfg;
     leader_cfg.leader_id = delegate_public_address;  // Use address as ID
-    leader_cfg.leader_pubkey = leader_pubkey;        // X-CASH address pubkey (for rewards)
+    leader_cfg.leader_pubkey = leader_pubkey;        // Rapd address pubkey (for rewards)
     leader_cfg.leader_ed25519_pubkey = expected_pubkey; // Ed25519 pubkey (for signatures)
     leader_cfg.leader_seckey = leader_seckey;        // Ed25519 secret key (seed, 32 bytes)
     memcpy(leader_cfg.libsodium_seckey, libsodium_seckey, 64); // Full 64-byte libsodium key

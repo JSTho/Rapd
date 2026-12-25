@@ -113,7 +113,7 @@ namespace levin
         levin header. The message will be sent in a "discreet" manner if
         enabled - if `!noise.empty()` then the `command`/`payload` will be
         queued to send at the next available noise interval. Otherwise, a
-        standard Monero flood notification will be used.
+        standard Rapidly flood notification will be used.
 
         \note Eventually Dandelion++ stem sending will be used here when
           enabled.

@@ -75,8 +75,8 @@ using namespace epee;
 #include <boost/format.hpp>
 #include <openssl/evp.h>
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "util"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "util"
 
 namespace
 {
@@ -428,10 +428,10 @@ namespace tools
   {
     ub_ctx *ctx = ub_ctx_create();
     if (!ctx) return false; // cheat a bit, should not happen unless OOM
-    char *xcash = strdup("xcash"), *unbound = strdup("unbound");
-    ub_ctx_zone_add(ctx, xcash, unbound); // this calls ub_ctx_finalize first, then errors out with UB_SYNTAX
+    char *rapidly = strdup("rapidly"), *unbound = strdup("unbound");
+    ub_ctx_zone_add(ctx, rapidly, unbound); // this calls ub_ctx_finalize first, then errors out with UB_SYNTAX
     free(unbound);
-    free(xcash);
+    free(rapidly);
     // if no threads, bails out early with UB_NOERROR, otherwise fails with UB_AFTERFINAL id already finalized
     bool with_threads = ub_ctx_async(ctx, 1) != 0; // UB_AFTERFINAL is not defined in public headers, check any error
     ub_ctx_delete(ctx);
@@ -849,7 +849,7 @@ namespace tools
   std::string get_human_readable_bytes(uint64_t bytes)
   {
     // Use 1024 for "kilo", 1024*1024 for "mega" and so on instead of the more modern and standard-conforming
-    // 1000, 1000*1000 and so on, to be consistent with other Monero code that also uses base 2 units
+    // 1000, 1000*1000 and so on, to be consistent with other Rapidly code that also uses base 2 units
     struct byte_map
     {
         const char* const format;
@@ -1042,7 +1042,7 @@ namespace tools
   // calculating sync time estimates
   uint64_t cumulative_block_sync_weight(cryptonote::network_type nettype, uint64_t start_block, uint64_t num_blocks)
   {
-    // Upstream weights Monero mainnet ranges with a table of Monero's average block sizes.
+    // Upstream weights the ranges of its mainnet with a table of its average block sizes.
     // That table does not describe this chain, so every network uses the plain number of
     // blocks as a simple, non-varying block sync weight (as upstream does for testnet and stagenet).
     return num_blocks;

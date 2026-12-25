@@ -50,9 +50,9 @@
 #include "common/password.h"
 #include "crypto/crypto.h"  // for definition of crypto::secret_key
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "wallet.simplewallet"
-// Hardcode X-CASH's donation address (see #1447)
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "wallet.simplewallet"
+// Hardcode the upstream donation address (see #1447)
 constexpr const char XCASH_DONATION_ADDR[] = "XCA1hVzVdYV4SSVG4nPvQY3SFBdHA2HbdGWPsTQsMfYehXVu5ESLsDtMg9WZozzBpR3pPcEnW2iMBVKRP1nkm3TD52Kkyq1Qrt";
 
 /*!
@@ -442,7 +442,7 @@ namespace cryptonote
     std::atomic<bool> m_in_command;
 
     epee::math_helper::once_a_time_seconds<1> m_inactivity_checker;
-    boost::posix_time::ptime m_next_refresh; // XCash: auto refresh slots at random 80-100 s steps
+    boost::posix_time::ptime m_next_refresh; // Rapidly: auto refresh slots at random 80-100 s steps
     epee::math_helper::once_a_time_seconds<90> m_mms_checker;
     
     // MMS

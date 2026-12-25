@@ -31,11 +31,11 @@ set(checkpoints_sources
 
 set(checkpoints_headers)
 
-xcash_find_all_headers(checkpoints_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(checkpoints_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(checkpoints
+rapidly_private_headers(checkpoints
   ${checkpoints_private_headers})
-xcash_add_library(checkpoints
+rapidly_add_library(checkpoints
   ${checkpoints_sources}
   ${checkpoints_headers}
   ${checkpoints_private_headers})

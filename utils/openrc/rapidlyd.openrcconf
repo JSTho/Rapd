@@ -1,0 +1,7 @@
+RAPIDLYD_USER="rapidly"
+RAPIDLYD_GROUP="rapidly"
+
+RAPIDLYD_DATA_DIR="/var/lib/rapidly"
+RAPIDLYD_CONFIG="/etc/rapidlyd.conf"
+
+RAPIDLYD_OPTS="--data-dir ${RAPIDLYD_DATA_DIR}"

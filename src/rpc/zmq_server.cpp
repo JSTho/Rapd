@@ -39,8 +39,8 @@
 #include "rpc/message.h"
 #include "rpc/zmq_pub.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net.zmq"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net.zmq"
 
 namespace cryptonote
 {
@@ -88,26 +88,26 @@ namespace
     out.reset(zmq_socket(context, type));
     if (!out)
     {
-      XCASH_LOG_ZMQ_ERROR("Failed to create ZMQ socket");
+      RAPIDLY_LOG_ZMQ_ERROR("Failed to create ZMQ socket");
       return nullptr;
     }
 
     if (zmq_setsockopt(out.get(), ZMQ_MAXMSGSIZE, std::addressof(max_frame_size), sizeof(max_frame_size)) != 0)
     {
-      XCASH_LOG_ZMQ_ERROR("Failed to set maximum incoming message size");
+      RAPIDLY_LOG_ZMQ_ERROR("Failed to set maximum incoming message size");
       return nullptr;
     }
 
     static constexpr const int linger_value = std::chrono::milliseconds{linger_timeout}.count();
     if (zmq_setsockopt(out.get(), ZMQ_LINGER, std::addressof(linger_value), sizeof(linger_value)) != 0)
     {
-      XCASH_LOG_ZMQ_ERROR("Failed to set linger timeout");
+      RAPIDLY_LOG_ZMQ_ERROR("Failed to set linger timeout");
       return nullptr;
     }
 
     if (zmq_setsockopt(out.get(), ZMQ_IPV6, std::addressof(ipv6_option), sizeof(ipv6_option)) != 0)
     {
-      XCASH_LOG_ZMQ_ERROR("Failed to enable IPv6");
+      RAPIDLY_LOG_ZMQ_ERROR("Failed to enable IPv6");
       return nullptr;
     }
 
@@ -115,7 +115,7 @@ namespace
     {
       if (zmq_bind(out.get(), address.c_str()) < 0)
       {
-        XCASH_LOG_ZMQ_ERROR("ZMQ bind failed");
+        RAPIDLY_LOG_ZMQ_ERROR("ZMQ bind failed");
         return nullptr;
       }
       MINFO("ZMQ now listening at " << address);
@@ -143,7 +143,7 @@ ZmqServer::ZmqServer(RpcHandler& h, const bool restricted) :
     shared_state(nullptr)
 {
     if (!context)
-        XCASH_ZMQ_THROW("Unable to create ZMQ context");
+        RAPIDLY_ZMQ_THROW("Unable to create ZMQ context");
 }
 
 ZmqServer::~ZmqServer()
@@ -190,7 +190,7 @@ void ZmqServer::serve()
     while (1)
     {
       if (pub)
-        XCASH_UNWRAP(net::zmq::retry_op(zmq_poll, sockets.data(), sockets.size(), -1));
+        RAPIDLY_UNWRAP(net::zmq::retry_op(zmq_poll, sockets.data(), sockets.size(), -1));
 
       if (sockets[0].revents)
         state->relay_to_pub(relay.get(), pub.get());
@@ -201,7 +201,7 @@ void ZmqServer::serve()
         if (message)
           state->sub_request(*message);
         else if (message == net::zmq::make_error_code(ETERM))
-          XCASH_THROW(message.error(), "ZMQ-PUB context terminated");
+          RAPIDLY_THROW(message.error(), "ZMQ-PUB context terminated");
         else if (message != net::zmq::make_error_code(EAGAIN))
           MERROR("Read failure on ZMQ-PUB: " << message.error().message());
       }
@@ -215,10 +215,10 @@ void ZmqServer::serve()
           if (message == net::zmq::make_error_code(EMSGSIZE))
           {
             MERROR("ZMQ-RPC request exceeds maximum message size");
-            XCASH_UNWRAP(net::zmq::send(REQUEST_TOO_LARGE(), rep.get()));
+            RAPIDLY_UNWRAP(net::zmq::send(REQUEST_TOO_LARGE(), rep.get()));
           }
           else if (message == net::zmq::make_error_code(ETERM))
-            XCASH_THROW(message.error(), "ZMQ-RPC context terminated");
+            RAPIDLY_THROW(message.error(), "ZMQ-RPC context terminated");
           else if (message != net::zmq::make_error_code(EAGAIN))
             MERROR("Read failure on ZMQ-RPC: " << message.error().message());
         }
@@ -232,7 +232,7 @@ void ZmqServer::serve()
 
           const boost::string_ref response_view{reinterpret_cast<const char*>(response.data()), response.size()};
           MDEBUG("Sending RPC reply: \"" << response_view << "\"");
-          XCASH_UNWRAP(net::zmq::send(std::move(response), rep.get()));
+          RAPIDLY_UNWRAP(net::zmq::send(std::move(response), rep.get()));
         }
       }
     }

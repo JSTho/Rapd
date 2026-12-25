@@ -32,7 +32,7 @@
 #include <string>
 #include <ctime>
 
-namespace XCash {
+namespace Rapidly {
 
 class TransactionHistoryImpl;
 

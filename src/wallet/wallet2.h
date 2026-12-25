@@ -76,8 +76,8 @@
 #include "message_store.h"
 #include "wallet2_basic/wallet2_types.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "wallet.wallet2"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "wallet.wallet2"
 
 class Serialization_portability_wallet_Test;
 class wallet_accessor_test;
@@ -1173,7 +1173,7 @@ private:
     }
 
     BEGIN_SERIALIZE_OBJECT()
-      MAGIC_FIELD("X-CASH wallet cache")
+      MAGIC_FIELD("Rapidly wallet cache")
       // version 2 adds the background sync data; with background sync off the cache is still written as
       // version 1, so that builds without background sync can open it. Version 3 adds the times of the blocks that
       // hold the wallet's outputs (for the network tax): it is only written once there are any.
@@ -1244,7 +1244,7 @@ private:
     static std::string make_background_keys_file_name(const std::string &wallet_file);
     static bool parse_long_payment_id(const std::string& payment_id_str, crypto::hash& payment_id);
     static bool parse_short_payment_id(const std::string& payment_id_str, crypto::hash8& payment_id);
-    // true when a transaction's extra holds the data of an XCash public transaction
+    // true when a transaction's extra holds the data of a Rapd public transaction
     static bool has_public_tx_data(const std::vector<uint8_t> &extra);
     static bool parse_payment_id(const std::string& payment_id_str, crypto::hash& payment_id);
 

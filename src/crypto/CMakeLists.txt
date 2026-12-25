@@ -51,11 +51,11 @@ set(crypto_sources
 
 set(crypto_headers)
 
-xcash_find_all_headers(crypto_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(crypto_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(cncrypto
+rapidly_private_headers(cncrypto
   ${crypto_private_headers})
-xcash_add_library(cncrypto
+rapidly_add_library(cncrypto
   ${crypto_sources}
   ${crypto_headers}
   ${crypto_private_headers})

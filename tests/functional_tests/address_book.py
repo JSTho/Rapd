@@ -138,7 +138,7 @@ class AddressBookTest():
         res = wallet.get_address_book()
         assert not 'entries' in res or len(res.entries) == 0
 
-        # a subaddress (upstream adds this one through OpenAlias, for which there is no "oa1:xcash" record to look up)
+        # a subaddress (upstream adds this one through OpenAlias, for which there is no "oa1:rapd" record to look up)
         res = wallet.add_address_book('888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H', description = 'dev fund')
         assert res.index == 0
         res = wallet.get_address_book()

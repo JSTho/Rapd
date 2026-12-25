@@ -43,8 +43,8 @@
 
 using namespace epee;
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "cn"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "cn"
 
 // #define ENABLE_HASH_CASH_INTEGRITY_CHECK
 
@@ -1033,7 +1033,7 @@ namespace cryptonote
     switch (decimal_point)
     {
       case 6:
-        return "xcash";
+        return "rapd";
       case 0:
         return "zachy";
       default:

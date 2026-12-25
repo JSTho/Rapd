@@ -35,8 +35,8 @@
 namespace hw {
   namespace io {
  
-    #undef XCASH_DEFAULT_LOG_CATEGORY
-    #define XCASH_DEFAULT_LOG_CATEGORY "device.io"
+    #undef RAPIDLY_DEFAULT_LOG_CATEGORY
+    #define RAPIDLY_DEFAULT_LOG_CATEGORY "device.io"
  
     #define ASSERT_X(exp,msg)    CHECK_AND_ASSERT_THROW_MES(exp, msg); 
 

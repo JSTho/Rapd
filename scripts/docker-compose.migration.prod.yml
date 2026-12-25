@@ -1,4 +1,4 @@
-# Production Docker Compose for X-CASH Migration Network
+# Production Docker Compose for Rapidly Migration Network
 # 
 # IMPORTANT: This configuration uses MAINNET network_id, ports, and seeds.
 # It's designed for production deployment where each server runs ONE node.
@@ -7,13 +7,13 @@
 #   1. Copy .env.prod.example to .env and configure for your node
 #   2. Set NODE_ROLE=leader or NODE_ROLE=follower
 #   3. Set DELEGATE_PUBLIC_ADDRESS and DELEGATE_SECRET_KEY (leader only)
-#   4. Give DATA_DIR to the container's user: sudo chown -R 1000:1000 /var/lib/xcash
+#   4. Give DATA_DIR to the container's user: sudo chown -R 1000:1000 /var/lib/rapidly
 #   5. docker compose -f docker-compose.migration.prod.yml build
 #   6. docker compose -f docker-compose.migration.prod.yml up -d
 
 services:
-  xcash-migration-node:
-    # Built from this source tree. XCash's own programs, which its published image (xcashtech/xcash-core-migration)
+  rapidly-migration-node:
+    # Built from this source tree. Rapidly's own programs, which its published image (xcashtech/xcash-core-migration)
     # holds, do not know the options --confirm-zmq-rpc-external-bind and --restricted-zmq-rpc used below.
     build:
       context: ..
@@ -21,7 +21,7 @@ services:
       args:
         BUILD_THREADS: ${BUILD_THREADS:-0}
     image: rapd-migration:local
-    container_name: xcash-migration-${NODE_NAME:-node}
+    container_name: rapidly-migration-${NODE_NAME:-node}
     restart: unless-stopped
     
     env_file:
@@ -57,13 +57,13 @@ services:
     
     volumes:
       # Use host LMDB directory (shared with legacy chain)
-      - ${DATA_DIR:-/var/lib/xcash}:/data
+      - ${DATA_DIR:-/var/lib/rapidly}:/data
     
     command:
       - /bin/bash
       - -c
       - |
-        echo '=== X-CASH Migration Network Node ==='
+        echo '=== Rapidly Migration Network Node ==='
         echo "Node name: $${NODE_NAME}"
         echo "Node role: $${NODE_ROLE}"
         echo 'Network: MAINNET (with temporary consensus)'
@@ -80,7 +80,7 @@ services:
         done
 
         # Build command arguments
-        ARGS='--log-file /data/logs/xcash-migration.log'
+        ARGS='--log-file /data/logs/rapidly-migration.log'
         ARGS="$$ARGS --log-level $${LOG_LEVEL:-0}"
         ARGS="$$ARGS --p2p-bind-ip 0.0.0.0"
         ARGS="$$ARGS --p2p-bind-port 18280"
@@ -104,7 +104,7 @@ services:
           # Delegate address is required for the leader; a follower does not need one
           if [ -n "$${DELEGATE_PUBLIC_ADDRESS}" ]; then
             echo "Delegate address: $${DELEGATE_PUBLIC_ADDRESS}"
-            ARGS="$$ARGS --xcash-dpops-delegates-public-address $${DELEGATE_PUBLIC_ADDRESS}"
+            ARGS="$$ARGS --rapidly-dpops-delegates-public-address $${DELEGATE_PUBLIC_ADDRESS}"
           elif [ "$${NODE_ROLE}" = "leader" ]; then
             echo 'ERROR: DELEGATE_PUBLIC_ADDRESS required for leader'
             exit 1
@@ -116,7 +116,7 @@ services:
             
             if [ -n "$${DELEGATE_SECRET_KEY}" ]; then
               echo 'Delegate secret key: configured'
-              ARGS="$$ARGS --xcash-dpops-delegates-secret-key $${DELEGATE_SECRET_KEY}"
+              ARGS="$$ARGS --rapidly-dpops-delegates-secret-key $${DELEGATE_SECRET_KEY}"
             else
               echo 'ERROR: DELEGATE_SECRET_KEY required for leader'
               exit 1
@@ -127,10 +127,10 @@ services:
         fi
         
         echo ''
-        echo 'Starting xcashd...'
+        echo 'Starting rapidlyd...'
         echo ''
         
-        exec /usr/local/bin/xcashd $$ARGS
+        exec /usr/local/bin/rapidlyd $$ARGS
     
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:18281/get_info"]
@@ -140,13 +140,13 @@ services:
       start_period: 60s
     
     networks:
-      - xcash-migration
+      - rapidly-migration
     
     labels:
-      - "com.xcash.migration.node=${NODE_NAME}"
-      - "com.xcash.migration.role=${NODE_ROLE}"
+      - "com.rapidly.migration.node=${NODE_NAME}"
+      - "com.rapidly.migration.role=${NODE_ROLE}"
 
 networks:
-  xcash-migration:
-    name: xcash-migration-prod
+  rapidly-migration:
+    name: rapidly-migration-prod
     driver: bridge

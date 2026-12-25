@@ -48,8 +48,8 @@
 #include "common/stack_trace.h"
 #include "misc_log_ex.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "stacktrace"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "stacktrace"
 
 #define ST_LOG(x) \
   do { \
@@ -57,7 +57,7 @@
     if (elpp) { \
       std::stringstream ss; \
       ss << x; \
-      CINFO(el::base::Writer,el::base::DispatchAction::FileOnlyLog,XCASH_DEFAULT_LOG_CATEGORY) << ss.str(); \
+      CINFO(el::base::Writer,el::base::DispatchAction::FileOnlyLog,RAPIDLY_DEFAULT_LOG_CATEGORY) << ss.str(); \
     } \
     else { \
       std::cout << x << std::endl; \

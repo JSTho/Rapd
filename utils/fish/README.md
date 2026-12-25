@@ -1,2 +1,2 @@
-## Fish shell completions for X-CASH
-This folder has basic Fish completions for `xcashd`, `xcash-wallet-cli`, and `xcash-wallet-rpc`. To use them, put those files (or symlink them) inside `~/.config/fish/completions/` or wherever your Fish completion files are (see [https://fishshell.com/docs/current/completions.html#where-to-put-completions](https://fishshell.com/docs/current/completions.html#where-to-put-completions))
+## Fish shell completions for Rapidly
+This folder has basic Fish completions for `rapidlyd`, `rapidly-wallet-cli`, and `rapidly-wallet-rpc`. To use them, put those files (or symlink them) inside `~/.config/fish/completions/` or wherever your Fish completion files are (see [https://fishshell.com/docs/current/completions.html#where-to-put-completions](https://fishshell.com/docs/current/completions.html#where-to-put-completions))

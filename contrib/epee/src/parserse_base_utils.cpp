@@ -30,8 +30,8 @@
 #include <boost/utility/string_ref.hpp>
 #include <algorithm>
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "serialization"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "serialization"
 
 namespace epee 
 {
@@ -42,7 +42,7 @@ namespace misc_utils
     std::string transform_to_escape_sequence(const std::string& src)
     {
       // Control characters that have no short escape are written as they are, and \v keeps its
-      // short escape, as in the original XCash software: its wallets read binary fields inside JSON
+      // short escape, as in the upstream software: its wallets read binary fields inside JSON
       // replies (get_output_distribution, get_txpool_backlog) with a parser that takes "\u0000" for
       // the five characters u0000. match_string2 below reads both forms.
       static const char escaped[] = "\b\f\n\r\t\v\"\\/";

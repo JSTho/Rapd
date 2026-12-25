@@ -35,7 +35,7 @@ set(libwallet_api_tests_headers
 
 find_package(Python3 REQUIRED)
 
-xcash_add_minimal_executable(libwallet_api_tests
+rapidly_add_minimal_executable(libwallet_api_tests
   ${libwallet_api_tests_sources}
   ${libwallet_api_tests_headers})
 

@@ -59,8 +59,8 @@ using namespace epee;
 #include "p2p/net_node.h"
 #include "version.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "daemon.rpc"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "daemon.rpc"
 
 #define MAX_RESTRICTED_FAKE_OUTS_COUNT 40
 #define RESTRICTED_BLOCK_HEADER_RANGE 1000
@@ -69,9 +69,9 @@ using namespace epee;
 #define RESTRICTED_BLOCK_COUNT 1000
 #define RESTRICTED_OUTPUT_HISTOGRAM_AMOUNTS_COUNT 100
 #define RESTRICTED_BLOCKS_BY_HEIGHT_COUNT 500
-// The original XCash wallet asks for the decoys of a whole transaction in one request: 91 outputs per input at
+// The upstream wallet asks for the decoys of a whole transaction in one request: 91 outputs per input at
 // ring size 21, so about 6,100 for a transaction filled to the wallet's size target (and about 9,200 at ring
-// size 11). XCash had lifted Monero's cap of 5000 for that reason. This cap admits those wallets and is still a
+// size 11). Upstream had lifted the cap of 5000 of its own upstream for that reason. This cap admits those wallets and is still a
 // bound; Rapd's own wallet asks in chunks of 1000.
 #define MAX_RESTRICTED_GLOBAL_FAKE_OUTS_COUNT 10000
 
@@ -347,7 +347,7 @@ namespace cryptonote
     if (restricted)
       res.database_size = round_up(res.database_size, 5ull* 1024 * 1024 * 1024);
     res.update_available = restricted ? false : m_core.is_update_available();
-    res.version = restricted ? "" : XCASH_VERSION_FULL;
+    res.version = restricted ? "" : RAPIDLY_VERSION_FULL;
     res.synchronized = check_core_ready();
     res.busy_syncing = m_p2p.get_payload_object().is_busy_syncing();
     res.restricted = restricted;
@@ -2098,7 +2098,7 @@ namespace cryptonote
   {
     PERF_TIMER(on_get_version);
     res.version = CORE_RPC_VERSION;
-    res.release = XCASH_VERSION_IS_RELEASE;
+    res.release = RAPIDLY_VERSION_IS_RELEASE;
     res.nettype = get_network_type_name(nettype());
     res.status = CORE_RPC_STATUS_OK;
     return true;
@@ -2252,7 +2252,7 @@ namespace cryptonote
       return true;
     }
 
-    static const char software[] = "xcash";
+    static const char software[] = "rapidly";
 #ifdef BUILD_TAG
     static const char buildtag[] = BOOST_PP_STRINGIZE(BUILD_TAG);
     static const char subdir[] = "cli";
@@ -2273,7 +2273,7 @@ namespace cryptonote
       res.status = "Error checking for updates";
       return true;
     }
-    if (tools::vercmp(version.c_str(), XCASH_VERSION) <= 0)
+    if (tools::vercmp(version.c_str(), RAPIDLY_VERSION) <= 0)
     {
       res.update = false;
       res.status = CORE_RPC_STATUS_OK;

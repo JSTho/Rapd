@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and push multi-architecture Docker image for X-CASH Migration Network
+# Build and push multi-architecture Docker image for Rapidly Migration Network
 #
 # This script builds Docker images for both amd64 and arm64 architectures
 # and pushes them to Docker Hub as xcashtech/xcash-core-migration
@@ -59,7 +59,7 @@ done
 # Verify we're in the correct directory
 if [ ! -f "Dockerfile" ]; then
   echo "❌ Error: Dockerfile not found"
-  echo "Please run this script from the xcash-core-migration root directory"
+  echo "Please run this script from the rapidly-core-migration root directory"
   exit 1
 fi
 
@@ -71,12 +71,12 @@ if ! docker buildx version > /dev/null 2>&1; then
 fi
 
 # Ensure buildx builder exists
-if ! docker buildx inspect xcash-builder > /dev/null 2>&1; then
+if ! docker buildx inspect rapidly-builder > /dev/null 2>&1; then
   echo "🔧 Creating buildx builder instance..."
-  docker buildx create --name xcash-builder --use --bootstrap
+  docker buildx create --name rapidly-builder --use --bootstrap
 else
-  echo "✅ Using existing buildx builder: xcash-builder"
-  docker buildx use xcash-builder
+  echo "✅ Using existing buildx builder: rapidly-builder"
+  docker buildx use rapidly-builder
 fi
 
 # Get git commit info for build metadata
@@ -86,7 +86,7 @@ BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
 
 echo ""
 echo "╔════════════════════════════════════════════════════════════════╗"
-echo "║  Building X-CASH Migration Network Docker Image               ║"
+echo "║  Building Rapidly Migration Network Docker Image               ║"
 echo "╚════════════════════════════════════════════════════════════════╝"
 echo ""
 echo "📦 Image:        $IMAGE_NAME:$IMAGE_TAG"

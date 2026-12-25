@@ -168,36 +168,36 @@ if a == "m":
     print(fe_comments)
     fe = glob.glob("fe*.c")
     for g in fe:
-        os.system("cp "+g+" "+g.replace("fe", "fe.xcash."))
-    qhasmToC("fe_pow22523.c", "pow22523.h", "fe.xcash._pow22523.c")
-    qhasmToC("fe_invert.c", "pow225521.h", "fe.xcash._invert.c")
-    os.system("rm fe.xcash._isnonzero.c") #since it's modified, it's in xmrSpecificOld
-    os.system("cat fe.xcash.*.c | grep -v '^#include' > fe.xcash.c")
+        os.system("cp "+g+" "+g.replace("fe", "fe.rapidly."))
+    qhasmToC("fe_pow22523.c", "pow22523.h", "fe.rapidly._pow22523.c")
+    qhasmToC("fe_invert.c", "pow225521.h", "fe.rapidly._invert.c")
+    os.system("rm fe.rapidly._isnonzero.c") #since it's modified, it's in xmrSpecificOld
+    os.system("cat fe.rapidly.*.c | grep -v '^#include' > fe.rapidly.c")
 
     #sc things
     print("\nmaking sc.c")
     print(sc_comments)
     #so you don't get multiple "loads"
-    os.system("tail -n +24 sc_reduce.c > sc.xcash._reduce.c") #also good on linux
-    os.system("tail -n +24 sc_muladd.c > sc.xcash._muladd.c")
-    os.system("tail -n +31 sc_sub.xmr.c > sc.xcash._sub.xmr.c") #careful with the tails if you change these files!
-    os.system("cat sc.xcash.*.c | grep -v '^#include' > sc.xcash.c")
+    os.system("tail -n +24 sc_reduce.c > sc.rapidly._reduce.c") #also good on linux
+    os.system("tail -n +24 sc_muladd.c > sc.rapidly._muladd.c")
+    os.system("tail -n +31 sc_sub.xmr.c > sc.rapidly._sub.xmr.c") #careful with the tails if you change these files!
+    os.system("cat sc.rapidly.*.c | grep -v '^#include' > sc.rapidly.c")
 
     #ge stuff
     print("making ge.c")
     ge = glob.glob("ge*.c")
     for g in ge:
-        os.system("cp "+g+" "+g.replace("ge", "ge.xcash."))
+        os.system("cp "+g+" "+g.replace("ge", "ge.rapidly."))
     print(ge_comments)
     #need to substitute the below lines for their .h files in the appropriate places
-    qhasmToC("ge_add.c", "ge_add.h", "ge.xcash._add.c")
-    qhasmToC("ge_madd.c", "ge_madd.h", "ge.xcash._madd.c")
-    qhasmToC("ge_sub.c", "ge_sub.h", "ge.xcash._sub.c")
-    qhasmToC("ge_msub.c", "ge_msub.h", "ge.xcash._msub.c")
-    qhasmToC("ge_p2_dbl.c", "ge_p2_dbl.h", "ge.xcash._p2_dbl.c")
-    qhasmToC("ge_frombytes.c", "d.h", "ge.xcash._frombytes.c")
-    qhasmToC("ge.xcash._frombytes.c", "sqrtm1.h", "ge.xcash._frombytes.c")
-    qhasmToC("ge_p3_to_cached.c", "d2.h", "ge.xcash._p3_to_cached.c")
+    qhasmToC("ge_add.c", "ge_add.h", "ge.rapidly._add.c")
+    qhasmToC("ge_madd.c", "ge_madd.h", "ge.rapidly._madd.c")
+    qhasmToC("ge_sub.c", "ge_sub.h", "ge.rapidly._sub.c")
+    qhasmToC("ge_msub.c", "ge_msub.h", "ge.rapidly._msub.c")
+    qhasmToC("ge_p2_dbl.c", "ge_p2_dbl.h", "ge.rapidly._p2_dbl.c")
+    qhasmToC("ge_frombytes.c", "d.h", "ge.rapidly._frombytes.c")
+    qhasmToC("ge.rapidly._frombytes.c", "sqrtm1.h", "ge.rapidly._frombytes.c")
+    qhasmToC("ge_p3_to_cached.c", "d2.h", "ge.rapidly._p3_to_cached.c")
 
 
 
@@ -205,11 +205,11 @@ if a == "m":
     #note, base2.h is a large file!
     #also in ge_scalarmult_base ge_precomp base needs base.h included
 
-    qhasmToC("ge_double_scalarmult.c", "base2.h", "ge.xcash._double_scalarmult.c")
-    qhasmToC("ge_scalarmult_base.c", "base.h", "ge.xcash._scalarmult_base.c")
-    #qhasmToC("ge.xcash._scalarmult_base.c", "base.h", "ge.xcash._scalarmult_base.c")
-    os.system("sed -i 's/ cmov/ ge_precomp_cmov/g' ge.xcash._scalarmult_base.c")
-    os.system("cat ge.xcash.*.c | grep -v '^#include' > ge.xcash.c")
+    qhasmToC("ge_double_scalarmult.c", "base2.h", "ge.rapidly._double_scalarmult.c")
+    qhasmToC("ge_scalarmult_base.c", "base.h", "ge.rapidly._scalarmult_base.c")
+    #qhasmToC("ge.rapidly._scalarmult_base.c", "base.h", "ge.rapidly._scalarmult_base.c")
+    os.system("sed -i 's/ cmov/ ge_precomp_cmov/g' ge.rapidly._scalarmult_base.c")
+    os.system("cat ge.rapidly.*.c | grep -v '^#include' > ge.rapidly.c")
 
 
     print("making crypto-ops.c")
@@ -217,30 +217,30 @@ if a == "m":
     #sqrtm1 things
 
     #comments
-    with open("fe.xcash.comments", "w") as text_file:
+    with open("fe.rapidly.comments", "w") as text_file:
             text_file.write(fe_comments)
-    with open("ge.xcash.comments", "w") as text_file:
+    with open("ge.rapidly.comments", "w") as text_file:
             text_file.write(ge_comments)
-    with open("sc.xcash.comments", "w") as text_file:
+    with open("sc.rapidly.comments", "w") as text_file:
             text_file.write(sc_comments)
-    with open("xmr.xcash.comments", "w") as text_file:
+    with open("xmr.rapidly.comments", "w") as text_file:
             text_file.write(xmr_comments)
-    with open("xmr.xcash.predeclarations", "w") as text_file:
+    with open("xmr.rapidly.predeclarations", "w") as text_file:
             text_file.write(predeclarations)
 
 
     #license
-    with open("xcash.license", "w") as text_file:
+    with open("rapidly.license", "w") as text_file:
             text_file.write(license)
 
     #crypto-ops.c includes
-    with open("crypto-ops.xcash.includes", "w") as text_file:
+    with open("crypto-ops.rapidly.includes", "w") as text_file:
         text_file.write(crypto_ops_includes)
 
     #note you may have duplicates of load_3, load_4 and possibly some other functions ... 
-    os.system("cat xcash.license crypto-ops.xcash.includes xmr.xcash.predeclarations fe.xcash.comments fe.xcash.c sc.xcash.comments sc.xcash.c ge.xcash.comments ge.xcash.c xmr.xcash.comments xmrSpecificOld.c > crypto-ops.c")
+    os.system("cat rapidly.license crypto-ops.rapidly.includes xmr.rapidly.predeclarations fe.rapidly.comments fe.rapidly.c sc.rapidly.comments sc.rapidly.c ge.rapidly.comments ge.rapidly.c xmr.rapidly.comments xmrSpecificOld.c > crypto-ops.c")
 
-    #xcash specific header files
+    #rapidly specific header files
     #print("making crypto-ops-tmp.h")
     #os.system("cat fe.h ge.h sc.h |grep -v crypto_sign_ed25519 |grep -v fe.h > crypto-ops-tmp.h")
     #we'll just use the old header crypto-ops.h
@@ -252,10 +252,10 @@ if a == "m":
     os.system("sed -i 's/crypto_uint64/uint64_t/g' crypto-ops.c")
 
     #cleaning up 
-    os.system("rm *xcash*")
+    os.system("rm *rapidly*")
 
-    #xcash specific c files
+    #rapidly specific c files
 if a == "c":
     #turn the directory back into ref10
-    os.system("rm *xcash*")
+    os.system("rm *rapidly*")
     os.system("rm crypto-ops.c")

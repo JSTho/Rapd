@@ -108,8 +108,8 @@ using namespace std;
 using namespace crypto;
 using namespace cryptonote;
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "wallet.wallet2"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "wallet.wallet2"
 
 // used to choose when to stop adding outputs to a tx
 #define APPROXIMATE_INPUT_BYTES 80
@@ -119,12 +119,12 @@ using namespace cryptonote;
 
 // (versions 6, 6 and 3: the sets carry the network tax of the proof of stake era, with fields that the binary forms of
 // the versions before do not have)
-#define UNSIGNED_TX_PREFIX "X-CASH unsigned tx set\006"
-#define SIGNED_TX_PREFIX "X-CASH signed tx set\006"
-#define MULTISIG_UNSIGNED_TX_PREFIX "X-CASH multisig unsigned tx set\003"
+#define UNSIGNED_TX_PREFIX "Rapidly unsigned tx set\006"
+#define SIGNED_TX_PREFIX "Rapidly signed tx set\006"
+#define MULTISIG_UNSIGNED_TX_PREFIX "Rapidly multisig unsigned tx set\003"
 
 #define RECENT_OUTPUT_RATIO (0.5) // 50% of outputs are from the recent zone
-#define RECENT_OUTPUT_DAYS (1.8) // last 1.8 day makes up the recent zone (taken from xcashlink.pdf, Miller et al)
+#define RECENT_OUTPUT_DAYS (1.8) // last 1.8 day makes up the recent zone (taken from Miller et al., An Empirical Analysis of Linkability in the Monero Blockchain)
 #define RECENT_OUTPUT_ZONE ((time_t)(RECENT_OUTPUT_DAYS * 86400))
 #define RECENT_OUTPUT_BLOCKS (RECENT_OUTPUT_DAYS * 720)
 
@@ -135,11 +135,11 @@ using namespace cryptonote;
 #define SUBADDRESS_LOOKAHEAD_MAJOR 50
 #define SUBADDRESS_LOOKAHEAD_MINOR 200
 
-#define KEY_IMAGE_EXPORT_FILE_MAGIC "X-CASH key image export\003"
+#define KEY_IMAGE_EXPORT_FILE_MAGIC "Rapidly key image export\003"
 
-#define MULTISIG_EXPORT_FILE_MAGIC "X-CASH multisig export\001"
+#define MULTISIG_EXPORT_FILE_MAGIC "Rapidly multisig export\001"
 
-#define OUTPUT_EXPORT_FILE_MAGIC "X-CASH output export\004"
+#define OUTPUT_EXPORT_FILE_MAGIC "Rapidly output export\004"
 
 #define SEGREGATION_FORK_HEIGHT 99999999
 #define TESTNET_SEGREGATION_FORK_HEIGHT 99999999
@@ -162,7 +162,7 @@ using namespace cryptonote;
 
 static const std::string MULTISIG_SIGNATURE_MAGIC = "SigMultisigPkV1";
 
-static const std::string ASCII_OUTPUT_MAGIC = "MoneroAsciiDataV1";
+static const std::string ASCII_OUTPUT_MAGIC = "RapidlyAsciiDataV1";
 
 static const std::string BACKGROUND_WALLET_SUFFIX = ".background";
 
@@ -174,7 +174,7 @@ namespace
   std::string get_default_ringdb_path()
   {
     boost::filesystem::path dir = tools::get_default_data_dir();
-    // remove .bitxcash, replace with .shared-ringdb
+    // remove .rapidly, replace with .shared-ringdb
     dir = dir.remove_filename();
     dir /= ".shared-ringdb";
     return dir.string();
@@ -188,7 +188,7 @@ namespace
     CHECK_AND_ASSERT_THROW_MES(tx.use_rct, "Multisig transaction is not a RingCT transaction");
   }
 
-  // Multisig tx secret keys, made as Monero's multisig tx builder makes them (edcc09455, with the wipe fix of
+  // Multisig tx secret keys, made as upstream's multisig tx builder makes them (edcc09455, with the wipe fix of
   // 96cdcb9cf): a hash chain from a seed made of the proposer's entropy and the key images of the inputs. A
   // multisig transaction that is mined spends key images no other one can, so its output keys are new.
   void make_tx_secret_key_seed(const crypto::secret_key& tx_secret_key_entropy,
@@ -262,7 +262,7 @@ namespace
     return true;
   }
 
-  // the sources are taken in the order Monero's builder sorts them in before making the seed
+  // the sources are taken in the order upstream's builder sorts them in before making the seed
   void make_multisig_tx_secret_keys(const crypto::secret_key &tx_secret_key_entropy,
     std::vector<cryptonote::tx_source_entry> sources,
     const size_t num_additional_tx_keys,
@@ -1068,7 +1068,7 @@ uint64_t get_outgoing_amount(const cryptonote::transaction &tx, const uint64_t a
   return tx.version == 1 ? get_outs_money_amount(tx) : (amount_spent - tx.rct_signatures.txnFee);
 }
 
-// An XCash public transaction carries four nonces in its extra: "|<transaction key>|", "|SigV1<signature of
+// A Rapd public transaction carries four nonces in its extra: "|<transaction key>|", "|SigV1<signature of
 // that key by the sender's spend key>|" and "|<address>|" for each of its two destinations
 // (cryptonote::construct_tx_with_tx_key). Takes them out of an extra and returns true when exactly this set is
 // there, and leaves the extra as it is otherwise.
@@ -1082,7 +1082,7 @@ bool remove_public_tx_data(std::vector<uint8_t> &extra)
     data.push_back(nonce);
     return false;
   });
-  static const std::string signature_start = std::string("|") + XCASH_SIGN_DATA_PREFIX;
+  static const std::string signature_start = std::string("|") + RAPIDLY_SIGN_DATA_PREFIX;
   if (!r || data.size() != 4 || data[0].size() != sizeof(crypto::secret_key) + 2 || data[1].compare(0, signature_start.size(), signature_start) != 0)
     return false;
   extra = std::move(rest);
@@ -1179,7 +1179,7 @@ gamma_picker::gamma_picker(const std::vector<uint64_t> &rct_offsets, double shap
   THROW_WALLET_EXCEPTION_IF(num_rct_outputs == 0, error::wallet_internal_error, "No rct outputs");
 
   // A spend age is turned into a number of outputs with the rate at which outputs came in the last
-  // year. XCash's blocks took five minutes; Rapd's proof of stake blocks take a slot each, so the
+  // year. The blocks of the old consensus took five minutes; Rapd's proof of stake blocks take a slot each, so the
   // rate of the proof of stake blocks and the rate of the blocks before them are worked out apart.
   // (Without proof of stake blocks this is the rate over a year of five minute blocks, as before.)
   const uint64_t year = 86400 * 365;
@@ -1225,7 +1225,7 @@ uint64_t gamma_picker::pick()
     // 'current_num_outputs - n', then randomly select an output from the block where that output appears.
     // Source code to paper: https://github.com/maltemoeser/moneropaper
     //
-    // Due to the 'default spendable age' mechanic in Monero, 'current_num_outputs' only contains
+    // Due to the 'default spendable age' mechanic in Rapidly, 'current_num_outputs' only contains
     // currently *unlocked* outputs, which means the earliest output that can be selected is not at the chain tip!
     // Therefore, we must offset 'x' so it matches up with the timing of the outputs being considered. We do
     // this by saying if 'x` equals the expected age of the first unlocked output (compared to the current
@@ -2464,8 +2464,8 @@ void wallet2::scan_output(const cryptonote::transaction &tx, bool miner_tx, cons
     if (!m_encrypt_keys_after_refresh && !m_processing_background_cache)
     {
       boost::optional<epee::wipeable_string> pwd = m_callback->on_get_password(pool ? "output found in pool" : "output received");
-      THROW_WALLET_EXCEPTION_IF(!pwd, error::password_needed, tr("Password is needed to compute key image for incoming xcash"));
-      THROW_WALLET_EXCEPTION_IF(!verify_password(*pwd), error::password_needed, tr("Invalid password: password is needed to compute key image for incoming xcash"));
+      THROW_WALLET_EXCEPTION_IF(!pwd, error::password_needed, tr("Password is needed to compute key image for incoming Rapd"));
+      THROW_WALLET_EXCEPTION_IF(!verify_password(*pwd), error::password_needed, tr("Invalid password: password is needed to compute key image for incoming Rapd"));
       m_encrypt_keys_after_refresh.reset(new wallet_keys_unlocker(*this, &*pwd));
     }
   }
@@ -4752,7 +4752,7 @@ bool wallet2::get_rct_distribution(uint64_t &start_height, std::vector<uint64_t>
   m_daemon_rpc_mutex.unlock();
   if (!r)
   {
-    // The daemon of the original XCash software has no binary call for this, only the JSON RPC one.
+    // The upstream daemon has no binary call for this, only the JSON RPC one.
     // The reply is asked as plain numbers: a binary field inside a JSON reply is not read the same
     // way by every build.
     MDEBUG("No binary output distribution call, asking through JSON RPC");
@@ -10484,7 +10484,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
         "bug: we did not update req.outputs/secret_picking_order in tandem");
 
     // List all requested outputs to debug log
-    if (ELPP->vRegistry()->allowed(el::Level::Debug, XCASH_DEFAULT_LOG_CATEGORY))
+    if (ELPP->vRegistry()->allowed(el::Level::Debug, RAPIDLY_DEFAULT_LOG_CATEGORY))
     {
       std::map<uint64_t, std::set<uint64_t>> outs;
       for (const auto &i: req.outputs)
@@ -14390,13 +14390,13 @@ std::string wallet2::sign(const std::string &data, cryptonote::subaddress_index 
     secret_key_to_public_key(skey, pkey);
   }
   crypto::generate_signature(hash, pkey, skey, signature);
-  return std::string(XCASH_SIGN_DATA_PREFIX) + tools::base58::encode(std::string((const char *)&signature, sizeof(signature)));
+  return std::string(RAPIDLY_SIGN_DATA_PREFIX) + tools::base58::encode(std::string((const char *)&signature, sizeof(signature)));
 }
 
 bool wallet2::verify(const std::string &data, const cryptonote::account_public_address &address, const std::string &signature) const
 {
-  const size_t header_len = sizeof(XCASH_SIGN_DATA_PREFIX)-1;
-  if (signature.size() < header_len || signature.substr(0, header_len) != XCASH_SIGN_DATA_PREFIX) {
+  const size_t header_len = sizeof(RAPIDLY_SIGN_DATA_PREFIX)-1;
+  if (signature.size() < header_len || signature.substr(0, header_len) != RAPIDLY_SIGN_DATA_PREFIX) {
     LOG_PRINT_L0("Signature header check error");
     return false;
   }
@@ -16279,7 +16279,7 @@ std::string wallet2::make_uri(const std::string &address, const std::string &pay
     return std::string();
   }
 
-  std::string uri = "xcash:" + address;
+  std::string uri = "rapd:" + address;
   unsigned int n_fields = 0;
 
   if (!payment_id.empty())
@@ -16328,13 +16328,13 @@ bool wallet2::parse_uri(const std::string &uri,
 //----------------------------------------------------------------------------------------------------
 bool wallet2::parse_uri_impl(const std::string &uri, const cryptonote::network_type nettype, std::string &address, std::string &payment_id, uint64_t &amount, std::string &tx_description, std::string &recipient_name, std::vector<std::string> &unknown_parameters, std::string &error)
 {
-  if (uri.substr(0, sizeof("xcash:")-1) != "xcash:")
+  if (uri.substr(0, sizeof("rapd:")-1) != "rapd:")
   {
-    error = std::string("URI has wrong scheme (expected \"xcash:\"): ") + uri;
+    error = std::string("URI has wrong scheme (expected \"rapd:\"): ") + uri;
     return false;
   }
 
-  std::string remainder = uri.substr(sizeof("xcash:")-1);
+  std::string remainder = uri.substr(sizeof("rapd:")-1);
   const char *ptr = strchr(remainder.c_str(), '?');
   address = ptr ? remainder.substr(0, ptr-remainder.c_str()) : remainder;
 
@@ -16612,7 +16612,7 @@ mms::multisig_wallet_state wallet2::get_multisig_wallet_state() const
   state.num_transfer_details = m_transfers.size();
   if (state.multisig)
   {
-    THROW_WALLET_EXCEPTION_IF(!m_original_keys_available, error::wallet_internal_error, "MMS use not possible because own original X-CASH address not available");
+    THROW_WALLET_EXCEPTION_IF(!m_original_keys_available, error::wallet_internal_error, "MMS use not possible because own original Rapd address not available");
     state.address = m_original_address;
     state.view_secret_key = m_original_view_secret_key;
   }

@@ -2,8 +2,8 @@
 
 DIR=$(realpath $(dirname $0))
 
-echo "Checking xcashd..."
-xcashd=""
+echo "Checking rapidlyd..."
+rapidlyd=""
 for dir in \
   . \
   "$DIR" \
@@ -15,20 +15,20 @@ for dir in \
   "$DIR/build/Windows/master/release/bin" \
   "$DIR/../../build/Windows/master/release/bin"
 do
-  if test -x "$dir/xcashd"
+  if test -x "$dir/rapidlyd"
   then
-    xcashd="$dir/xcashd"
+    rapidlyd="$dir/rapidlyd"
     break
   fi
 done
-if test -z "$xcashd"
+if test -z "$rapidlyd"
 then
-  echo "xcashd not found"
+  echo "rapidlyd not found"
   exit 1
 fi
-echo "Found: $xcashd"
+echo "Found: $rapidlyd"
 
-TORDIR="$DIR/xcash-over-tor"
+TORDIR="$DIR/rapidly-over-tor"
 TORRC="$TORDIR/torrc"
 HOSTNAMEFILE="$TORDIR/hostname"
 echo "Creating configuration..."
@@ -64,16 +64,16 @@ then
   exit 1
 fi
 
-echo "Starting xcashd..."
+echo "Starting rapidlyd..."
 HOSTNAME=$(cat "$HOSTNAMEFILE")
-"$xcashd" \
+"$rapidlyd" \
   --anonymous-inbound "$HOSTNAME":18083,127.0.0.1:18083,25 --tx-proxy tor,127.0.0.1:9050,10 \
   --detach
 ready=0
 for i in `seq 10`
 do
   sleep 1
-  status=$("$xcashd" status)
+  status=$("$rapidlyd" status)
   echo "$status" | grep -q "Height:"
   if test $? = 0
   then
@@ -83,8 +83,8 @@ do
 done
 if test "$ready" = 0
 then
-  echo "Error starting xcashd"
-  tail -n 400 "$HOME/.X-CASH/X-CASH.log" | grep -Ev stacktrace\|"Error: Couldn't connect to daemon:"\|"src/daemon/main.cpp:.*X-CASH\ \'" | tail -n 20
+  echo "Error starting rapidlyd"
+  tail -n 400 "$HOME/.Rapidly/Rapidly.log" | grep -Ev stacktrace\|"Error: Couldn't connect to daemon:"\|"src/daemon/main.cpp:.*Rapidly\ \'" | tail -n 20
   exit 1
 fi
 

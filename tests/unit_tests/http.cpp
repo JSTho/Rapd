@@ -767,7 +767,7 @@ TEST(HTTP_Server_Auth, Algorithms)
   for (const auto& challenge : parsed)
   {
     EXPECT_STREQ(u8"auth", challenge.at(u8"qop").c_str()); // RFC 7616: qop MUST be used
-    EXPECT_STREQ(u8"xcash-rpc", challenge.at(u8"realm").c_str());
+    EXPECT_STREQ(u8"rapidly-rpc", challenge.at(u8"realm").c_str());
     EXPECT_EQ(24u, challenge.at(u8"nonce").size());
     EXPECT_STREQ(u8"false", challenge.at(u8"stale").c_str());
   }
@@ -790,7 +790,7 @@ TEST(HTTP_Server_Auth, DisableMD5_Algorithms)
   for (const auto& challenge : parsed)
   {
     EXPECT_STREQ(u8"auth", challenge.at(u8"qop").c_str());
-    EXPECT_STREQ(u8"xcash-rpc", challenge.at(u8"realm").c_str());
+    EXPECT_STREQ(u8"rapidly-rpc", challenge.at(u8"realm").c_str());
     EXPECT_EQ(24u, challenge.at(u8"nonce").size());
     EXPECT_STREQ(u8"false", challenge.at(u8"stale").c_str());
   }

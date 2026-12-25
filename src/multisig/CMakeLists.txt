@@ -34,12 +34,12 @@ set(multisig_sources
 
 set(multisig_headers)
 
-xcash_find_all_headers(multisig_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(multisig_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(multisig
+rapidly_private_headers(multisig
   ${multisig_private_headers})
 
-xcash_add_library(multisig
+rapidly_add_library(multisig
   ${multisig_sources}
   ${multisig_headers}
   ${multisig_private_headers})

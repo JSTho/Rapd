@@ -36,8 +36,8 @@
 
 #include "easylogging++.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "default"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "default"
 
 #define MAX_LOG_FILE_SIZE 104850000 // 100 MB - 7600 bytes
 #define MAX_LOG_FILES 10
@@ -46,19 +46,19 @@
 // other locks, and code holding those locks may itself log (deadlock otherwise).
 // When the level is disabled the expression is not evaluated at all, so a log
 // statement must not be relied on for side effects.
-#define XCASH_LOG_WRITE(level,cat,color,action,x) \
+#define RAPIDLY_LOG_WRITE(level,cat,color,action,x) \
   do { \
     if (el::Loggers::allowed(level, cat)) { \
-      std::stringstream xcash_log_ss_; \
-      xcash_log_ss_ << x; \
-      el::base::Writer(level, color, __FILE__, __LINE__, ELPP_FUNC, action).construct(1, cat) << xcash_log_ss_.str(); \
+      std::stringstream rapidly_log_ss_; \
+      rapidly_log_ss_ << x; \
+      el::base::Writer(level, color, __FILE__, __LINE__, ELPP_FUNC, action).construct(1, cat) << rapidly_log_ss_.str(); \
     } \
   } while (0)
 
-#define MCLOG_TYPE(level, cat, color, type, x) XCASH_LOG_WRITE(level,cat,color,type,x)
+#define MCLOG_TYPE(level, cat, color, type, x) RAPIDLY_LOG_WRITE(level,cat,color,type,x)
 
-#define MCLOG(level, cat, color, x) XCASH_LOG_WRITE(level,cat,color,el::base::DispatchAction::NormalLog,x)
-#define MCLOG_FILE(level, cat, x) XCASH_LOG_WRITE(level,cat,el::Color::Default,el::base::DispatchAction::FileOnlyLog,x)
+#define MCLOG(level, cat, color, x) RAPIDLY_LOG_WRITE(level,cat,color,el::base::DispatchAction::NormalLog,x)
+#define MCLOG_FILE(level, cat, x) RAPIDLY_LOG_WRITE(level,cat,el::Color::Default,el::base::DispatchAction::FileOnlyLog,x)
 
 #define MCFATAL(cat,x) MCLOG(el::Level::Fatal,cat, el::Color::Default, x)
 #define MCERROR(cat,x) MCLOG(el::Level::Error,cat, el::Color::Default, x)
@@ -75,20 +75,20 @@
 #define MCLOG_MAGENTA(level,cat,x) MCLOG_COLOR(level,cat,el::Color::Magenta,x)
 #define MCLOG_CYAN(level,cat,x) MCLOG_COLOR(level,cat,el::Color::Cyan,x)
 
-#define MLOG_RED(level,x) MCLOG_RED(level,XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MLOG_GREEN(level,x) MCLOG_GREEN(level,XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MLOG_YELLOW(level,x) MCLOG_YELLOW(level,XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MLOG_BLUE(level,x) MCLOG_BLUE(level,XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MLOG_MAGENTA(level,x) MCLOG_MAGENTA(level,XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MLOG_CYAN(level,x) MCLOG_CYAN(level,XCASH_DEFAULT_LOG_CATEGORY,x)
+#define MLOG_RED(level,x) MCLOG_RED(level,RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MLOG_GREEN(level,x) MCLOG_GREEN(level,RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MLOG_YELLOW(level,x) MCLOG_YELLOW(level,RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MLOG_BLUE(level,x) MCLOG_BLUE(level,RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MLOG_MAGENTA(level,x) MCLOG_MAGENTA(level,RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MLOG_CYAN(level,x) MCLOG_CYAN(level,RAPIDLY_DEFAULT_LOG_CATEGORY,x)
 
-#define MFATAL(x) MCFATAL(XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MERROR(x) MCERROR(XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MWARNING(x) MCWARNING(XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MINFO(x) MCINFO(XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MDEBUG(x) MCDEBUG(XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MTRACE(x) MCTRACE(XCASH_DEFAULT_LOG_CATEGORY,x)
-#define MLOG(level,x) MCLOG(level,XCASH_DEFAULT_LOG_CATEGORY,el::Color::Default,x)
+#define MFATAL(x) MCFATAL(RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MERROR(x) MCERROR(RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MWARNING(x) MCWARNING(RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MINFO(x) MCINFO(RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MDEBUG(x) MCDEBUG(RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MTRACE(x) MCTRACE(RAPIDLY_DEFAULT_LOG_CATEGORY,x)
+#define MLOG(level,x) MCLOG(level,RAPIDLY_DEFAULT_LOG_CATEGORY,el::Color::Default,x)
 
 #define MGINFO(x) MCINFO("global",x)
 #define MGINFO_RED(x) MCLOG_RED(el::Level::Info, "global",x)

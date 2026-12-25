@@ -6,7 +6,7 @@
 		"dockerfile": "Dockerfile"
 	},
 	"mounts": [
-  		"source=${localWorkspaceFolder}/../../docker/xcash-node/data,target=/data,type=bind"
+  		"source=${localWorkspaceFolder}/../../docker/rapidly-node/data,target=/data,type=bind"
 	],
 
 	"customizations": {

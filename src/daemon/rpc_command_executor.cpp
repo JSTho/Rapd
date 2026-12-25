@@ -54,8 +54,8 @@
 
 using boost::asio::ip::tcp;
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "daemon"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "daemon"
 
 namespace daemonize {
 
@@ -425,7 +425,7 @@ bool t_rpc_command_executor::show_status() {
   std::string fail_message = "Problem fetching info";
 
   hfreq.version = 0;
-  // The daemon has no miner and no mining status call (XCash removed both). Asking for the mining
+  // The daemon has no miner and no mining status call (upstream removed both). Asking for the mining
   // status made every "status" over RPC print an error first, and the console of a running daemon
   // print only that error and no status line.
   if (m_is_rpc)
@@ -1200,8 +1200,8 @@ bool t_rpc_command_executor::stop_daemon()
 //# ifdef _WIN32
 //    // Stop via service API
 //    // TODO - this is only temporary!  Get rid of hard-coded constants!
-//    bool ok = windows::stop_service("BitX-CASH Daemon");
-//    ok = windows::uninstall_service("BitX-CASH Daemon");
+//    bool ok = windows::stop_service("Rapidly Daemon");
+//    ok = windows::uninstall_service("Rapidly Daemon");
 //    //bool ok = windows::stop_service(SERVICE_NAME);
 //    //ok = windows::uninstall_service(SERVICE_NAME);
 //    if (ok)
@@ -1245,10 +1245,10 @@ bool t_rpc_command_executor::print_status()
   bool daemon_is_alive = m_rpc_client->check_connection();
 
   if(daemon_is_alive) {
-    tools::success_msg_writer() << "xcashd is running";
+    tools::success_msg_writer() << "rapidlyd is running";
   }
   else {
-    tools::fail_msg_writer() << "xcashd is NOT running";
+    tools::fail_msg_writer() << "rapidlyd is NOT running";
   }
 
   return true;

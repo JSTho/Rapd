@@ -38,11 +38,11 @@ set(daemon_sources
 
 set(daemon_headers)
 
-xcash_find_all_headers(daemon_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(daemon_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(daemon
+rapidly_private_headers(daemon
   ${daemon_private_headers})
-xcash_add_executable(daemon
+rapidly_add_executable(daemon
   ${daemon_sources}
   ${daemon_headers}
   ${daemon_private_headers})
@@ -70,5 +70,5 @@ target_link_libraries(daemon
     $<TARGET_NAME_IF_EXISTS:blocks>)
 set_property(TARGET daemon
   PROPERTY
-    OUTPUT_NAME "xcashd")
+    OUTPUT_NAME "rapidlyd")
 install(TARGETS daemon DESTINATION bin)

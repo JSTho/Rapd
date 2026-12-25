@@ -34,7 +34,7 @@
 TEST(rpc, is_version_string_valid)
 {
   using namespace cryptonote::rpc;
-  ASSERT_TRUE(is_version_string_valid(XCASH_VERSION));
+  ASSERT_TRUE(is_version_string_valid(RAPIDLY_VERSION));
   ASSERT_TRUE(is_version_string_valid("2.2.1"));
   ASSERT_TRUE(is_version_string_valid("2.2.1-release"));
   ASSERT_TRUE(is_version_string_valid("2.2.1-fe3f6a3e6"));

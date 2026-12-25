@@ -38,16 +38,16 @@ try:
 except:
   tests = DEFAULT_TESTS
 
-# a main offline xcashd, does most of the tests
-# an xcashd behind a proxy that refuses every connection (no test uses it here: it keeps the indexes as in Monero's suite)
-# two local online xcashds connected to each other
-# an offline xcashd with RPC login and a restricted RPC port
-N_XCASHDS = 5
+# a main offline rapidlyd, does most of the tests
+# a rapidlyd behind a proxy that refuses every connection (no test uses it here: it keeps the indexes as in upstream's suite)
+# two local online rapidlyds connected to each other
+# an offline rapidlyd with RPC login and a restricted RPC port
+N_RAPIDLYDS = 5
 
-# 4 wallets connected to the main offline xcashd
-# 1 wallet connected to the first local online xcashd
+# 4 wallets connected to the main offline rapidlyd
+# 1 wallet connected to the first local online rapidlyd
 # 1 offline wallet
-# 1 wallet with RPC login, connected to the xcashd with RPC login
+# 1 wallet with RPC login, connected to the rapidlyd with RPC login
 N_WALLETS = 7
 
 WALLET_DIRECTORY = builddir + "/functional-tests-directory"
@@ -55,16 +55,16 @@ FUNCTIONAL_TESTS_DIRECTORY = builddir + "/tests/functional_tests"
 # generateblocks submits the block template as it is, without searching for a nonce, so only difficulty 1 works
 DIFFICULTY = 1
 
-xcashd_base = [builddir + "/bin/xcashd", "--regtest", "--fixed-difficulty", str(DIFFICULTY), "--p2p-bind-port", "xcashd_p2p_port", "--rpc-bind-port", "xcashd_rpc_port", "--zmq-rpc-bind-port", "xcashd_zmq_port", "--zmq-pub", "xcashd_zmq_pub", "--non-interactive", "--disable-dns-checkpoints", "--rpc-ssl", "disabled", "--data-dir", "xcashd_data_dir", "--log-level", "1", "--rpc-max-connections-per-private-ip", "100", "--rpc-max-connections", "100"]
+rapidlyd_base = [builddir + "/bin/rapidlyd", "--regtest", "--fixed-difficulty", str(DIFFICULTY), "--p2p-bind-port", "rapidlyd_p2p_port", "--rpc-bind-port", "rapidlyd_rpc_port", "--zmq-rpc-bind-port", "rapidlyd_zmq_port", "--zmq-pub", "rapidlyd_zmq_pub", "--non-interactive", "--disable-dns-checkpoints", "--rpc-ssl", "disabled", "--data-dir", "rapidlyd_data_dir", "--log-level", "1", "--rpc-max-connections-per-private-ip", "100", "--rpc-max-connections", "100"]
 
-xcashd_extra = [
+rapidlyd_extra = [
   ["--offline", "--rpc-restricted-bind-port", "18580"],
   ["--proxy", "127.0.0.1:1", "--no-sync"],
   ["--add-exclusive-node", "127.0.0.1:18283"],
   ["--add-exclusive-node", "127.0.0.1:18282"],
   ["--rpc-login", "md5_lover:Z1ON0101", "--rpc-restricted-bind-port", "18194", "--disable-md5", "--offline"],
 ]
-wallet_base = [builddir + "/bin/xcash-wallet-rpc", "--wallet-dir", WALLET_DIRECTORY, "--rpc-bind-port", "wallet_port", "--rpc-ssl", "disabled", "--daemon-ssl", "disabled", "--log-level", "1"]
+wallet_base = [builddir + "/bin/rapidly-wallet-rpc", "--wallet-dir", WALLET_DIRECTORY, "--rpc-bind-port", "wallet_port", "--rpc-ssl", "disabled", "--daemon-ssl", "disabled", "--log-level", "1"]
 wallet_extra = [
   ["--daemon-port", "18180", "--disable-rpc-login"],
   ["--daemon-port", "18180", "--disable-rpc-login"],
@@ -82,11 +82,11 @@ processes = []
 outputs = []
 ports = []
 
-for i in range(N_XCASHDS):
-  command_lines.append([str(18180+i) if x == "xcashd_rpc_port" else str(18280+i) if x == "xcashd_p2p_port" else str(18380+i) if x == "xcashd_zmq_port" else "tcp://127.0.0.1:" + str(18480+i) if x == "xcashd_zmq_pub" else builddir + "/functional-tests-directory/xcashd" + str(i) if x == "xcashd_data_dir" else x for x in xcashd_base])
-  if i < len(xcashd_extra):
-    command_lines[-1] += xcashd_extra[i]
-  outputs.append(open(FUNCTIONAL_TESTS_DIRECTORY + '/xcashd' + str(i) + '.log', 'a+'))
+for i in range(N_RAPIDLYDS):
+  command_lines.append([str(18180+i) if x == "rapidlyd_rpc_port" else str(18280+i) if x == "rapidlyd_p2p_port" else str(18380+i) if x == "rapidlyd_zmq_port" else "tcp://127.0.0.1:" + str(18480+i) if x == "rapidlyd_zmq_pub" else builddir + "/functional-tests-directory/rapidlyd" + str(i) if x == "rapidlyd_data_dir" else x for x in rapidlyd_base])
+  if i < len(rapidlyd_extra):
+    command_lines[-1] += rapidlyd_extra[i]
+  outputs.append(open(FUNCTIONAL_TESTS_DIRECTORY + '/rapidlyd' + str(i) + '.log', 'a+'))
   ports.append(18180+i)
 
 for i in range(N_WALLETS):

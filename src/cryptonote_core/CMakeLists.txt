@@ -28,7 +28,7 @@
 
 set(cryptonote_core_sources
   blockchain.cpp
-  blockchain_xcash.cpp
+  blockchain_rapidly.cpp
   cryptonote_core.cpp
   tx_pool.cpp
   tx_sanity_check.cpp
@@ -42,11 +42,11 @@ set(cryptonote_core_sources
 
 set(cryptonote_core_headers)
 
-xcash_find_all_headers(cryptonote_core_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(cryptonote_core_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(cryptonote_core
+rapidly_private_headers(cryptonote_core
   ${cryptonote_core_private_headers})
-xcash_add_library(cryptonote_core
+rapidly_add_library(cryptonote_core
   ${cryptonote_core_sources}
   ${cryptonote_core_headers}
   ${cryptonote_core_private_headers})

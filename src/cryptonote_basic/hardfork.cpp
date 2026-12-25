@@ -34,8 +34,8 @@
 #include "hardfork.h"
 #include "scope_guard.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "hardfork"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "hardfork"
 
 using namespace cryptonote;
 

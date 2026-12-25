@@ -1,7 +1,0 @@
-XCASHD_USER="xcash"
-XCASHD_GROUP="xcash"
-
-XCASHD_DATA_DIR="/var/lib/xcash"
-XCASHD_CONFIG="/etc/xcashd.conf"
-
-XCASHD_OPTS="--data-dir ${XCASHD_DATA_DIR}"

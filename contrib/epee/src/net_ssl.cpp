@@ -45,14 +45,14 @@
 #include "net/net_utils_base.h"
 #include "file_io_utils.h" // to validate .crt and .key paths
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net.ssl"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net.ssl"
 
 
 #if BOOST_VERSION >= 107300
-  #define MONERO_HOSTNAME_VERIFY boost::asio::ssl::host_name_verification
+  #define RAPIDLY_HOSTNAME_VERIFY boost::asio::ssl::host_name_verification
 #else
-  #define MONERO_HOSTNAME_VERIFY boost::asio::ssl::rfc2818_verification
+  #define RAPIDLY_HOSTNAME_VERIFY boost::asio::ssl::rfc2818_verification
 #endif
 
 // openssl genrsa -out /tmp/KEY 4096
@@ -429,7 +429,7 @@ void ssl_options_t::configure(
       // preverified means it passed system or user CA check. System CA is never loaded
       // when fingerprints are whitelisted.
       const bool verified = preverified &&
-        (verification_host.empty() || MONERO_HOSTNAME_VERIFY(verification_host)(preverified, ctx));
+        (verification_host.empty() || RAPIDLY_HOSTNAME_VERIFY(verification_host)(preverified, ctx));
 
       if (!verified && !has_fingerprint(ctx))
       {

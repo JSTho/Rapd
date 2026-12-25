@@ -7,7 +7,7 @@
 
 #if defined(__linux__)
 TEST(is_hdd, rotational_drive) {
-  const char *hdd = std::getenv("MONERO_TEST_DEVICE_HDD");
+  const char *hdd = std::getenv("RAPIDLY_TEST_DEVICE_HDD");
   if (hdd == nullptr)
   {
     // Rapd's bundled gtest has no GTEST_SKIP
@@ -18,7 +18,7 @@ TEST(is_hdd, rotational_drive) {
 }
 
 TEST(is_hdd, ssd) {
-  const char *ssd = std::getenv("MONERO_TEST_DEVICE_SSD");
+  const char *ssd = std::getenv("RAPIDLY_TEST_DEVICE_SSD");
   if (ssd == nullptr)
   {
     // Rapd's bundled gtest has no GTEST_SKIP

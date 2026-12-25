@@ -43,8 +43,8 @@ extern "C"
 #include "crypto/crypto-ops.h"
 }
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "pos"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "pos"
 
 namespace cryptonote
 {

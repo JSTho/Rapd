@@ -44,7 +44,7 @@ namespace epee
     /*                                                                      */
     /************************************************************************/
     struct ps_limits_t { size_t n_objects; size_t n_fields; size_t n_strings; };
-    // peers: XCash syncs 100 blocks per request (Monero 20), so the string limit is raised accordingly
+    // peers: Rapidly syncs 100 blocks per request (its upstream 20), so the string limit is raised accordingly
     static const ps_limits_t default_levin_limits = { 8192, 16384, 16384 * 5 };
     static const ps_limits_t default_http_bin_limits = { 65536 * 3, 65536 * 3, 65536 * 3 };
 

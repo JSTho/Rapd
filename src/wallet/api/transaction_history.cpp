@@ -42,7 +42,7 @@
 
 using namespace epee;
 
-namespace XCash {
+namespace Rapidly {
 
 TransactionHistory::~TransactionHistory() {}
 

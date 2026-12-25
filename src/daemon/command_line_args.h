@@ -37,7 +37,7 @@
 
 namespace daemon_args
 {
-  std::string const WINDOWS_SERVICE_NAME = "X-CASH Daemon";
+  std::string const WINDOWS_SERVICE_NAME = "Rapidly Daemon";
 
   const command_line::arg_descriptor<std::string, false, true, 2> arg_config_file = {
     "config-file"
@@ -147,7 +147,7 @@ namespace daemon_args
   };
 
   // Temporary consensus flags (Phase 2)
-  // Uses existing DPoS parameters: arg_xcash_dpops_delegates_public_address and arg_xcash_dpops_delegates_secret_key
+  // Uses existing DPoS parameters: arg_rapidly_dpops_delegates_public_address and arg_rapidly_dpops_delegates_secret_key
   const command_line::arg_descriptor<bool> arg_temp_consensus_enabled = {
     "temp-consensus-enabled"
   , "Enable temporary leader-based consensus (for migration period)"

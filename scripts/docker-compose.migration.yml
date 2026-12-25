@@ -1,4 +1,4 @@
-# XCash Migration Network - 3 Node Testnet Cluster
+# Rapidly Migration Network - 3 Node Testnet Cluster
 # Usage:
 #   cp .env.example .env, and set the address and the key of node 1 in it
 #   mkdir -p data/seed1 data/seed2 data/seed3 && sudo chown 1000:1000 data/seed*   (the containers run as user id 1000)
@@ -15,10 +15,10 @@ services:
       args:
         BUILD_THREADS: ${BUILD_THREADS:-0}
         CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE:-Release}
-    container_name: xcash-migration-seed1
+    container_name: rapidly-migration-seed1
     hostname: seed1.xcash.testnet
     networks:
-      xcash-migration-net:
+      rapidly-migration-net:
         aliases:
           - seed1
           - seed1.xcash.testnet
@@ -29,7 +29,7 @@ services:
     volumes:
       - ${DATA_DIR}/seed1:/data
     command: >
-      xcashd
+      rapidlyd
       --testnet
       --data-dir=/data/bc
       --p2p-bind-ip=0.0.0.0
@@ -43,10 +43,10 @@ services:
       --non-interactive
       --confirm-external-bind
       --restricted-rpc
-      --log-file=/data/logs/xcash-daemon.log
+      --log-file=/data/logs/rapidly-daemon.log
       --log-level=0
-      --xcash-dpops-delegates-public-address=${NODE1_PUB_ADDR}
-      --xcash-dpops-delegates-secret-key=${NODE1_SEC_KEY}
+      --rapidly-dpops-delegates-public-address=${NODE1_PUB_ADDR}
+      --rapidly-dpops-delegates-secret-key=${NODE1_SEC_KEY}
       --temp-consensus-enabled
       --temp-consensus-leader
     restart: unless-stopped
@@ -64,10 +64,10 @@ services:
       args:
         BUILD_THREADS: ${BUILD_THREADS:-0}
         CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE:-Release}
-    container_name: xcash-migration-seed2
+    container_name: rapidly-migration-seed2
     hostname: seed2.xcash.testnet
     networks:
-      xcash-migration-net:
+      rapidly-migration-net:
         aliases:
           - seed2
           - seed2.xcash.testnet
@@ -78,7 +78,7 @@ services:
     volumes:
       - ${DATA_DIR}/seed2:/data
     command: >
-      xcashd
+      rapidlyd
       --testnet
       --data-dir=/data/bc
       --p2p-bind-ip=0.0.0.0
@@ -92,7 +92,7 @@ services:
       --non-interactive
       --confirm-external-bind
       --restricted-rpc
-      --log-file=/data/logs/xcash-daemon.log
+      --log-file=/data/logs/rapidly-daemon.log
       --log-level=0
       --add-priority-node=seed1.xcash.testnet:58280
       --temp-consensus-enabled
@@ -113,10 +113,10 @@ services:
       args:
         BUILD_THREADS: ${BUILD_THREADS:-0}
         CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE:-Release}
-    container_name: xcash-migration-seed3
+    container_name: rapidly-migration-seed3
     hostname: seed3.xcash.testnet
     networks:
-      xcash-migration-net:
+      rapidly-migration-net:
         aliases:
           - seed3
           - seed3.xcash.testnet
@@ -127,7 +127,7 @@ services:
     volumes:
       - ${DATA_DIR}/seed3:/data
     command: >
-      xcashd
+      rapidlyd
       --testnet
       --data-dir=/data/bc
       --p2p-bind-ip=0.0.0.0
@@ -141,7 +141,7 @@ services:
       --non-interactive
       --confirm-external-bind
       --restricted-rpc
-      --log-file=/data/logs/xcash-daemon.log
+      --log-file=/data/logs/rapidly-daemon.log
       --log-level=0
       --add-priority-node=seed1.xcash.testnet:58280
       --temp-consensus-enabled
@@ -157,6 +157,6 @@ services:
       start_period: 120s
 
 networks:
-  xcash-migration-net:
+  rapidly-migration-net:
     driver: bridge
-    name: xcash-migration-network
+    name: rapidly-migration-network

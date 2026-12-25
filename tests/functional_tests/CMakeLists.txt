@@ -37,7 +37,7 @@ set(functional_tests_sources
 set(functional_tests_headers
   transactions_flow_test.h)
 
-xcash_add_minimal_executable(functional_tests
+rapidly_add_minimal_executable(functional_tests
   ${functional_tests_sources}
   ${functional_tests_headers})
 target_link_libraries(functional_tests
@@ -52,7 +52,7 @@ target_link_libraries(functional_tests
     ${CMAKE_THREAD_LIBS_INIT}
     ${EXTRA_LIBRARIES})
 
-xcash_add_minimal_executable(cpu_power_test cpu_power_test.cpp)
+rapidly_add_minimal_executable(cpu_power_test cpu_power_test.cpp)
 
 find_package(Python3 REQUIRED)
 

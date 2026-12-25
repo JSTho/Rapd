@@ -215,7 +215,7 @@ TEST(get, next_version)
   }
 }
 
-// X-CASH has no update or fork warnings: the state is always Ready
+// Rapidly has no update or fork warnings: the state is always Ready
 TEST(states, Success)
 {
   TestDB db;

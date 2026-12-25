@@ -44,8 +44,8 @@ using namespace epee;
 
 using namespace boost::placeholders;
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "checkpoints"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "checkpoints"
 
 namespace cryptonote
 {
@@ -219,7 +219,7 @@ namespace cryptonote
   {
     std::vector<std::string> records;
 
-    // All four X-CASHPulse domains have DNSSEC on and valid
+    // All four RapidlyPulse domains have DNSSEC on and valid
     static const std::vector<std::string> dns_urls = { "checkpoints.xcashpulse.se"
 						     , "checkpoints.xcashpulse.org"
 						     , "checkpoints.xcashpulse.net"

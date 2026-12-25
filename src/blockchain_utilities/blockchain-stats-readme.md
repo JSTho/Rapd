@@ -1,19 +1,19 @@
-# X-CASH Blockchain Stats
+# Rapd Blockchain Stats
 
-X-CASH Blockchain Stats utility exports daily statistics for the X-CASH blockchain from creation through current state.
+Rapd Blockchain Stats utility exports daily statistics for the Rapd blockchain from creation through current state.
 
 ## Usage:
 
-See also the utility's help option. `xcash-blockchain-stats --help`
+See also the utility's help option. `rapidly-blockchain-stats --help`
 
 From the command line run:
 
-`$ xcash-blockchain-stats`
+`$ rapidly-blockchain-stats`
 
 This loads the existing blockchain and prints the results to the terminal. Default printed data includes Blocks per Day, Total Blocks, Transactions per Day, Total Transactions, Bytes per Day and Total Bytes. The format of the output is in tab delimited csv which is printed to the console. Redirecting or piping the output of the command allows for saving the output to a csv file or feeding your own script accordingly, i.e.:
 
-- `xcash-blockchain-stats > stats-$(date +'%Y-%m-%d').csv`
-- `xcash-blockchain-stats | save-to-database.sh`
+- `rapidly-blockchain-stats > stats-$(date +'%Y-%m-%d').csv`
+- `rapidly-blockchain-stats | save-to-database.sh`
 
 ### Options
 `--data-dir arg` 

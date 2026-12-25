@@ -53,8 +53,8 @@
 #include "common/stack_trace.h"
 #endif // STACK_TRACE
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "daemon"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "daemon"
 
 namespace po = boost::program_options;
 namespace bf = boost::filesystem;
@@ -171,7 +171,7 @@ void wipe_secret_key_from_argv(int argc, char const * argv[], const po::options_
     {
       continue;
     }
-    if (!option || option->long_name() != cryptonote::arg_xcash_dpops_delegates_secret_key.name)
+    if (!option || option->long_name() != cryptonote::arg_rapidly_dpops_delegates_secret_key.name)
       continue;
 
     char *value = separator ? separator + 1 : nullptr;
@@ -263,16 +263,16 @@ int main(int argc, char const * argv[])
 
     if (command_line::get_arg(vm, command_line::arg_help))
     {
-      std::cout << "X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")" << ENDL << ENDL;
+      std::cout << "Rapidly '" << RAPIDLY_RELEASE_NAME << "' (v" << RAPIDLY_VERSION_FULL << ")" << ENDL << ENDL;
       std::cout << "Usage: " + std::string{argv[0]} + " [options|settings] [daemon_command...]" << std::endl << std::endl;
       std::cout << visible_options << std::endl;
       return 0;
     }
 
-    // X-CASH Version
+    // Rapidly Version
     if (command_line::get_arg(vm, command_line::arg_version))
     {
-      std::cout << "X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")" << ENDL;
+      std::cout << "Rapidly '" << RAPIDLY_RELEASE_NAME << "' (v" << RAPIDLY_VERSION_FULL << ")" << ENDL;
       return 0;
     }
 
@@ -318,7 +318,7 @@ int main(int argc, char const * argv[])
     }
 
     // data_dir
-    //   default: e.g. ~/.bitxcash/ or ~/.bitxcash/testnet
+    //   default: e.g. ~/.rapidly/ or ~/.rapidly/testnet
     //   if data-dir argument given:
     //     absolute path
     //     relative path: relative to cwd
@@ -425,7 +425,7 @@ int main(int argc, char const * argv[])
       tools::set_max_concurrency(command_line::get_arg(vm, daemon_args::arg_max_concurrency));
 
     // logging is now set up
-    MGINFO("X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")");
+    MGINFO("Rapidly '" << RAPIDLY_RELEASE_NAME << "' (v" << RAPIDLY_VERSION_FULL << ")");
 
     // Calibrate perf timer on startup
     (void)tools::ticks_to_ns(0);

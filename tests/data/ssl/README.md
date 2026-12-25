@@ -10,5 +10,5 @@ context. They were generated with:
 ```sh
 openssl req -x509 -newkey rsa:4096 -sha256 -nodes \
   -keyout test.key -out test.crt -days 36500 \
-  -subj '/CN=monero-unit-tests.invalid'
+  -subj '/CN=rapidly-unit-tests.invalid'
 ```

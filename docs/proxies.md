@@ -86,10 +86,10 @@ This option be specified multiple times, but only once per network (see below).
 The format for `--tx-proxy` is
 `network,[socks5://[user:pass@]]host:port[,max_connections][,disable_noise]`.
 The proxy host can be an IP address or a hostname, such as `tor:9050` when Tor
-runs in another container on the same Docker network. `xcashd` resolves a
+runs in another container on the same Docker network. `rapidlyd` resolves a
 hostname using the system resolver at startup. If it resolves to multiple
-distinct addresses, `xcashd` rejects the option; use an IP address or a
-hostname with one address. Restart `xcashd` if the proxy container's address
+distinct addresses, `rapidlyd` rejects the option; use an IP address or a
+hostname with one address. Restart `rapidlyd` if the proxy container's address
 changes while it is running. Use an IP address if local DNS resolution of the
 proxy hostname is undesirable. Hidden-service peer names still resolve through
 the proxy.

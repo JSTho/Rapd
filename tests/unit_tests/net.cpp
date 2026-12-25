@@ -864,7 +864,7 @@ TEST(tor_address, valid)
     EXPECT_FALSE(address2.less(*address1));
     EXPECT_FALSE(address1->less(address2));
 
-    address2 = XCASH_UNWRAP(net::tor_address::make(std::string{v3_onion_2} + ":6545"));
+    address2 = RAPIDLY_UNWRAP(net::tor_address::make(std::string{v3_onion_2} + ":6545"));
 
     EXPECT_EQ(6545, address2.port());
     EXPECT_STREQ(v3_onion_2, address2.host_str());
@@ -881,7 +881,7 @@ TEST(tor_address, valid)
     EXPECT_FALSE(address2.less(*address1));
     EXPECT_TRUE(address1->less(address2));
 
-    net::tor_address address3 = XCASH_UNWRAP(net::tor_address::make(std::string{v3_onion} + ":", 65535));
+    net::tor_address address3 = RAPIDLY_UNWRAP(net::tor_address::make(std::string{v3_onion} + ":", 65535));
 
     EXPECT_EQ(65535, address3.port());
     EXPECT_STREQ(v3_onion, address3.host_str());
@@ -912,8 +912,8 @@ TEST(tor_address, valid)
 
 TEST(tor_address, generic_network_address)
 {
-    const epee::net_utils::network_address tor1{XCASH_UNWRAP(net::tor_address::make(v3_onion, 8080))};
-    const epee::net_utils::network_address tor2{XCASH_UNWRAP(net::tor_address::make(v3_onion, 8080))};
+    const epee::net_utils::network_address tor1{RAPIDLY_UNWRAP(net::tor_address::make(v3_onion, 8080))};
+    const epee::net_utils::network_address tor2{RAPIDLY_UNWRAP(net::tor_address::make(v3_onion, 8080))};
     const epee::net_utils::network_address ip{epee::net_utils::ipv4_network_address{100, 200}};
 
     EXPECT_EQ(tor1, tor2);
@@ -949,7 +949,7 @@ TEST(tor_address, epee_serializev_v3)
 {
     epee::byte_slice buffer{};
     {
-        test_command_tor command{XCASH_UNWRAP(net::tor_address::make(v3_onion, 10))};
+        test_command_tor command{RAPIDLY_UNWRAP(net::tor_address::make(v3_onion, 10))};
         EXPECT_FALSE(command.tor.is_unknown());
         EXPECT_NE(net::tor_address{}, command.tor);
         EXPECT_STREQ(v3_onion, command.tor.host_str());
@@ -1065,7 +1065,7 @@ TEST(tor_address, boost_serialize_v3)
 {
     std::string buffer{};
     {
-        const net::tor_address tor = XCASH_UNWRAP(net::tor_address::make(v3_onion, 10));
+        const net::tor_address tor = RAPIDLY_UNWRAP(net::tor_address::make(v3_onion, 10));
         EXPECT_FALSE(tor.is_unknown());
         EXPECT_NE(net::tor_address{}, tor);
         EXPECT_STREQ(v3_onion, tor.host_str());
@@ -1194,15 +1194,15 @@ TEST(i2p_address, invalid)
     EXPECT_TRUE(net::i2p_address::make(".i2p:").has_error());
 
     EXPECT_TRUE(net::i2p_address::make("m=nero.i2p").has_error());
-    EXPECT_TRUE(net::i2p_address::make("-monero.i2p").has_error());
+    EXPECT_TRUE(net::i2p_address::make("-rapidly.i2p").has_error());
     EXPECT_TRUE(net::i2p_address::make(std::string(net::i2p_name_max_length, 'a') + ".i2p").has_value());
     EXPECT_TRUE(net::i2p_address::make(std::string(net::i2p_name_max_length + 1, 'a') + ".i2p").has_error());
-    EXPECT_TRUE(net::i2p_address::make("monero-.i2p").has_error());
-    EXPECT_TRUE(net::i2p_address::make("a.-monero.i2p").has_error());
+    EXPECT_TRUE(net::i2p_address::make("rapidly-.i2p").has_error());
+    EXPECT_TRUE(net::i2p_address::make("a.-rapidly.i2p").has_error());
     EXPECT_TRUE(net::i2p_address::make("m..ero.i2p").has_error());
     EXPECT_TRUE(net::i2p_address::make("m..ero.b32.i2p.i2p").has_error());
-    EXPECT_TRUE(net::i2p_address::make("monero.i2p-").has_error());
-    EXPECT_TRUE(net::i2p_address::make("monero..i2p").has_error());
+    EXPECT_TRUE(net::i2p_address::make("rapidly.i2p-").has_error());
+    EXPECT_TRUE(net::i2p_address::make("rapidly..i2p").has_error());
     EXPECT_TRUE(net::i2p_address::make("a-.b.i2p").has_error());
     EXPECT_TRUE(net::i2p_address::make("a.-b.i2p").has_error());
     EXPECT_TRUE(net::i2p_address::make("a--b.i2p").has_error());
@@ -1285,7 +1285,7 @@ TEST(i2p_address, valid_b32)
     EXPECT_FALSE(address2.less(*address1));
     EXPECT_FALSE(address1->less(address2));
 
-    address2 = XCASH_UNWRAP(net::i2p_address::make(std::string{b32_i2p_2} + ":6545"));
+    address2 = RAPIDLY_UNWRAP(net::i2p_address::make(std::string{b32_i2p_2} + ":6545"));
 
     EXPECT_EQ(1u, address2.port());
     EXPECT_STREQ(b32_i2p_2, address2.host_str());
@@ -1302,7 +1302,7 @@ TEST(i2p_address, valid_b32)
     EXPECT_FALSE(address2.less(*address1));
     EXPECT_TRUE(address1->less(address2));
 
-    net::i2p_address address3 = XCASH_UNWRAP(net::i2p_address::make(std::string{b32_i2p} + ":65535"));
+    net::i2p_address address3 = RAPIDLY_UNWRAP(net::i2p_address::make(std::string{b32_i2p} + ":65535"));
 
     EXPECT_EQ(1u, address3.port());
     EXPECT_STREQ(b32_i2p, address3.host_str());
@@ -1358,7 +1358,7 @@ TEST(i2p_address, valid_standard)
     EXPECT_FALSE(address2.less(*address1));
     EXPECT_FALSE(address1->less(address2));
 
-    address2 = XCASH_UNWRAP(net::i2p_address::make(std::string{standard_i2p_2} + ":6545"));
+    address2 = RAPIDLY_UNWRAP(net::i2p_address::make(std::string{standard_i2p_2} + ":6545"));
 
     EXPECT_EQ(1u, address2.port());
     EXPECT_STREQ(standard_i2p_2, address2.host_str());
@@ -1375,7 +1375,7 @@ TEST(i2p_address, valid_standard)
     EXPECT_FALSE(address1->less(address2));
     EXPECT_TRUE(address2.less(*address1));
 
-    net::i2p_address address3 = XCASH_UNWRAP(net::i2p_address::make(std::string{standard_i2p} + ":65535"));
+    net::i2p_address address3 = RAPIDLY_UNWRAP(net::i2p_address::make(std::string{standard_i2p} + ":65535"));
 
     EXPECT_EQ(1u, address3.port());
     EXPECT_STREQ(standard_i2p, address3.host_str());
@@ -1412,8 +1412,8 @@ TEST(i2p_address, valid_standard)
 
 TEST(i2p_address, generic_network_address)
 {
-    const epee::net_utils::network_address i2p1{XCASH_UNWRAP(net::i2p_address::make(b32_i2p))};
-    const epee::net_utils::network_address i2p2{XCASH_UNWRAP(net::i2p_address::make(b32_i2p))};
+    const epee::net_utils::network_address i2p1{RAPIDLY_UNWRAP(net::i2p_address::make(b32_i2p))};
+    const epee::net_utils::network_address i2p2{RAPIDLY_UNWRAP(net::i2p_address::make(b32_i2p))};
     const epee::net_utils::network_address ip{epee::net_utils::ipv4_network_address{100, 200}};
 
     EXPECT_EQ(i2p1, i2p2);
@@ -1432,8 +1432,8 @@ TEST(i2p_address, generic_network_address)
     EXPECT_TRUE(i2p2.is_blockable());
     EXPECT_TRUE(ip.is_blockable());
 
-    const epee::net_utils::network_address i2p1_standard{XCASH_UNWRAP(net::i2p_address::make(standard_i2p))};
-    const epee::net_utils::network_address i2p2_standard{XCASH_UNWRAP(net::i2p_address::make(standard_i2p))};
+    const epee::net_utils::network_address i2p1_standard{RAPIDLY_UNWRAP(net::i2p_address::make(standard_i2p))};
+    const epee::net_utils::network_address i2p2_standard{RAPIDLY_UNWRAP(net::i2p_address::make(standard_i2p))};
 
     EXPECT_EQ(i2p1_standard, i2p2_standard);
     EXPECT_NE(ip, i2p1_standard);
@@ -1465,7 +1465,7 @@ TEST(i2p_address, epee_serializev_b32)
 {
     epee::byte_slice buffer{};
     {
-        test_command_i2p command{XCASH_UNWRAP(net::i2p_address::make(b32_i2p))};
+        test_command_i2p command{RAPIDLY_UNWRAP(net::i2p_address::make(b32_i2p))};
         EXPECT_FALSE(command.i2p.is_unknown());
         EXPECT_NE(net::i2p_address{}, command.i2p);
         EXPECT_STREQ(b32_i2p, command.i2p.host_str());
@@ -1581,7 +1581,7 @@ TEST(i2p_address, boost_serialize_b32)
 {
     std::string buffer{};
     {
-        const net::i2p_address i2p = XCASH_UNWRAP(net::i2p_address::make(b32_i2p));
+        const net::i2p_address i2p = RAPIDLY_UNWRAP(net::i2p_address::make(b32_i2p));
         EXPECT_FALSE(i2p.is_unknown());
         EXPECT_NE(net::i2p_address{}, i2p);
         EXPECT_STREQ(b32_i2p, i2p.host_str());
@@ -3109,7 +3109,7 @@ TEST(zmq, error_codes)
     EXPECT_TRUE(
         []() -> expect<void>
         {
-            XCASH_ZMQ_CHECK(zmq_msg_send(nullptr, nullptr, 0));
+            RAPIDLY_ZMQ_CHECK(zmq_msg_send(nullptr, nullptr, 0));
             return success();
         }().matches(std::errc::not_a_socket)
     );
@@ -3117,7 +3117,7 @@ TEST(zmq, error_codes)
     bool thrown = false;
     try
     {
-        XCASH_ZMQ_THROW("stuff");
+        RAPIDLY_ZMQ_THROW("stuff");
     }
     catch (const std::system_error& e)
     {

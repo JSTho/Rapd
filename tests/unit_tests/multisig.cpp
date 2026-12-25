@@ -532,7 +532,7 @@ TEST(multisig, make_nofn_fast_setup_invalid)
 TEST(multisig, reload_after_intermediate_exchange)
 {
   const boost::filesystem::path test_dir = boost::filesystem::temp_directory_path() /
-    boost::filesystem::unique_path("xcash-multisig-%%%%-%%%%");
+    boost::filesystem::unique_path("rapidly-multisig-%%%%-%%%%");
   ASSERT_TRUE(boost::filesystem::create_directory(test_dir));
   struct test_dir_cleanup
   {
@@ -743,7 +743,7 @@ TEST(multisig, import_multisig_validation)
       header.append((const char *)&addr.m_view_public_key, sizeof(crypto::public_key));
       header.append((const char *)&header_signer, sizeof(crypto::public_key));
 
-      return std::string("X-CASH multisig export\001") + wallets[0].encrypt_with_view_secret_key(header + oss.str());
+      return std::string("Rapidly multisig export\001") + wallets[0].encrypt_with_view_secret_key(header + oss.str());
     };
 
   // well-formed info is accepted
@@ -827,7 +827,7 @@ TEST(multisig, import_multisig_validation_2_3)
       header.append((const char *)&addr.m_view_public_key, sizeof(crypto::public_key));
       header.append((const char *)&other_signer, sizeof(crypto::public_key));
 
-      return std::string("X-CASH multisig export\001") + wallets[0].encrypt_with_view_secret_key(header + oss.str());
+      return std::string("Rapidly multisig export\001") + wallets[0].encrypt_with_view_secret_key(header + oss.str());
     };
 
   // what export_multisig() writes is accepted

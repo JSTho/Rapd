@@ -1,6 +1,6 @@
-# Building Xcash Tech Core from Source
+# Building Rapidly Tech Core from Source
 
-This guide provides detailed instructions for building Xcash Tech Core on various platforms.
+This guide provides detailed instructions for building Rapidly Tech Core on various platforms.
 
 ## Platform Support
 
@@ -36,7 +36,7 @@ git clone https://github.com/JSTho/Rapd.git
 cd Rapd
 make release -j$(nproc)
 
-# Binaries in: build/release/bin/xcashd
+# Binaries in: build/release/bin/rapidlyd
 ```
 
 #### Static Build (Linux)
@@ -72,7 +72,7 @@ git clone https://github.com/JSTho/Rapd.git
 cd Rapd
 make release -j$(sysctl -n hw.ncpu)
 
-# Binaries in: build/release/bin/xcashd
+# Binaries in: build/release/bin/rapidlyd
 ```
 
 > **Note for M1/M2/M3/M4**: Native ARM64 build is automatically detected and optimized for Apple Silicon.
@@ -193,28 +193,28 @@ make -j$(nproc)
 
 ## Running the Daemon
 
-After building, the `xcashd` daemon binary will be in `build/release/bin/`.
+After building, the `rapidlyd` daemon binary will be in `build/release/bin/`.
 
 ### Basic Usage
 
 ```bash
 # Run in foreground
-./build/release/bin/xcashd
+./build/release/bin/rapidlyd
 
 # Run in background
-./build/release/bin/xcashd --detach --log-file xcashd.log
+./build/release/bin/rapidlyd --detach --log-file rapidlyd.log
 
 # Show all options
-./build/release/bin/xcashd --help
+./build/release/bin/rapidlyd --help
 ```
 
 ### Using Configuration File
 
-Create a configuration file (e.g., `xcashd.conf`):
+Create a configuration file (e.g., `rapidlyd.conf`):
 
 ```
-data-dir=/var/lib/xcash
-log-file=/var/log/xcash/xcashd.log
+data-dir=/var/lib/rapidly
+log-file=/var/log/rapidly/rapidlyd.log
 log-level=1
 max-concurrency=4
 ```
@@ -222,36 +222,36 @@ max-concurrency=4
 Run with configuration:
 
 ```bash
-./build/release/bin/xcashd --config-file xcashd.conf
+./build/release/bin/rapidlyd --config-file rapidlyd.conf
 ```
 
 ### SystemD Service (Linux)
 
 1. Copy the program and the service file:
 ```bash
-sudo cp build/release/bin/xcashd /usr/local/bin/
-sudo cp utils/systemd/xcashd.service /etc/systemd/system/
+sudo cp build/release/bin/rapidlyd /usr/local/bin/
+sudo cp utils/systemd/rapidlyd.service /etc/systemd/system/
 ```
 
-2. Copy configuration (the service file reads `/etc/xcash/xcashd.conf`):
+2. Copy configuration (the service file reads `/etc/rapidly/rapidlyd.conf`):
 ```bash
-sudo mkdir -p /etc/xcash
-sudo cp utils/conf/xcashd.conf /etc/xcash/
+sudo mkdir -p /etc/rapidly
+sudo cp utils/conf/rapidlyd.conf /etc/rapidly/
 ```
 
-3. Create xcash user:
+3. Create rapidly user:
 ```bash
-sudo useradd -r -s /bin/false xcash
-sudo mkdir -p /var/lib/xcash
-sudo chown xcash:xcash /var/lib/xcash
+sudo useradd -r -s /bin/false rapidly
+sudo mkdir -p /var/lib/rapidly
+sudo chown rapidly:rapidly /var/lib/rapidly
 ```
 
 4. Enable and start service:
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable xcashd
-sudo systemctl start xcashd
-sudo systemctl status xcashd
+sudo systemctl enable rapidlyd
+sudo systemctl start rapidlyd
+sudo systemctl status rapidlyd
 ```
 
 ## Verification
@@ -260,7 +260,7 @@ After building, verify the binaries:
 
 ```bash
 # Check version
-./build/release/bin/xcashd --version
+./build/release/bin/rapidlyd --version
 
 # Run basic tests
 make release-test
@@ -318,4 +318,4 @@ If you encounter build issues:
 ---
 
 **Last Updated**: December 2025  
-**Xcash Tech Core Version**: Migration Network Branch
+**Rapidly Tech Core Version**: Migration Network Branch

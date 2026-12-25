@@ -1,0 +1,35 @@
+#!/sbin/openrc-run
+
+name="Rapidly Daemon"
+description="Rapd cryptocurrency node"
+
+command="/usr/bin/rapidlyd"
+
+command_args="--non-interactive ${RAPIDLYD_OPTS}"
+if [ -n "${RAPIDLYD_CONFIG}" ] && [ -f "${RAPIDLYD_CONFIG}" ]; then
+    command_args="${command_args} --config-file ${RAPIDLYD_CONFIG}"
+fi
+
+command_user="${RAPIDLYD_USER}:${RAPIDLYD_GROUP}"
+
+supervisor="supervise-daemon"
+
+respawn_delay=10
+respawn_max=0
+
+depend() {
+    need net
+    use dns
+}
+
+start_pre() {
+    checkpath \
+        --directory \
+        --owner "${RAPIDLYD_USER}:${RAPIDLYD_GROUP}" \
+        --mode 0750 \
+        "${RAPIDLYD_DATA_DIR}"
+
+    if [ -n "${RAPIDLYD_CONFIG}" ] && [ ! -f "${RAPIDLYD_CONFIG}" ]; then
+        ewarn "Config file not found: ${RAPIDLYD_CONFIG}"
+    fi
+}

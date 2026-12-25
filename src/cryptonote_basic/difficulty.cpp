@@ -40,8 +40,8 @@
 #include "cryptonote_config.h"
 #include "difficulty.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "difficulty"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "difficulty"
 
 namespace cryptonote {
 

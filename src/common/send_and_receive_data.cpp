@@ -46,7 +46,7 @@ std::string send_and_receive_data(std::string IP_address,std::string data2, int 
 }
 
 
-namespace xcash_net {
+namespace rapidly_net {
 namespace {
 // The most that is read from one server while its reply has not ended. A reply to XCASH_GET_BLOCK_HASH
 // is a few hundred bytes; without a limit a server could make the daemon buffer whatever it sends
@@ -58,7 +58,7 @@ struct request_state {
     tcp::socket socket;
     boost::asio::steady_timer timer;
     boost::asio::streambuf reply_buffer;
-    XcashResult result;
+    RapidlyResult result;
     std::string message;
     bool done = false;      // the result of this request has been recorded
     unsigned step = 0;      // counts the time limits set so far
@@ -71,12 +71,12 @@ struct request_state {
 // Function to send a message and receive a reply from a single server asynchronously.
 // Every request records exactly one result and calls on_complete exactly once, whichever of its
 // steps ends it (name lookup, connection, write, read, or the time limit of one of the last three).
-void xcash_send_msg_async(
+void rapidly_send_msg_async(
     const std::string& server,
     const std::string& port,
     const std::string& message,
     boost::asio::io_context& io_context,
-    std::vector<XcashResult>* results,
+    std::vector<RapidlyResult>* results,
     std::function<void()> on_complete,
     const std::string& message_ender = "|END|"
 ) {
@@ -84,7 +84,7 @@ void xcash_send_msg_async(
     try {
         state = std::make_shared<request_state>(io_context);
     } catch (const std::exception& ex) {
-        XcashResult result;
+        RapidlyResult result;
         result.server_info = server + ":" + port;
         result.reply = "Error: " + std::string(ex.what());
         results->push_back(result);
@@ -181,15 +181,15 @@ void xcash_send_msg_async(
 }
 
 
-void xcash_send_multi_msg_async(
+void rapidly_send_multi_msg_async(
     const std::vector<std::string>& servers,
     const std::string& message,
-    std::vector<XcashResult>* results,
+    std::vector<RapidlyResult>* results,
     const std::string& message_ender = "|END|"
     ) {
     boost::asio::io_context io_context;
     std::size_t pending_operations = servers.size();
-    std::vector<XcashResult> all_results;
+    std::vector<RapidlyResult> all_results;
 
     if (servers.empty()) {
         std::cerr << "Error: No servers provided." << std::endl;
@@ -205,7 +205,7 @@ void xcash_send_multi_msg_async(
 
     // Start sending messages asynchronously
     for (const auto& server : servers) {
-        xcash_send_msg_async(server, "18283", message, io_context, &all_results, on_complete, message_ender);
+        rapidly_send_msg_async(server, "18283", message, io_context, &all_results, on_complete, message_ender);
     }
 
     // Returns when the last server has completed
@@ -255,8 +255,8 @@ std::vector<std::string> extract_block_verifiers_IP_address_list(const std::stri
 void get_block_hashes(std::size_t block_height, std::vector<std::string>& servers, std::vector<std::string>& hashes) {
     std::string message_str = "{\r\n \"message_settings\": \"XCASH_GET_BLOCK_HASH\",\r\n\"block_height\": " + std::to_string(block_height) + "\r\n}";
 
-    std::vector<XcashResult> results;
-    xcash_send_multi_msg_async(servers, message_str, &results);
+    std::vector<RapidlyResult> results;
+    rapidly_send_multi_msg_async(servers, message_str, &results);
 
     // Populate the cache with the results
     for (const auto& result : results) {
@@ -321,6 +321,6 @@ std::string get_current_block_verifiers_list() {
 }
 
 
-} // namespace xcash_net
+} // namespace rapidly_net
 
 

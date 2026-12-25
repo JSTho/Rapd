@@ -1,6 +1,6 @@
 # Validator proof of stake
 
-Rapd can replace the delegated proof of stake that it inherited from XCash with a proof of stake
+Rapd can replace the delegated proof of stake that it inherited from upstream with a proof of stake
 that follows Ethereum's consensus rules: validators stake coins, take turns in proposing blocks,
 vote on the chain every epoch, and are penalised or slashed for breaking the rules. One thing is
 not Ethereum's: the reward. A validator that does all its duties earns twice its stake per year.
@@ -135,7 +135,7 @@ validator is active, the node proposes the blocks of its slots and votes once pe
 ## Restarts
 
 About every five minutes a node stores the validators' state at a final checkpoint in
-`X-CASH_pos_state.bin`, beside its database. At a start it reads only the proof of stake blocks
+`Rapidly_pos_state.bin`, beside its database. At a start it reads only the proof of stake blocks
 after that state. The state has to be the one after a block that the database holds, by the
 block's own state root. Where it is not (another chain, blocks popped from below it, other rules,
 a damaged file) the node says why in its log and reads all proof of stake blocks again, which
@@ -327,7 +327,7 @@ background.
 
 ## For developers: test chains
 
-`xcashd --regtest --regtest-pos deposit_start_height=1` turns proof of stake on with small
+`rapidlyd --regtest --regtest-pos deposit_start_height=1` turns proof of stake on with small
 numbers: 4 second slots, 8 slots per epoch, 4 validators to start. Any rule can be set, for
 example `--regtest-pos deposit_start_height=1,seconds_per_slot=2`, also the tax's
 `tax_rate_per_trillion` (per second, in millionths of a millionth) and `tax_window_slots`. Add `--keep-fakechain` to keep
@@ -339,8 +339,8 @@ has passed the slots and epochs that they signed on the old one.
 
 A test chain's rules are not in its database. Once it holds proof of stake blocks, start the
 daemon with the same `--regtest-pos` value again. Without the option the daemon stops with an
-error and leaves the database as it is, and so does `xcash-blockchain-prune-known-spent-data`,
-which has no such option. `xcash-blockchain-import` takes `--regtest-pos` like the daemon.
+error and leaves the database as it is, and so does `rapidly-blockchain-prune-known-spent-data`,
+which has no such option. `rapidly-blockchain-import` takes `--regtest-pos` like the daemon.
 
 ## What this first version does not do
 

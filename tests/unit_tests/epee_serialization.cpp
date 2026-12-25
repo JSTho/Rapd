@@ -165,7 +165,7 @@ TEST(epee_json, escape_control_characters)
   using epee::misc_utils::parse::transform_to_escape_sequence;
 
   // control characters without a short escape are written as they are, and \v keeps its short
-  // escape: wallets of the original XCash software read binary fields in JSON replies with a
+  // escape: upstream wallets read binary fields in JSON replies with a
   // parser that does not know \u escapes
   EXPECT_EQ(transform_to_escape_sequence(std::string("\x01")), "\x01");
   EXPECT_EQ(transform_to_escape_sequence(std::string("\x07")), "\x07");

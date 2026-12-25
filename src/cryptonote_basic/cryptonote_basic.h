@@ -56,7 +56,7 @@ namespace cryptonote
   typedef std::vector<crypto::signature> ring_signature;
 
   // These are guaranteed ceilings for the entire chain. Some fork rules may limit some further.
-  // Monero derives them from its 1 MB CRYPTONOTE_MAX_TX_SIZE. XCash sets CRYPTONOTE_MAX_TX_SIZE to 1e9,
+  // Upstream derives them from its 1 MB CRYPTONOTE_MAX_TX_SIZE. Rapidly sets CRYPTONOTE_MAX_TX_SIZE to 1e9,
   // which would bound nothing, so they are derived from 4 MB instead (the key offset ceiling of 125000
   // used since the first round of fixes): each input, output and ring member takes at least 32 bytes,
   // and a block cannot hold a 4 MB tx unless the block size median grows past 2 MB.

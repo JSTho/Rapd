@@ -39,8 +39,8 @@
 #include <boost/mpl/assert.hpp>
 #include <boost/mpl/contains.hpp>
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "serialization"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "serialization"
 
 namespace epee
 {

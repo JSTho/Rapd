@@ -31,11 +31,11 @@ set(simplewallet_sources
 
 set(simplewallet_headers)
 
-xcash_find_all_headers(simplewallet_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(simplewallet_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(simplewallet
+rapidly_private_headers(simplewallet
   ${simplewallet_private_headers})
-xcash_add_executable(simplewallet
+rapidly_add_executable(simplewallet
   ${simplewallet_sources}
   ${simplewallet_headers}
   ${simplewallet_private_headers})
@@ -60,5 +60,5 @@ target_link_libraries(simplewallet
     ${EXTRA_LIBRARIES})
 set_property(TARGET simplewallet
   PROPERTY
-    OUTPUT_NAME "xcash-wallet-cli")
+    OUTPUT_NAME "rapidly-wallet-cli")
 install(TARGETS simplewallet DESTINATION bin)

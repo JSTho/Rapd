@@ -1,6 +1,6 @@
-# Anonymity Networks with Monero
+# Anonymity Networks with Rapidly
 
-Currently only Tor and I2P have been integrated into Monero. The usage of
+Currently only Tor and I2P have been integrated into Rapidly. The usage of
 these networks is still considered experimental - there are a few pessimistic
 cases where privacy is leaked. The design is intended to maximize privacy of
 the source of a transaction by broadcasting it over an anonymity network, while
@@ -10,7 +10,7 @@ relying on IPv4 for the remainder of messages to make surrounding node attacks
 
 ## Behavior
 
-When the `--proxy` flag is used, `xcashd` sends all external traffic via the
+When the `--proxy` flag is used, `rapidlyd` sends all external traffic via the
 proxy. This includes blockchain syncing and connections to other peers.
 However, it treats the proxy as the clearnet zone. It does not connect
 to hidden services over the proxy.
@@ -23,18 +23,18 @@ will only be sent to peers on anonymity networks. If an anonymity network is
 enabled but no peers over an anonymity network are available, an error is
 logged and the transaction is kept for future broadcasting over an anonymity
 network. The transaction will not be broadcast unless an anonymity connection
-is made or until `xcashd` is shutdown and restarted with only public
+is made or until `rapidlyd` is shutdown and restarted with only public
 connections enabled.
 
-Until the public network has such a transaction, `xcashd` tells only its own
+Until the public network has such a transaction, `rapidlyd` tells only its own
 users about it. Peers that ask for the transaction pool do not get it, the
 restricted RPC does not show it, and the daemon does not put it into its own
 blocks. This ends when a peer sends the transaction to the daemon. A wallet that
 uses a restricted RPC port does not see its own transaction in the pool of such
 a daemon until then.
 
-Anonymity networks can also be used with `xcash-wallet-cli` and
-`xcash-wallet-rpc` - the wallets will connect to a daemon through a proxy. The
+Anonymity networks can also be used with `rapidly-wallet-cli` and
+`rapidly-wallet-rpc` - the wallets will connect to a daemon through a proxy. The
 daemon must provide a hidden service for the RPC itself, which is separate from
 the hidden service for P2P connections.
 
@@ -51,12 +51,12 @@ with additional exclusive IPv4 address(es).
 
 ### Blockchain sync
 
-`xcashd` does not support synchronizing the blockchain over onion or I2P hidden services.
-You may sync the blockchain using a SOCKS4 proxy. `xcashd` will connect to IPv4
+`rapidlyd` does not support synchronizing the blockchain over onion or I2P hidden services.
+You may sync the blockchain using a SOCKS4 proxy. `rapidlyd` will connect to IPv4
 nodes using this proxy to sync the blockchain.
 
 ```bash
-xcashd --proxy 127.0.0.1:9050 --p2p-bind-ip 127.0.0.1
+rapidlyd --proxy 127.0.0.1:9050 --p2p-bind-ip 127.0.0.1
 ```
 
 You can also combine `--proxy` with `--tx-proxy` (see below).
@@ -73,16 +73,16 @@ additional peers can be found through typical P2P peerlist sharing.
 #### Outbound Connections
 
 Connecting to an anonymous address requires the command line option
-`--tx-proxy` which tells `xcashd` the ip/port of a socks proxy provided by a
+`--tx-proxy` which tells `rapidlyd` the ip/port of a socks proxy provided by a
 separate process. On most systems the configuration will look like:
 
 ```bash
-xcashd \
+rapidlyd \
     --tx-proxy tor,127.0.0.1:9050,10 \
     --tx-proxy i2p,127.0.0.1:4447
 ```
 
-which tells `xcashd` to connect to ".onion" P2P addresses using a socks
+which tells `rapidlyd` to connect to ".onion" P2P addresses using a socks
 proxy at IP 127.0.0.1 port 9050 with a max of 10 outgoing connections and
 ".b32.i2p" P2P addresses using a socks proxy at IP 127.0.0.1 port 4447
 with the default max outgoing connections. Since there are no seed nodes
@@ -102,7 +102,7 @@ If you specify `add-exclusive-node` for onion or I2P, make sure to do so for cle
 #### Inbound Connections
 
 Receiving anonymity connections is done through the option
-`--anonymous-inbound`. This option tells `xcashd` the inbound address, network
+`--anonymous-inbound`. This option tells `rapidlyd` the inbound address, network
 type, and max connections:
 
 ```bash
@@ -110,11 +110,11 @@ type, and max connections:
 --anonymous-inbound cmeua5767mz2q5jsaelk2rxhf67agrwuetaso5dzbenyzwlbkg2q.b32.i2p,127.0.0.1:18085
 ```
 
-which tells `xcashd` that a max of 25 inbound Tor connections are being
-received at address "5tymba6faziy36md5ffy42vatbjzlye4vyr3gyz6lcvdfximnvwpmwqd.onion:18084" and forwarded to `xcashd`
+which tells `rapidlyd` that a max of 25 inbound Tor connections are being
+received at address "5tymba6faziy36md5ffy42vatbjzlye4vyr3gyz6lcvdfximnvwpmwqd.onion:18084" and forwarded to `rapidlyd`
 localhost port 18084, and a default max I2P connections are being received at
 address "cmeua5767mz2q5jsaelk2rxhf67agrwuetaso5dzbenyzwlbkg2q.b32.i2p" and
-forwarded to `xcashd` localhost port 18085. Using `tx-proxy`(required), these
+forwarded to `rapidlyd` localhost port 18085. Using `tx-proxy`(required), these
 addresses will be shared with peers over the same network type, otherwise your
 peers will not be notified of your onion or I2P address.
 
@@ -125,18 +125,18 @@ to your `anonymous-inbound`.
 #### Wallet RPC
 
 An anonymity network can be configured to forward incoming connections to a
-`xcashd` RPC port - which is independent from the configuration for incoming
+`rapidlyd` RPC port - which is independent from the configuration for incoming
 P2P anonymity connections. The anonymity network (Tor/I2P) is
 configured in the same manner as [below](#configuration), except this excludes P2P.
 
 ```text
-HiddenServiceDir /var/lib/tor/data/xcash-rpc
+HiddenServiceDir /var/lib/tor/data/rapidly-rpc
 HiddenServicePort 18089 127.0.0.1:18089
 ```
 
 Then the wallet will be configured to use a Tor/I2P address:
 ```bash
-xcash-wallet-cli \
+rapidly-wallet-cli \
     --proxy 127.0.0.1:9050 \
     --daemon-address 5tymba6faziy36md5ffy42vatbjzlye4vyr3gyz6lcvdfximnvwpmwqd.onion:18089
 ```
@@ -174,18 +174,18 @@ might look like:
 
 ```text
 # P2P Hidden service
-HiddenServiceDir /var/lib/tor/data/xcash
+HiddenServiceDir /var/lib/tor/data/rapidly
 HiddenServicePort 18084 127.0.0.1:18084  # anonymous-inbound
 
 # RPC Hidden service
-HiddenServiceDir /var/lib/tor/data/xcash-rpc
+HiddenServiceDir /var/lib/tor/data/rapidly-rpc
 HiddenServicePort 18089 127.0.0.1:18089  # rpc-restricted-bind-port
 ```
 
-This will store key information in `/var/lib/tor/data/xcash` and `/var/lib/tor/data/xcash-rpc`
+This will store key information in `/var/lib/tor/data/rapidly` and `/var/lib/tor/data/rapidly-rpc`
 and will forward "Tor port" 18084 and 18089 to ports 18084 and 18089 of ip 127.0.0.1, respectively. The file
-`/usr/lib/tor/data/xcash/hostname` will contain the ".onion" address for use with `--anonymous-inbound`, and
-`/var/lib/tor/data/xcash-rpc/hostname` will contain the ".onion" address for use with RPC.
+`/usr/lib/tor/data/rapidly/hostname` will contain the ".onion" address for use with `--anonymous-inbound`, and
+`/var/lib/tor/data/rapidly-rpc/hostname` will contain the ".onion" address for use with RPC.
 
 I2P must be configured with a standard server tunnel. Configuration differs by
 I2P implementation.  
@@ -193,47 +193,47 @@ You can find guides for i2pd [here](https://docs.getmonero.org/running-node/mone
 
 ## Example Node Configurations
 
-Please check the [`monerod` reference](https://docs.getmonero.org/interacting/monerod-reference/#tori2p-and-proxies) for more information about these flags.
+Please check the [`rapidlyd` reference](https://docs.getmonero.org/interacting/monerod-reference/#tori2p-and-proxies) for more information about these flags.
 
 ### Clearnet Only
 
 Allows incoming connections. Rapd has no UPnP: forward the P2P port by hand.
 
 ```bash
-xcashd
+rapidlyd
 ```
 
 ### Connect to IPv4 Nodes Over Clearnet and Relay Transactions via Tor
 
-`xcashd` will connect to IPv4 nodes via clearnet, revealing to your ISP
-that you are running a Monero node, but your transactions will be relayed over
+`rapidlyd` will connect to IPv4 nodes via clearnet, revealing to your ISP
+that you are running a Rapidly node, but your transactions will be relayed over
 Tor.
 
 ```bash
 sudo apt install tor # Or install Tor some other way
 systemctl start tor # Or start Tor manually
-xcashd --tx-proxy tor,127.0.0.1:9050,10
+rapidlyd --tx-proxy tor,127.0.0.1:9050,10
 ```
 
 ### Connect To IPv4 Nodes Over Tor Only
 
 This configuration does not connect to hidden services or accept incoming
-connections. Your ISP will see that you are running Tor, but not `xcashd`.
+connections. Your ISP will see that you are running Tor, but not `rapidlyd`.
 
 ```bash
 sudo apt install tor # Or install Tor some other way
 systemctl start tor # Or start Tor manually
-xcashd --proxy 127.0.0.1:9050 --p2p-bind-ip 127.0.0.1
+rapidlyd --proxy 127.0.0.1:9050 --p2p-bind-ip 127.0.0.1
 ```
 
 ### Connect to IPv4 Nodes Over Tor and Connect to Hidden Services
 
-Your ISP will see that you are running Tor and I2P, but not `xcashd`. Transactions
+Your ISP will see that you are running Tor and I2P, but not `rapidlyd`. Transactions
 will be relayed to hidden services. Your node will not accept any incoming
 connections (including from Tor and I2P).
 
 ```bash
-xcashd --proxy 127.0.0.1:9050 \
+rapidlyd --proxy 127.0.0.1:9050 \
     --p2p-bind-ip 127.0.0.1 \
     --tx-proxy tor,127.0.0.1:9050,10 \
     --tx-proxy i2p,127.0.0.1:4447,10
@@ -244,7 +244,7 @@ xcashd --proxy 127.0.0.1:9050 \
 You will need to configure [hidden services manually for Tor and I2P](https://docs.getmonero.org/running-node/monerod-tori2p/#node-configuration).
 
 ```bash
-xcashd --proxy 127.0.0.1:9050 \
+rapidlyd --proxy 127.0.0.1:9050 \
     --p2p-bind-ip 127.0.0.1 \
     --tx-proxy tor,127.0.0.1:9050,10 \
     --tx-proxy i2p,127.0.0.1:4447,10 \
@@ -254,7 +254,7 @@ xcashd --proxy 127.0.0.1:9050 \
 
 ### Connect Exclusively to Hidden Services (avoid IPv4 entirely)
 
-This configuration is not currently supported. `xcashd` relies on IPv4 to sync
+This configuration is not currently supported. `rapidlyd` relies on IPv4 to sync
 the blockchain to make Sybil attacks more difficult.
 
 ## Privacy Limitations
@@ -270,7 +270,7 @@ sees a transaction over Tor, it could _assume_ (possibly incorrectly) that the
 transaction originated from the peer. If both the Tor connection and an
 IPv4/IPv6 connection have timestamps that are approximately close in value they
 could be used to link the two connections. This is less likely to happen if the
-system clock is fairly accurate - many peers on the Monero network should have
+system clock is fairly accurate - many peers on the Rapd network should have
 similar timestamps.
 
 #### Mitigation
@@ -281,14 +281,14 @@ the system clock is noticeably off (and therefore more fingerprintable),
 linking the public IPv4/IPv6 connections with the anonymity networks will be
 more difficult.
 
-### Intermittent Monero Syncing
+### Intermittent Rapidly Syncing
 
-If a user only runs `xcashd` to send a transaction then quit, this can also
+If a user only runs `rapidlyd` to send a transaction then quit, this can also
 be used by an ISP to link a user to a transaction.
 
 #### Mitigation
 
-Run `xcashd` as often as possible to conceal when transactions are being sent.
+Run `rapidlyd` as often as possible to conceal when transactions are being sent.
 Future versions will also have peers that first receive a transaction over an
 anonymity network delay the broadcast to public peers by a randomized amount.
 This will not completely mitigate a user who syncs up sends then quits, in
@@ -320,20 +320,20 @@ signature. This issue was (primarily) raised by @secparam on [Twitter](https://t
 
 #### Mitigation
 
-`xcashd` currently selects two outgoing connections every 5 minutes for
+`rapidlyd` currently selects two outgoing connections every 5 minutes for
 transmitting transactions over I2P/Tor. Using outgoing connections prevents an
 adversary from making many incoming connections to obtain information (this
 technique was taken from Dandelion). Outgoing connections also do not have a
 persistent public key identity - the creation of a new circuit will generate
 a new public key identity. The lock time on a change address is ~20 minutes, so
-`xcashd` will have rotated its selected outgoing connections several times in
+`rapidlyd` will have rotated its selected outgoing connections several times in
 most cases. However, the number of outgoing connections is typically a small
 fixed number, so there is a decent probability of reuse with the same public
 key identity.
 
 @secparam ([Twitter](https://twitter.com/secparam/status/1153411968147042304)) recommended changing circuits (Tor) as an additional
 precaution. This is likely not a good idea - forcibly requesting Tor to change
-circuits is observable by the ISP. Instead, `xcashd` should likely disconnect
+circuits is observable by the ISP. Instead, `rapidlyd` should likely disconnect
 from peers occasionally. Tor will rotate circuits every ~10 minutes, so
 establishing new connections will use a new public key identity and make it
 more difficult for the hidden service to link information. This process will

@@ -58,9 +58,9 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_definitions(-DDEBUG_TMPDIR_LOG=1)
 endif()
 
-xcash_private_headers(daemonizer
+rapidly_private_headers(daemonizer
   ${daemonizer_private_headers})
-xcash_add_library(daemonizer
+rapidly_add_library(daemonizer
   ${daemonizer_sources}
   ${daemonizer_headers}
   ${daemonizer_private_headers})

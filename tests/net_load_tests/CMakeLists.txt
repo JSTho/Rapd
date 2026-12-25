@@ -32,7 +32,7 @@ set(clt_sources
 set(clt_headers
   net_load_tests.h)
 
-xcash_add_minimal_executable(net_load_tests_clt
+rapidly_add_minimal_executable(net_load_tests_clt
   ${clt_sources}
   ${clt_headers})
 target_link_libraries(net_load_tests_clt
@@ -53,7 +53,7 @@ set(srv_sources
 set(srv_headers
   net_load_tests.h)
 
-xcash_add_minimal_executable(net_load_tests_srv
+rapidly_add_minimal_executable(net_load_tests_srv
   ${srv_sources}
   ${srv_headers})
 target_link_libraries(net_load_tests_srv

@@ -37,7 +37,7 @@
 
 #include <vector>
 
-namespace XCash {
+namespace Rapidly {
   
 AddressBook::~AddressBook() {}
   

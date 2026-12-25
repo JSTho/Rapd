@@ -48,8 +48,8 @@ using namespace boost::placeholders;
   #include "readline_buffer.h"
 #endif
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "console_handler"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "console_handler"
 
 namespace epee
 {

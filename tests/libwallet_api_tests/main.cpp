@@ -68,7 +68,7 @@ const char * WALLET_PASS = "password";
 const char * WALLET_PASS2 = "password22";
 const char * WALLET_LANG = "English";
 
-std::string WALLETS_ROOT_DIR = "/var/xcash/testnet_pvt";
+std::string WALLETS_ROOT_DIR = "/var/rapidly/testnet_pvt";
 std::string TESTNET_WALLET1_NAME;
 std::string TESTNET_WALLET2_NAME;
 std::string TESTNET_WALLET3_NAME;
@@ -81,14 +81,14 @@ const char * TESTNET_WALLET_PASS = "";
 std::string CURRENT_SRC_WALLET;
 std::string CURRENT_DST_WALLET;
 
-const uint64_t AMOUNT_10XCASH =  10000000L;
-const uint64_t AMOUNT_5XCASH  =  5000000L;
-const uint64_t AMOUNT_1XCASH  =  1000000L;
+const uint64_t AMOUNT_10RAPD =  10000000L;
+const uint64_t AMOUNT_5RAPD  =  5000000L;
+const uint64_t AMOUNT_1RAPD  =  1000000L;
 
 const std::string PAYMENT_ID_EMPTY = "";
 
 std::string DAEMON_ADDRESS;
-XCash::NetworkType WALLET_NETWORK_TYPE = XCash::NetworkType::MAINNET;
+Rapidly::NetworkType WALLET_NETWORK_TYPE = Rapidly::NetworkType::MAINNET;
 std::string RING_DATABASE_DIR;
 
 
@@ -98,7 +98,7 @@ std::string RING_DATABASE_DIR;
 
 using namespace Consts;
 
-static void configure_wallet(XCash::Wallet *wallet)
+static void configure_wallet(Rapidly::Wallet *wallet)
 {
     if (!wallet)
         return;
@@ -107,7 +107,7 @@ static void configure_wallet(XCash::Wallet *wallet)
         wallet->setRingDatabase(RING_DATABASE_DIR);
 }
 
-static bool init_wallet(XCash::Wallet *wallet, const std::string &daemon_address)
+static bool init_wallet(Rapidly::Wallet *wallet, const std::string &daemon_address)
 {
     configure_wallet(wallet);
     if (!wallet || !wallet->init(daemon_address, 0))
@@ -118,7 +118,7 @@ static bool init_wallet(XCash::Wallet *wallet, const std::string &daemon_address
     return true;
 }
 
-static bool init_wallet(XCash::Wallet *wallet)
+static bool init_wallet(Rapidly::Wallet *wallet)
 {
     return init_wallet(wallet, DAEMON_ADDRESS);
 }
@@ -139,15 +139,15 @@ struct Utils
         boost::filesystem::remove_all(path);
     }
 
-    static void print_transaction(XCash::TransactionInfo * t)
+    static void print_transaction(Rapidly::TransactionInfo * t)
     {
 
         std::cout << "d: "
-                  << (t->direction() == XCash::TransactionInfo::Direction_In ? "in" : "out")
+                  << (t->direction() == Rapidly::TransactionInfo::Direction_In ? "in" : "out")
                   << ", pe: " << (t->isPending() ? "true" : "false")
                   << ", bh: " << t->blockHeight()
-                  << ", a: " << XCash::Wallet::displayAmount(t->amount())
-                  << ", f: " << XCash::Wallet::displayAmount(t->fee())
+                  << ", a: " << Rapidly::Wallet::displayAmount(t->amount())
+                  << ", f: " << Rapidly::Wallet::displayAmount(t->fee())
                   << ", h: " << t->hash()
                   << ", pid: " << t->paymentId()
                   << std::endl;
@@ -155,8 +155,8 @@ struct Utils
 
     static std::string get_wallet_address(const std::string &filename, const std::string &password)
     {
-        XCash::WalletManager *wmgr = XCash::WalletManagerFactory::getWalletManager();
-        XCash::Wallet * w = wmgr->openWallet(filename, password, WALLET_NETWORK_TYPE);
+        Rapidly::WalletManager *wmgr = Rapidly::WalletManagerFactory::getWalletManager();
+        Rapidly::Wallet * w = wmgr->openWallet(filename, password, WALLET_NETWORK_TYPE);
         std::string result = w->mainAddress();
         wmgr->closeWallet(w);
         return result;
@@ -166,14 +166,14 @@ struct Utils
 
 struct WalletManagerTest : public testing::Test
 {
-    XCash::WalletManager * wmgr;
+    Rapidly::WalletManager * wmgr;
 
 
     WalletManagerTest()
     {
         std::cout << __FUNCTION__ << std::endl;
-        wmgr = XCash::WalletManagerFactory::getWalletManager();
-        // XCash::WalletManagerFactory::setLogLevel(XCash::WalletManagerFactory::LogLevel_4);
+        wmgr = Rapidly::WalletManagerFactory::getWalletManager();
+        // Rapidly::WalletManagerFactory::setLogLevel(Rapidly::WalletManagerFactory::LogLevel_4);
         Utils::deleteWallet(WALLET_NAME);
         Utils::deleteDir(boost::filesystem::path(WALLET_NAME_WITH_DIR).parent_path().string());
         Utils::deleteDir(boost::filesystem::path(WALLET_NAME_WITH_DIR_NON_WRITABLE).parent_path().string());
@@ -191,7 +191,7 @@ struct WalletManagerTest : public testing::Test
 static int generate_test_wallets()
 {
     boost::filesystem::create_directories(WALLETS_ROOT_DIR);
-    XCash::WalletManager *wmgr = XCash::WalletManagerFactory::getWalletManager();
+    Rapidly::WalletManager *wmgr = Rapidly::WalletManagerFactory::getWalletManager();
     std::string miner_address;
     std::string pulse_miner_address;
 
@@ -199,8 +199,8 @@ static int generate_test_wallets()
     {
         const std::string wallet_name = WALLETS_ROOT_DIR + "/wallet_0" + std::to_string(i) + ".bin";
         Utils::deleteWallet(wallet_name);
-        XCash::Wallet *wallet = wmgr->createWallet(wallet_name, TESTNET_WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
-        if (!wallet || wallet->status() != XCash::Wallet::Status_Ok)
+        Rapidly::Wallet *wallet = wmgr->createWallet(wallet_name, TESTNET_WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+        if (!wallet || wallet->status() != Rapidly::Wallet::Status_Ok)
         {
             std::cerr << "Failed to create wallet " << wallet_name;
             if (wallet)
@@ -230,11 +230,11 @@ static int generate_test_wallets()
 
 struct WalletTest1 : public testing::Test
 {
-    XCash::WalletManager * wmgr;
+    Rapidly::WalletManager * wmgr;
 
     WalletTest1()
     {
-        wmgr = XCash::WalletManagerFactory::getWalletManager();
+        wmgr = Rapidly::WalletManagerFactory::getWalletManager();
     }
 
 
@@ -243,11 +243,11 @@ struct WalletTest1 : public testing::Test
 
 struct WalletTest2 : public testing::Test
 {
-    XCash::WalletManager * wmgr;
+    Rapidly::WalletManager * wmgr;
 
     WalletTest2()
     {
-        wmgr = XCash::WalletManagerFactory::getWalletManager();
+        wmgr = Rapidly::WalletManagerFactory::getWalletManager();
     }
 
 };
@@ -255,8 +255,8 @@ struct WalletTest2 : public testing::Test
 TEST_F(WalletManagerTest, WalletManagerCreatesWallet)
 {
 
-    XCash::Wallet * wallet = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(!wallet->seed().empty());
     std::vector<std::string> words;
     std::string seed = wallet->seed();
@@ -272,11 +272,11 @@ TEST_F(WalletManagerTest, WalletManagerCreatesWallet)
 TEST_F(WalletManagerTest, WalletManagerOpensWallet)
 {
 
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     std::cout << "** seed: " << wallet2->seed() << std::endl;
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
@@ -285,8 +285,8 @@ TEST_F(WalletManagerTest, WalletManagerOpensWallet)
 
 TEST_F(WalletManagerTest, WalletMaxAmountAsString)
 {
-    LOG_PRINT_L3("max amount: " << XCash::Wallet::displayAmount(
-                     XCash::Wallet::maximumAllowedAmount()));
+    LOG_PRINT_L3("max amount: " << Rapidly::Wallet::displayAmount(
+                     Rapidly::Wallet::maximumAllowedAmount()));
 
 }
 
@@ -294,18 +294,18 @@ TEST_F(WalletManagerTest, WalletMaxAmountAsString)
 TEST_F(WalletManagerTest, WalletAmountFromString)
 {
     // six decimals: the largest amount is 18446744073709.551615
-    uint64_t amount = XCash::Wallet::amountFromString("18446744073709");
+    uint64_t amount = Rapidly::Wallet::amountFromString("18446744073709");
     ASSERT_TRUE(amount > 0);
-    amount = XCash::Wallet::amountFromString("110000000000000");
+    amount = Rapidly::Wallet::amountFromString("110000000000000");
     ASSERT_FALSE(amount > 0);
-    amount = XCash::Wallet::amountFromString("0.0");
+    amount = Rapidly::Wallet::amountFromString("0.0");
     ASSERT_FALSE(amount > 0);
-    amount = XCash::Wallet::amountFromString("10.1");
+    amount = Rapidly::Wallet::amountFromString("10.1");
     ASSERT_TRUE(amount > 0);
 
 }
 
-void open_wallet_helper(XCash::WalletManager *wmgr, XCash::Wallet **wallet, const std::string &pass, boost::mutex *mutex)
+void open_wallet_helper(Rapidly::WalletManager *wmgr, Rapidly::Wallet **wallet, const std::string &pass, boost::mutex *mutex)
 {
     if (mutex)
         mutex->lock();
@@ -329,23 +329,23 @@ void open_wallet_helper(XCash::WalletManager *wmgr, XCash::Wallet **wallet, cons
 //    // create password protected wallet
 //    std::string wallet_pass = "password";
 //    std::string wrong_wallet_pass = "1111";
-//    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, wallet_pass, WALLET_LANG, WALLET_NETWORK_TYPE);
+//    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, wallet_pass, WALLET_LANG, WALLET_NETWORK_TYPE);
 //    std::string seed1 = wallet1->seed();
 //    ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-//    XCash::Wallet *wallet2 = nullptr;
-//    XCash::Wallet *wallet3 = nullptr;
+//    Rapidly::Wallet *wallet2 = nullptr;
+//    Rapidly::Wallet *wallet3 = nullptr;
 
 //    std::mutex mutex;
 //    std::thread thread1(open_wallet, wmgr, &wallet2, wrong_wallet_pass, &mutex);
 //    thread1.join();
-//    ASSERT_TRUE(wallet2->status() != XCash::Wallet::Status_Ok);
+//    ASSERT_TRUE(wallet2->status() != Rapidly::Wallet::Status_Ok);
 //    ASSERT_TRUE(wmgr->closeWallet(wallet2));
 
 //    std::thread thread2(open_wallet, wmgr, &wallet3, wallet_pass, &mutex);
 //    thread2.join();
 
-//    ASSERT_TRUE(wallet3->status() == XCash::Wallet::Status_Ok);
+//    ASSERT_TRUE(wallet3->status() == Rapidly::Wallet::Status_Ok);
 //    ASSERT_TRUE(wmgr->closeWallet(wallet3));
 //}
 
@@ -355,22 +355,22 @@ TEST_F(WalletManagerTest, WalletManagerOpensWalletWithPasswordAndReopen)
     // create password protected wallet
     std::string wallet_pass = "password";
     std::string wrong_wallet_pass = "1111";
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, wallet_pass, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, wallet_pass, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-    XCash::Wallet *wallet2 = nullptr;
-    XCash::Wallet *wallet3 = nullptr;
+    Rapidly::Wallet *wallet2 = nullptr;
+    Rapidly::Wallet *wallet3 = nullptr;
     boost::mutex mutex;
 
     open_wallet_helper(wmgr, &wallet2, wrong_wallet_pass, nullptr);
     ASSERT_TRUE(wallet2 != nullptr);
-    ASSERT_TRUE(wallet2->status() != XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet2->status() != Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
 
     open_wallet_helper(wmgr, &wallet3, wallet_pass, nullptr);
     ASSERT_TRUE(wallet3 != nullptr);
-    ASSERT_TRUE(wallet3->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet3->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wmgr->closeWallet(wallet3));
 }
 
@@ -378,12 +378,12 @@ TEST_F(WalletManagerTest, WalletManagerOpensWalletWithPasswordAndReopen)
 TEST_F(WalletManagerTest, WalletManagerStoresWallet)
 {
 
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     wallet1->store("");
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
 }
@@ -392,7 +392,7 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet)
 TEST_F(WalletManagerTest, WalletManagerMovesWallet)
 {
 
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     const std::string WALLET_NAME_MOVED =
             (boost::filesystem::temp_directory_path() / (std::string(WALLET_NAME) + ".moved")).string();
     Utils::deleteWallet(WALLET_NAME_MOVED);
@@ -400,10 +400,10 @@ TEST_F(WalletManagerTest, WalletManagerMovesWallet)
     ASSERT_TRUE(wallet1->store(WALLET_NAME_MOVED));
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
-    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME_MOVED, WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME_MOVED, WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(wallet2->filename() == WALLET_NAME_MOVED);
     ASSERT_TRUE(wallet2->keysFilename() == WALLET_NAME_MOVED + ".keys");
-    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet2->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
 }
@@ -411,16 +411,16 @@ TEST_F(WalletManagerTest, WalletManagerMovesWallet)
 
 TEST_F(WalletManagerTest, WalletManagerChangesPassword)
 {
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     ASSERT_TRUE(wallet1->setPassword(WALLET_PASS2));
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS2, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME, WALLET_PASS2, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
-    XCash::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
-    ASSERT_FALSE(wallet3->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_FALSE(wallet3->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wmgr->closeWallet(wallet3));
 }
 
@@ -428,14 +428,14 @@ TEST_F(WalletManagerTest, WalletManagerChangesPassword)
 
 TEST_F(WalletManagerTest, WalletManagerRecoversWallet)
 {
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
     ASSERT_FALSE(address1.empty());
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
     Utils::deleteWallet(WALLET_NAME);
-    XCash::Wallet * wallet2 = wmgr->recoveryWallet(WALLET_NAME, seed1, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet2 = wmgr->recoveryWallet(WALLET_NAME, seed1, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     ASSERT_TRUE(wallet2->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
@@ -443,37 +443,37 @@ TEST_F(WalletManagerTest, WalletManagerRecoversWallet)
 
 TEST_F(WalletManagerTest, WalletManagerStoresPasswordOfWalletRecoveredFromSeed)
 {
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, XCash::NetworkType::MAINNET);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, Rapidly::NetworkType::MAINNET);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
     Utils::deleteWallet(WALLET_NAME);
-    XCash::Wallet * wallet2 = wmgr->recoveryWallet(WALLET_NAME, WALLET_PASS, seed1, XCash::NetworkType::MAINNET, 0);
-    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet2 = wmgr->recoveryWallet(WALLET_NAME, WALLET_PASS, seed1, Rapidly::NetworkType::MAINNET, 0);
+    ASSERT_TRUE(wallet2->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->mainAddress() == address1);
     ASSERT_TRUE(wallet2->store(WALLET_NAME_COPY));
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
-    XCash::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, XCash::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet3->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, Rapidly::NetworkType::MAINNET);
+    ASSERT_TRUE(wallet3->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet3->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet3));
 }
 
 TEST_F(WalletManagerTest, WalletManagerStoresPasswordOfWalletRecoveredFromKeys)
 {
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, XCash::NetworkType::MAINNET);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, Rapidly::NetworkType::MAINNET);
     std::string address1 = wallet1->mainAddress();
     std::string viewkey1 = wallet1->secretViewKey();
     std::string spendkey1 = wallet1->secretSpendKey();
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
     Utils::deleteWallet(WALLET_NAME);
-    XCash::Wallet * wallet2 = wmgr->createWalletFromKeys(WALLET_NAME, WALLET_PASS, WALLET_LANG, XCash::NetworkType::MAINNET, 0, address1, viewkey1, spendkey1);
-    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet2 = wmgr->createWalletFromKeys(WALLET_NAME, WALLET_PASS, WALLET_LANG, Rapidly::NetworkType::MAINNET, 0, address1, viewkey1, spendkey1);
+    ASSERT_TRUE(wallet2->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->mainAddress() == address1);
     ASSERT_TRUE(wallet2->store(WALLET_NAME_COPY));
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
-    XCash::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, XCash::NetworkType::MAINNET);
-    ASSERT_TRUE(wallet3->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet3 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, Rapidly::NetworkType::MAINNET);
+    ASSERT_TRUE(wallet3->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet3->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet3));
 }
@@ -481,15 +481,15 @@ TEST_F(WalletManagerTest, WalletManagerStoresPasswordOfWalletRecoveredFromKeys)
 
 TEST_F(WalletManagerTest, WalletManagerStoresWallet1)
 {
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
 
     ASSERT_TRUE(wallet1->store(""));
     ASSERT_TRUE(wallet1->store(WALLET_NAME_COPY));
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    XCash::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet2->status() == XCash::Wallet::Status_Ok);
+    Rapidly::Wallet * wallet2 = wmgr->openWallet(WALLET_NAME_COPY, WALLET_PASS, WALLET_NETWORK_TYPE);
+    ASSERT_TRUE(wallet2->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet2->seed() == seed1);
     ASSERT_TRUE(wallet2->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet2));
@@ -498,7 +498,7 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet1)
 
 TEST_F(WalletManagerTest, WalletManagerStoresWallet2)
 {
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
 
@@ -506,7 +506,7 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet2)
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
     wallet1 = wmgr->openWallet(WALLET_NAME_WITH_DIR, WALLET_PASS, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet1->seed() == seed1);
     ASSERT_TRUE(wallet1->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -515,7 +515,7 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet2)
 
 TEST_F(WalletManagerTest, WalletManagerStoresWallet3)
 {
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
     const boost::filesystem::path parent = boost::filesystem::path(WALLET_NAME_WITH_DIR_NON_WRITABLE).parent_path();
@@ -526,13 +526,13 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet3)
     ASSERT_TRUE(wmgr->closeWallet(wallet1, false));
 
     wallet1 = wmgr->openWallet(WALLET_NAME_WITH_DIR_NON_WRITABLE, WALLET_PASS, WALLET_NETWORK_TYPE);
-    ASSERT_FALSE(wallet1->status() == XCash::Wallet::Status_Ok);
+    ASSERT_FALSE(wallet1->status() == Rapidly::Wallet::Status_Ok);
 
     // "close" always returns true;
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
     wallet1 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet1->seed() == seed1);
     ASSERT_TRUE(wallet1->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -542,20 +542,20 @@ TEST_F(WalletManagerTest, WalletManagerStoresWallet3)
 
 TEST_F(WalletManagerTest, WalletManagerStoresWallet4)
 {
-    XCash::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->createWallet(WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     std::string seed1 = wallet1->seed();
     std::string address1 = wallet1->mainAddress();
 
     ASSERT_TRUE(wallet1->store(""));
-    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::Wallet::Status_Ok);
 
     ASSERT_TRUE(wallet1->store(""));
-    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::Wallet::Status_Ok);
 
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
 
     wallet1 = wmgr->openWallet(WALLET_NAME, WALLET_PASS, WALLET_NETWORK_TYPE);
-    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::Wallet::Status_Ok);
     ASSERT_TRUE(wallet1->seed() == seed1);
     ASSERT_TRUE(wallet1->mainAddress() == address1);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -576,10 +576,10 @@ TEST_F(WalletManagerTest, WalletManagerFindsWallet)
 
 TEST_F(WalletManagerTest, WalletSubaddresses)
 {
-    XCash::Wallet * wallet = wmgr->createWallet(
+    Rapidly::Wallet * wallet = wmgr->createWallet(
             WALLET_NAME, WALLET_PASS, WALLET_LANG, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(wallet != nullptr);
-    ASSERT_TRUE(wallet->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet->status() == Rapidly::Wallet::Status_Ok);
 
     ASSERT_TRUE(wallet->numSubaddressAccounts() == 1);
     ASSERT_TRUE(wallet->numSubaddresses(0) == 1);
@@ -589,15 +589,15 @@ TEST_F(WalletManagerTest, WalletSubaddresses)
     ASSERT_TRUE(wallet->numSubaddresses(0) == 2);
     ASSERT_TRUE(wallet->getSubaddressLabel(0, 1) == "Savings");
     ASSERT_TRUE(wallet->address(0, 1) != wallet->mainAddress());
-    ASSERT_TRUE(XCash::Wallet::addressValid(wallet->address(0, 1), WALLET_NETWORK_TYPE));
+    ASSERT_TRUE(Rapidly::Wallet::addressValid(wallet->address(0, 1), WALLET_NETWORK_TYPE));
 
     wallet->addSubaddressAccount("Account 1");
     ASSERT_TRUE(wallet->numSubaddressAccounts() == 2);
     ASSERT_TRUE(wallet->numSubaddresses(1) == 1);
     ASSERT_TRUE(wallet->getSubaddressLabel(1, 0) == "Account 1");
-    ASSERT_TRUE(XCash::Wallet::addressValid(wallet->address(1, 0), WALLET_NETWORK_TYPE));
+    ASSERT_TRUE(Rapidly::Wallet::addressValid(wallet->address(1, 0), WALLET_NETWORK_TYPE));
 
-    XCash::Subaddress * subaddresses = wallet->subaddress();
+    Rapidly::Subaddress * subaddresses = wallet->subaddress();
     subaddresses->refresh(0);
     ASSERT_TRUE(subaddresses->getAll().size() == 2);
     ASSERT_TRUE(subaddresses->getAll()[1]->getAddress() == wallet->address(0, 1));
@@ -609,7 +609,7 @@ TEST_F(WalletManagerTest, WalletSubaddresses)
     ASSERT_TRUE(wallet->numSubaddresses(0) == 3);
     ASSERT_TRUE(subaddresses->getAll()[2]->getLabel() == "Donations");
 
-    XCash::SubaddressAccount * accounts = wallet->subaddressAccount();
+    Rapidly::SubaddressAccount * accounts = wallet->subaddressAccount();
     accounts->refresh();
     ASSERT_TRUE(accounts->getAll().size() == 2);
     ASSERT_TRUE(accounts->getAll()[1]->getAddress() == wallet->address(1, 0));
@@ -627,16 +627,16 @@ TEST_F(WalletManagerTest, WalletSubaddresses)
 
 TEST_F(WalletTest1, WalletGeneratesPaymentId)
 {
-    std::string payment_id = XCash::Wallet::genPaymentId();
+    std::string payment_id = Rapidly::Wallet::genPaymentId();
     ASSERT_TRUE(payment_id.length() == 16);
 }
 
 
 TEST_F(WalletTest1, WalletGeneratesIntegratedAddress)
 {
-    std::string payment_id = XCash::Wallet::genPaymentId();
+    std::string payment_id = Rapidly::Wallet::genPaymentId();
 
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     std::string integrated_address = wallet1->integratedAddress(payment_id);
     ASSERT_TRUE(integrated_address.length() == 110);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -645,7 +645,7 @@ TEST_F(WalletTest1, WalletGeneratesIntegratedAddress)
 
 TEST_F(WalletTest1, WalletShowsBalance)
 {
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
     ASSERT_TRUE(wallet1->balance(0) > 0);
@@ -654,7 +654,7 @@ TEST_F(WalletTest1, WalletShowsBalance)
     uint64_t balance1 = wallet1->balance(0);
     uint64_t unlockedBalance1 = wallet1->unlockedBalance(0);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
-    XCash::Wallet * wallet2 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet2 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     configure_wallet(wallet2);
 
     ASSERT_TRUE(balance1 == wallet2->balance(0));
@@ -666,7 +666,7 @@ TEST_F(WalletTest1, WalletShowsBalance)
 
 TEST_F(WalletTest1, WalletReturnsCurrentBlockHeight)
 {
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(wallet1->blockChainHeight() > 0);
     wmgr->closeWallet(wallet1);
 }
@@ -674,11 +674,11 @@ TEST_F(WalletTest1, WalletReturnsCurrentBlockHeight)
 
 TEST_F(WalletTest1, WalletReturnsDaemonBlockHeight)
 {
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // wallet not connected to daemon
     configure_wallet(wallet1);
     ASSERT_TRUE(wallet1->daemonBlockChainHeight() == 0);
-    ASSERT_TRUE(wallet1->status() == XCash::Wallet::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::Wallet::Status_Ok);
     wmgr->closeWallet(wallet1);
 
     wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
@@ -695,7 +695,7 @@ TEST_F(WalletTest1, WalletRefresh)
 {
 
     std::cout << "Opening wallet: " << CURRENT_SRC_WALLET << std::endl;
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
     std::cout << "connecting to daemon: " << DAEMON_ADDRESS << std::endl;
     ASSERT_TRUE(init_wallet(wallet1));
@@ -705,12 +705,12 @@ TEST_F(WalletTest1, WalletRefresh)
 
 TEST_F(WalletTest1, WalletConvertsToString)
 {
-    std::string strAmount = XCash::Wallet::displayAmount(AMOUNT_5XCASH);
-    ASSERT_TRUE(AMOUNT_5XCASH == XCash::Wallet::amountFromString(strAmount));
+    std::string strAmount = Rapidly::Wallet::displayAmount(AMOUNT_5RAPD);
+    ASSERT_TRUE(AMOUNT_5RAPD == Rapidly::Wallet::amountFromString(strAmount));
 
-    ASSERT_TRUE(AMOUNT_5XCASH == XCash::Wallet::amountFromDouble(5.0));
-    ASSERT_TRUE(AMOUNT_10XCASH == XCash::Wallet::amountFromDouble(10.0));
-    ASSERT_TRUE(AMOUNT_1XCASH == XCash::Wallet::amountFromDouble(1.0));
+    ASSERT_TRUE(AMOUNT_5RAPD == Rapidly::Wallet::amountFromDouble(5.0));
+    ASSERT_TRUE(AMOUNT_10RAPD == Rapidly::Wallet::amountFromDouble(10.0));
+    ASSERT_TRUE(AMOUNT_1RAPD == Rapidly::Wallet::amountFromDouble(1.0));
 
 }
 
@@ -719,29 +719,29 @@ TEST_F(WalletTest1, WalletConvertsToString)
 TEST_F(WalletTest1, WalletTransaction)
 
 {
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
     uint64_t balance = wallet1->balance(0);
-    ASSERT_TRUE(wallet1->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::PendingTransaction::Status_Ok);
 
     std::string recepient_address = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
     const int MIXIN_COUNT = 4;
 
 
-    XCash::PendingTransaction * transaction = wallet1->createTransaction(recepient_address,
+    Rapidly::PendingTransaction * transaction = wallet1->createTransaction(recepient_address,
                                                                              PAYMENT_ID_EMPTY,
-                                                                             AMOUNT_10XCASH,
+                                                                             AMOUNT_10RAPD,
                                                                              MIXIN_COUNT,
-                                                                             XCash::PendingTransaction::Priority_Medium,
+                                                                             Rapidly::PendingTransaction::Priority_Medium,
                                                                              0,
                                                                              std::set<uint32_t>{});
-    ASSERT_TRUE(transaction->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(transaction->status() == Rapidly::PendingTransaction::Status_Ok);
     wallet1->refresh();
 
     ASSERT_TRUE(wallet1->balance(0) == balance);
-    ASSERT_TRUE(transaction->amount() == AMOUNT_10XCASH);
+    ASSERT_TRUE(transaction->amount() == AMOUNT_10RAPD);
     ASSERT_TRUE(transaction->commit());
     ASSERT_FALSE(wallet1->balance(0) == balance);
     ASSERT_TRUE(wmgr->closeWallet(wallet1));
@@ -761,26 +761,26 @@ TEST_F(WalletTest1, WalletTransactionWithMixin)
 
     std::string payment_id = "";
 
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
 
 
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
     uint64_t balance = wallet1->balance(0);
-    ASSERT_TRUE(wallet1->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::PendingTransaction::Status_Ok);
 
     std::string recepient_address = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
     for (auto mixin : mixins) {
         std::cerr << "Transaction mixin count: " << mixin << std::endl;
 	
-        XCash::PendingTransaction * transaction = wallet1->createTransaction(
-                    recepient_address, payment_id, AMOUNT_5XCASH, mixin, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+        Rapidly::PendingTransaction * transaction = wallet1->createTransaction(
+                    recepient_address, payment_id, AMOUNT_5RAPD, mixin, Rapidly::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
         std::cerr << "Transaction status: " << transaction->status() << std::endl;
-        std::cerr << "Transaction fee: " << XCash::Wallet::displayAmount(transaction->fee()) << std::endl;
+        std::cerr << "Transaction fee: " << Rapidly::Wallet::displayAmount(transaction->fee()) << std::endl;
         std::cerr << "Transaction error: " << transaction->errorString() << std::endl;
-        ASSERT_TRUE(transaction->status() == XCash::PendingTransaction::Status_Ok);
+        ASSERT_TRUE(transaction->status() == Rapidly::PendingTransaction::Status_Ok);
         wallet1->disposeTransaction(transaction);
     }
 
@@ -795,34 +795,34 @@ TEST_F(WalletTest1, WalletTransactionWithPriority)
 
     std::string payment_id = "";
 
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
 
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
     uint64_t balance = wallet1->balance(0);
-    ASSERT_TRUE(wallet1->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(wallet1->status() == Rapidly::PendingTransaction::Status_Ok);
 
     std::string recepient_address = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
     uint32_t mixin = 2;
     uint64_t fee   = 0;
 
-    std::vector<XCash::PendingTransaction::Priority> priorities =  {
-         XCash::PendingTransaction::Priority_Low,
-         XCash::PendingTransaction::Priority_Medium,
-         XCash::PendingTransaction::Priority_High
+    std::vector<Rapidly::PendingTransaction::Priority> priorities =  {
+         Rapidly::PendingTransaction::Priority_Low,
+         Rapidly::PendingTransaction::Priority_Medium,
+         Rapidly::PendingTransaction::Priority_High
     };
 
     for (auto it = priorities.begin(); it != priorities.end(); ++it) {
         std::cerr << "Transaction priority: " << *it << std::endl;
 	
-        XCash::PendingTransaction * transaction = wallet1->createTransaction(
-                    recepient_address, payment_id, AMOUNT_5XCASH, mixin, *it, 0, std::set<uint32_t>{});
+        Rapidly::PendingTransaction * transaction = wallet1->createTransaction(
+                    recepient_address, payment_id, AMOUNT_5RAPD, mixin, *it, 0, std::set<uint32_t>{});
         std::cerr << "Transaction status: " << transaction->status() << std::endl;
-        std::cerr << "Transaction fee: " << XCash::Wallet::displayAmount(transaction->fee()) << std::endl;
+        std::cerr << "Transaction fee: " << Rapidly::Wallet::displayAmount(transaction->fee()) << std::endl;
         std::cerr << "Transaction error: " << transaction->errorString() << std::endl;
         ASSERT_TRUE(transaction->fee() > fee);
-        ASSERT_TRUE(transaction->status() == XCash::PendingTransaction::Status_Ok);
+        ASSERT_TRUE(transaction->status() == Rapidly::PendingTransaction::Status_Ok);
         fee = transaction->fee();
         wallet1->disposeTransaction(transaction);
     }
@@ -835,11 +835,11 @@ TEST_F(WalletTest1, WalletTransactionWithPriority)
 
 TEST_F(WalletTest1, WalletHistory)
 {
-    XCash::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet1 = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet1));
     ASSERT_TRUE(wallet1->refresh());
-    XCash::TransactionHistory * history = wallet1->history();
+    Rapidly::TransactionHistory * history = wallet1->history();
     history->refresh();
     ASSERT_TRUE(history->count() > 0);
 
@@ -854,11 +854,11 @@ TEST_F(WalletTest1, WalletHistory)
 TEST_F(WalletTest1, WalletTransactionAndHistory)
 {
     return;
-    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
-    XCash::TransactionHistory * history = wallet_src->history();
+    Rapidly::TransactionHistory * history = wallet_src->history();
     history->refresh();
     ASSERT_TRUE(history->count() > 0);
     size_t count1 = history->count();
@@ -872,11 +872,11 @@ TEST_F(WalletTest1, WalletTransactionAndHistory)
     std::string wallet4_addr = Utils::get_wallet_address(CURRENT_DST_WALLET, TESTNET_WALLET_PASS);
 
 
-    XCash::PendingTransaction * tx = wallet_src->createTransaction(wallet4_addr,
+    Rapidly::PendingTransaction * tx = wallet_src->createTransaction(wallet4_addr,
                                                                        PAYMENT_ID_EMPTY,
-                                                                       AMOUNT_10XCASH * 5, 1, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+                                                                       AMOUNT_10RAPD * 5, 1, Rapidly::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
-    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->status() == Rapidly::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
     history = wallet_src->history();
     history->refresh();
@@ -893,11 +893,11 @@ TEST_F(WalletTest1, WalletTransactionAndHistory)
 TEST_F(WalletTest1, WalletTransactionWithPaymentId)
 {
 
-    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
-    XCash::TransactionHistory * history = wallet_src->history();
+    Rapidly::TransactionHistory * history = wallet_src->history();
     history->refresh();
     ASSERT_TRUE(history->count() > 0);
     size_t count1 = history->count();
@@ -908,22 +908,22 @@ TEST_F(WalletTest1, WalletTransactionWithPaymentId)
         Utils::print_transaction(t);
     }
 
-    std::string payment_id = XCash::Wallet::genPaymentId();
+    std::string payment_id = Rapidly::Wallet::genPaymentId();
     ASSERT_TRUE(payment_id.length() == 16);
-    XCash::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(wallet_dst != nullptr);
     std::string integrated_address = wallet_dst->integratedAddress(payment_id);
     ASSERT_FALSE(integrated_address.empty());
     ASSERT_TRUE(wmgr->closeWallet(wallet_dst));
 
-    XCash::PendingTransaction * tx = wallet_src->createTransaction(integrated_address,
+    Rapidly::PendingTransaction * tx = wallet_src->createTransaction(integrated_address,
                                                                        PAYMENT_ID_EMPTY,
-                                                                       AMOUNT_1XCASH, 1, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+                                                                       AMOUNT_1RAPD, 1, Rapidly::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
     std::cerr << "Transaction status: " << tx->status() << std::endl;
-    std::cerr << "Transaction fee: " << XCash::Wallet::displayAmount(tx->fee()) << std::endl;
+    std::cerr << "Transaction fee: " << Rapidly::Wallet::displayAmount(tx->fee()) << std::endl;
     std::cerr << "Transaction error: " << tx->errorString() << std::endl;
-    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->status() == Rapidly::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
     history = wallet_src->history();
     history->refresh();
@@ -946,31 +946,31 @@ TEST_F(WalletTest1, WalletTransactionWithPaymentId)
 
 TEST_F(WalletTest1, WalletTransactionMultDestWithPaymentId)
 {
-    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
-    XCash::TransactionHistory * history = wallet_src->history();
+    Rapidly::TransactionHistory * history = wallet_src->history();
     history->refresh();
     size_t count = history->count();
 
-    std::string payment_id = XCash::Wallet::genPaymentId();
+    std::string payment_id = Rapidly::Wallet::genPaymentId();
     ASSERT_TRUE(payment_id.length() == 16);
-    XCash::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(wallet_dst != nullptr);
     std::string integrated_address = wallet_dst->integratedAddress(payment_id);
     ASSERT_FALSE(integrated_address.empty());
     ASSERT_TRUE(wmgr->closeWallet(wallet_dst));
 
     const std::vector<std::string> destinations{integrated_address, wallet_src->mainAddress()};
-    const std::vector<uint64_t> amounts{AMOUNT_1XCASH, AMOUNT_1XCASH};
-    XCash::PendingTransaction * tx = wallet_src->createTransactionMultDest(
+    const std::vector<uint64_t> amounts{AMOUNT_1RAPD, AMOUNT_1RAPD};
+    Rapidly::PendingTransaction * tx = wallet_src->createTransactionMultDest(
             destinations, PAYMENT_ID_EMPTY, amounts, 1,
-            XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+            Rapidly::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
     std::cerr << "Transaction status: " << tx->status() << std::endl;
-    std::cerr << "Transaction fee: " << XCash::Wallet::displayAmount(tx->fee()) << std::endl;
+    std::cerr << "Transaction fee: " << Rapidly::Wallet::displayAmount(tx->fee()) << std::endl;
     std::cerr << "Transaction error: " << tx->errorString() << std::endl;
-    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->status() == Rapidly::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
     history->refresh();
     ASSERT_TRUE(count != history->count());
@@ -987,10 +987,10 @@ TEST_F(WalletTest1, WalletTransactionMultDestWithPaymentId)
 }
 
 
-struct MyWalletListener : public XCash::WalletListener
+struct MyWalletListener : public Rapidly::WalletListener
 {
 
-    XCash::Wallet * wallet;
+    Rapidly::Wallet * wallet;
     uint64_t total_tx;
     uint64_t total_rx;
     boost::mutex  mutex;
@@ -1007,7 +1007,7 @@ struct MyWalletListener : public XCash::WalletListener
 
 
 
-    MyWalletListener(XCash::Wallet * wallet)
+    MyWalletListener(Rapidly::Wallet * wallet)
         : total_tx(0), total_rx(0)
     {
         reset();
@@ -1083,7 +1083,7 @@ struct MyWalletListener : public XCash::WalletListener
 TEST_F(WalletTest2, WalletCallBackRefreshedSync)
 {
 
-    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     MyWalletListener * wallet_src_listener = new MyWalletListener(wallet_src);
     ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->connected());
@@ -1099,7 +1099,7 @@ TEST_F(WalletTest2, WalletCallBackRefreshedSync)
 TEST_F(WalletTest2, WalletCallBackRefreshedAsync)
 {
 
-    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     MyWalletListener * wallet_src_listener = new MyWalletListener(wallet_src);
 
     boost::chrono::seconds wait_for = boost::chrono::seconds(20);
@@ -1121,26 +1121,26 @@ TEST_F(WalletTest2, WalletCallBackRefreshedAsync)
 TEST_F(WalletTest2, WalletCallbackSent)
 {
 
-    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
     MyWalletListener * wallet_src_listener = new MyWalletListener(wallet_src);
     uint64_t balance = wallet_src->balance(0);
     std::cout << "** Balance: " << wallet_src->displayAmount(wallet_src->balance(0)) <<  std::endl;
-    XCash::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
 
-    uint64_t amount = AMOUNT_1XCASH * 5;
-    std::cout << "** Sending " << XCash::Wallet::displayAmount(amount) << " to " << wallet_dst->mainAddress();
+    uint64_t amount = AMOUNT_1RAPD * 5;
+    std::cout << "** Sending " << Rapidly::Wallet::displayAmount(amount) << " to " << wallet_dst->mainAddress();
 
 
-    XCash::PendingTransaction * tx = wallet_src->createTransaction(wallet_dst->mainAddress(),
+    Rapidly::PendingTransaction * tx = wallet_src->createTransaction(wallet_dst->mainAddress(),
                                                                        PAYMENT_ID_EMPTY,
-                                                                       amount, 1, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
-    std::cout << "** Committing transaction: " << XCash::Wallet::displayAmount(tx->amount())
-              << " with fee: " << XCash::Wallet::displayAmount(tx->fee());
+                                                                       amount, 1, Rapidly::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+    std::cout << "** Committing transaction: " << Rapidly::Wallet::displayAmount(tx->amount())
+              << " with fee: " << Rapidly::Wallet::displayAmount(tx->fee());
 
-    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->status() == Rapidly::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
 
     wallet_src->startRefresh();
@@ -1161,29 +1161,29 @@ TEST_F(WalletTest2, WalletCallbackSent)
 TEST_F(WalletTest2, WalletCallbackReceived)
 {
 
-    XCash::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_src = wmgr->openWallet(CURRENT_SRC_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
     std::cout << "** Balance src1: " << wallet_src->displayAmount(wallet_src->balance(0)) <<  std::endl;
 
-    XCash::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_dst = wmgr->openWallet(CURRENT_DST_WALLET, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     ASSERT_TRUE(init_wallet(wallet_dst));
     ASSERT_TRUE(wallet_dst->refresh());
     uint64_t balance = wallet_dst->balance(0);
     std::cout << "** Balance dst1: " << wallet_dst->displayAmount(wallet_dst->balance(0)) <<  std::endl;
     std::unique_ptr<MyWalletListener> wallet_dst_listener (new MyWalletListener(wallet_dst));
 
-    uint64_t amount = AMOUNT_1XCASH * 5;
-    std::cout << "** Sending " << XCash::Wallet::displayAmount(amount) << " to " << wallet_dst->mainAddress();
-    XCash::PendingTransaction * tx = wallet_src->createTransaction(wallet_dst->mainAddress(),
+    uint64_t amount = AMOUNT_1RAPD * 5;
+    std::cout << "** Sending " << Rapidly::Wallet::displayAmount(amount) << " to " << wallet_dst->mainAddress();
+    Rapidly::PendingTransaction * tx = wallet_src->createTransaction(wallet_dst->mainAddress(),
                                                                        PAYMENT_ID_EMPTY,
-                                                                       amount, 1, XCash::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
+                                                                       amount, 1, Rapidly::PendingTransaction::Priority_Medium, 0, std::set<uint32_t>{});
 
-    std::cout << "** Committing transaction: " << XCash::Wallet::displayAmount(tx->amount())
-              << " with fee: " << XCash::Wallet::displayAmount(tx->fee());
+    std::cout << "** Committing transaction: " << Rapidly::Wallet::displayAmount(tx->amount())
+              << " with fee: " << Rapidly::Wallet::displayAmount(tx->fee());
 
-    ASSERT_TRUE(tx->status() == XCash::PendingTransaction::Status_Ok);
+    ASSERT_TRUE(tx->status() == Rapidly::PendingTransaction::Status_Ok);
     ASSERT_TRUE(tx->commit());
 
     wallet_dst->startRefresh();
@@ -1209,7 +1209,7 @@ TEST_F(WalletTest2, WalletCallbackReceived)
 TEST_F(WalletTest2, WalletCallbackNewBlock)
 {
 
-    XCash::Wallet * wallet_src = wmgr->openWallet(TESTNET_WALLET5_NAME, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
+    Rapidly::Wallet * wallet_src = wmgr->openWallet(TESTNET_WALLET5_NAME, TESTNET_WALLET_PASS, WALLET_NETWORK_TYPE);
     // make sure testnet daemon is running
     ASSERT_TRUE(init_wallet(wallet_src));
     ASSERT_TRUE(wallet_src->refresh());
@@ -1281,7 +1281,7 @@ int main(int argc, char** argv)
     }
 
     ::testing::InitGoogleTest(&argc, argv);
-    XCash::WalletManagerFactory::setLogLevel(XCash::WalletManagerFactory::LogLevel_Max);
+    Rapidly::WalletManagerFactory::setLogLevel(Rapidly::WalletManagerFactory::LogLevel_Max);
     return RUN_ALL_TESTS();
     CATCH_ENTRY_L0("main", 1);
 }

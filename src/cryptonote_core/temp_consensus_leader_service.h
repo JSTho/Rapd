@@ -58,8 +58,8 @@ namespace cryptonote
      */
     struct config
     {
-      std::string leader_id;                    // Leader identifier (X-CASH address)
-      crypto::public_key leader_pubkey;         // Leader X-CASH address public key (for rewards)
+      std::string leader_id;                    // Leader identifier (Rapd address)
+      crypto::public_key leader_pubkey;         // Leader Rapd address public key (for rewards)
       crypto::public_key leader_ed25519_pubkey; // Leader Ed25519 public key (for block signatures)
       crypto::secret_key leader_seckey;         // Leader Ed25519 secret key (seed, 32 bytes)
       unsigned char libsodium_seckey[64];       // Full libsodium secret key (64 bytes) for signing

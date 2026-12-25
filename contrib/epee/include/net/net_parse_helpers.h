@@ -28,8 +28,8 @@
 #include <boost/lexical_cast.hpp>
 #include "http_base.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net"
 
 namespace epee
 {

@@ -69,13 +69,13 @@
 #include "scope_guard.h"
 #include "time_helper.h"
 
-#include "blockchain_xcash.h"
+#include "blockchain_rapidly.h"
 #include "pos_tx.h"
 #include "pos/pos_tax.h"
 #include "temp_consensus_validator.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "blockchain"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "blockchain"
 
 #define FIND_BLOCKCHAIN_SUPPLEMENT_MAX_SIZE (100*1024*1024) // 100 MB
 
@@ -4605,7 +4605,7 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
     MINFO("=== DEBUG: About to call m_db->block_txn_stop() ===");
     MINFO("=== DEBUG: Still inside if (valid) block ===");
   }
-  // check if the block is valid in the X-CASH proof of stake (external module)
+  // check if the block is valid in the delegated proof of private stake (DPOPS, external module)
   else if (version >= HF_VERSION_PROOF_OF_STAKE && !check_block_validity(bl, (std::size_t)m_db->height()))
   {
     bvc.m_added_to_main_chain = false;
@@ -4653,7 +4653,7 @@ void Blockchain::check_against_checkpoints(const checkpoints& points, bool enfor
         }
         else
         {
-          LOG_ERROR("WARNING: local blockchain failed to pass a X-CASHPulse checkpoint, and you could be on a fork. You should either sync up from scratch, OR download a fresh blockchain bootstrap, OR enable checkpoint enforcing with the --enforce-dns-checkpointing command-line option");
+          LOG_ERROR("WARNING: local blockchain failed to pass a RapidlyPulse checkpoint, and you could be on a fork. You should either sync up from scratch, OR download a fresh blockchain bootstrap, OR enable checkpoint enforcing with the --enforce-dns-checkpointing command-line option");
         }
       }
     }

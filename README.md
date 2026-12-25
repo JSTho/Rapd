@@ -1,10 +1,10 @@
-# Xcash Tech Core
+# Rapidly Tech Core
 
-**Xcash Tech Core Migration** is a temporary blockchain network implementation with **leader-based consensus** for controlled migration from legacy chain to new infrastructure.
+**Rapidly Tech Core Migration** is a temporary blockchain network implementation with **leader-based consensus** for controlled migration from legacy chain to new infrastructure.
 
 ## Overview
 
-This branch implements a **temporary consensus mechanism** that allows controlled block production during the X-CASH blockchain migration process:
+This branch implements a **temporary consensus mechanism** that allows controlled block production during the Rapd blockchain migration process:
 
 - **Leader/Follower Architecture**: One designated leader node generates blocks, follower nodes validate
 - **Ed25519 Signature Validation**: All blocks are cryptographically signed and verified
@@ -96,5 +96,5 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ---
 
 <div align="center">
-**Built with ❤️ by the Xcash Tech Team**
+**Built with ❤️ by the Rapidly Tech Team**
 </div>

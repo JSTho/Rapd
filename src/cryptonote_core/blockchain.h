@@ -728,7 +728,7 @@ namespace cryptonote
 
     /**
      * @brief whether the pool passes on transactions that pay no fee: from the start of proof of stake on, when none pays
-     * one (the network tax takes its place); before, as in Monero, one without a fee stays with this node
+     * one (the network tax takes its place); before, as upstream, one without a fee stays with this node
      */
     bool relays_without_fee() const;
 
@@ -1960,7 +1960,7 @@ namespace cryptonote
      * @brief loads block hashes from compiled-in data set
      *
      * A (possibly empty) set of block hashes can be compiled into the
-     * xcash daemon binary.  This function loads those hashes into
+     * Rapidly daemon binary.  This function loads those hashes into
      * a useful state.
      * 
      * @param get_checkpoints if set, will be called to get checkpoints data

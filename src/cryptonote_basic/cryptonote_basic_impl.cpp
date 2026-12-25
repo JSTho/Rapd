@@ -38,8 +38,8 @@
 #include "int-util.h"
 #include "common/dns_utils.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "cn"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "cn"
 
 using namespace epee;
 

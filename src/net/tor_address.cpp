@@ -136,7 +136,7 @@ namespace net
 
         std::string normalized_host{host};
         net::canonicalize_host(normalized_host);
-        XCASH_CHECK(host_check(normalized_host));
+        RAPIDLY_CHECK(host_check(normalized_host));
 
         std::uint16_t porti = default_port;
         if (!port.empty() && !epee::string_tools::get_xtype_from_string(porti, std::string{port}))

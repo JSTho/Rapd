@@ -31,11 +31,11 @@ set(serialization_sources
 
 set(serialization_headers)
 
-xcash_find_all_headers(serialization_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(serialization_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(serialization
+rapidly_private_headers(serialization
   ${serialization_private_headers})
-xcash_add_library(serialization
+rapidly_add_library(serialization
   ${serialization_sources}
   ${serialization_headers}
   ${serialization_private_headers})

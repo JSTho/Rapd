@@ -48,13 +48,13 @@ using namespace boost::filesystem;
 using namespace epee::file_io_utils;
 
 // Rapd: tests/data/wallet_00fd416a.keys holds the keys of upstream's test wallet with Rapd's decimal point
-// (Monero's 12 is refused here), and the cache beside it was written by Rapd, which cannot read upstream's.
+// (upstream's 12 is refused here), and the cache beside it was written by Rapd, which cannot read upstream's.
 // This is the address of those keys under Rapd's prefix.
 static constexpr const char WALLET_00fd416a_PRIMARY_ADDRESS[] =
     "XCA1eCxvwQoVphdiYURg32bbCVeo8EkTzS5wB4zgem1daAR8x14A8LvByAZhMiWuuE4Dnss8XtbHKDLPkjKMDTLm3tTMuJ3VY7";
 
 // https://github.com/monero-project/monero/blob/67d190ce7c33602b6a3b804f633ee1ddb7fbb4a1/src/wallet/wallet2.cpp#L156
-static constexpr const char WALLET2_ASCII_OUTPUT_MAGIC[] = "MoneroAsciiDataV1";
+static constexpr const char WALLET2_ASCII_OUTPUT_MAGIC[] = "RapidlyAsciiDataV1";
 
 TEST(wallet_restore_date, validates_calendar_date)
 {
@@ -196,7 +196,7 @@ public:
     }
 };
 
-// Adapted from upstream: a generated wallet instead of Monero's test wallet file, and the expected numbers follow this
+// Adapted from upstream: a generated wallet instead of upstream's test wallet file, and the expected numbers follow this
 // tree's balance rules, which neither apply the ignore-outputs limits nor count incoming pool payments.
 TEST(wallet_balance, batched_account_balances_match_individual_balances)
 {
@@ -644,7 +644,7 @@ TEST(wallet_storage, store_to_mem2file)
 
 TEST(wallet_storage, export_key_images_uses_generated_key_image)
 {
-    // Rapd: upstream loads its testnet wallet 9svHk1 here, which does not load in Rapd (Monero's decimal
+    // Rapd: upstream loads its testnet wallet 9svHk1 here, which does not load in Rapd (upstream's decimal
     // point and testnet genesis); a wallet made on the spot that received one output serves the same purpose.
     // It is unattended, so that scanning the output does not ask a callback for the password.
     epee::wipeable_string password("test");
@@ -783,7 +783,7 @@ TEST(wallet_storage, watch_only_wallet_with_distinct_password)
 
 TEST(wallet_storage, upgrade_legacy_unencrypted_keys)
 {
-    const path test_dir = temp_directory_path() / unique_path("xcash-legacy-keys-%%%%-%%%%");
+    const path test_dir = temp_directory_path() / unique_path("rapidly-legacy-keys-%%%%-%%%%");
     ASSERT_TRUE(create_directory(test_dir));
     struct test_dir_cleanup
     {
@@ -947,7 +947,7 @@ TEST(wallet_storage, change_password_different_file)
 
 TEST(wallet_storage, change_password_in_memory)
 {
-    const epee::wipeable_string password1("monero");
+    const epee::wipeable_string password1("rapidly");
     const epee::wipeable_string password2("means money");
     const epee::wipeable_string password_wrong("is traceable");
 

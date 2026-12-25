@@ -95,7 +95,7 @@ TEST(peer_list, rejects_ipv4_link_local_by_default)
   EXPECT_TRUE(white.empty());
 }
 
-// Nodes of the original XCash do not pass on that a peer lets others use its RPC server: their lists do
+// Upstream nodes do not pass on that a peer lets others use its RPC server: their lists do
 // not take that away again.
 TEST(peer_list, the_rpc_port_of_a_peer_is_not_forgotten)
 {

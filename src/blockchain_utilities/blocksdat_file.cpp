@@ -28,8 +28,8 @@
 
 #include "blocksdat_file.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "bcutil"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "bcutil"
 
 namespace po = boost::program_options;
 

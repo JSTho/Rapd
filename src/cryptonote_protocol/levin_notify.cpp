@@ -47,8 +47,8 @@
 #include "net/dandelionpp.h"
 #include "p2p/net_node.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net.p2p.tx"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net.p2p.tx"
 
 namespace cryptonote
 {
@@ -584,7 +584,7 @@ namespace levin
       epee::byte_slice message =
         make_tx_message(std::move(txs), pad_txs).finalize_notify(NOTIFY_NEW_TRANSACTIONS::ID);
 
-      // traditional monero send technique
+      // traditional Rapidly send technique
       boost::asio::dispatch(zone_->strand, flood_notify{zone_, std::move(message), source});
     }
 

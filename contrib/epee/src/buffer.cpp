@@ -30,8 +30,8 @@
 #include <string.h>
 #include "net/buffer.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net.buffer"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net.buffer"
 
 namespace epee
 {

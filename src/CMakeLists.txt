@@ -37,13 +37,13 @@ if (STACK_TRACE AND NOT STATIC AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_
   set(STACK_TRACE_USE_WRAP ON)
 endif()
 
-function (xcash_private_headers group)
+function (rapidly_private_headers group)
   source_group("${group}\\Private"
     FILES
       ${ARGN})
 endfunction ()
 
-function (xcash_install_headers subdir)
+function (rapidly_install_headers subdir)
   install(
     FILES       ${ARGN}
     DESTINATION "include/${subdir}"
@@ -61,7 +61,7 @@ function (enable_stack_trace target)
   endif()
 endfunction()
 
-function (xcash_add_executable name)
+function (rapidly_add_executable name)
   source_group("${name}"
     FILES
       ${ARGN})
@@ -79,12 +79,12 @@ function (xcash_add_executable name)
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   enable_stack_trace("${name}")
   
-  xcash_set_target_no_relink("${name}")
-  xcash_set_target_strip    ("${name}")
+  rapidly_set_target_no_relink("${name}")
+  rapidly_set_target_strip    ("${name}")
 endfunction ()
 
 include(Version)
-xcash_add_library(version SOURCES ${PROJECT_BINARY_DIR}/version.cpp DEPENDS genversion)
+rapidly_add_library(version SOURCES ${PROJECT_BINARY_DIR}/version.cpp DEPENDS genversion)
 
 add_subdirectory(common)
 add_subdirectory(crypto)

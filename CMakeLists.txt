@@ -56,7 +56,7 @@ if (IOS)
     INCLUDE(CmakeLists_IOS.txt)
 endif()
 
-project(xcash)
+project(rapidly)
 
 # external/blst has an assembly file
 enable_language(C ASM)
@@ -104,15 +104,15 @@ if (USE_COMPILATION_TIME_PROFILER)
 endif()
 
 if (CMAKE_MAKE_PROGRAM MATCHES "ninja")
-  set(XCASH_PARALLEL_COMPILE_JOBS "" CACHE STRING "The maximum number of concurrent compilation jobs.")
-  if (XCASH_PARALLEL_COMPILE_JOBS)
-    set_property(GLOBAL APPEND PROPERTY JOB_POOLS compile_job_pool=${XCASH_PARALLEL_COMPILE_JOBS})
+  set(RAPIDLY_PARALLEL_COMPILE_JOBS "" CACHE STRING "The maximum number of concurrent compilation jobs.")
+  if (RAPIDLY_PARALLEL_COMPILE_JOBS)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS compile_job_pool=${RAPIDLY_PARALLEL_COMPILE_JOBS})
     set(CMAKE_JOB_POOL_COMPILE compile_job_pool)
   endif ()
 
-  set(XCASH_PARALLEL_LINK_JOBS "" CACHE STRING "The maximum number of concurrent link jobs.")
-  if (XCASH_PARALLEL_LINK_JOBS)
-    set_property(GLOBAL APPEND PROPERTY JOB_POOLS link_job_pool=${XCASH_PARALLEL_LINK_JOBS})
+  set(RAPIDLY_PARALLEL_LINK_JOBS "" CACHE STRING "The maximum number of concurrent link jobs.")
+  if (RAPIDLY_PARALLEL_LINK_JOBS)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS link_job_pool=${RAPIDLY_PARALLEL_LINK_JOBS})
     set(CMAKE_JOB_POOL_LINK link_job_pool)
   endif ()
 endif ()
@@ -126,9 +126,9 @@ if (USE_CLANG_TIDY_C OR USE_CLANG_TIDY_CXX)
 	include(SetClangTidy)
 endif()
 if (USE_CLANG_TIDY_C)
-	monero_clang_tidy("C")
+	rapidly_clang_tidy("C")
 elseif (USE_CLANG_TIDY_CXX)
-	monero_clang_tidy("CXX")
+	rapidly_clang_tidy("CXX")
 endif()
 
 # Require C11/C++17 and disable extensions for all targets
@@ -185,7 +185,7 @@ function (add_definition_if_library_exists library function header var)
 endfunction()
 
 option(RELINK_TARGETS "Relink targets, when just a dependent .so changed, but not its header?" OFF)
-function (xcash_set_target_no_relink target)
+function (rapidly_set_target_no_relink target)
   if (RELINK_TARGETS MATCHES OFF)
     # Will not relink the target, when just its dependent .so has changed, but not its interface
     set_target_properties("${target}" PROPERTIES LINK_DEPENDS_NO_SHARED true)
@@ -193,7 +193,7 @@ function (xcash_set_target_no_relink target)
 endfunction()
 
 option(STRIP_TARGETS "Strip symbols from targets?" OFF)
-function (xcash_set_target_strip target)
+function (rapidly_set_target_strip target)
   if (STRIP_TARGETS)
     set_target_properties("${target}" PROPERTIES LINK_FLAGS_RELEASE -s)
     set_target_properties("${target}" PROPERTIES LINK_FLAGS_DEBUG -s)
@@ -201,15 +201,15 @@ function (xcash_set_target_strip target)
   endif()
 endfunction()
 
-function (xcash_add_minimal_executable name)
+function (rapidly_add_minimal_executable name)
   source_group("${name}"
     FILES
       ${ARGN})
 
   add_executable("${name}"
     ${ARGN})
-    xcash_set_target_no_relink("${name}")
-    xcash_set_target_strip    ("${name}")
+    rapidly_set_target_no_relink("${name}")
+    rapidly_set_target_strip    ("${name}")
 endfunction()
 
 # Finds all headers in a directory and its subdirs, to be able to search for them and autosave in IDEs.
@@ -217,7 +217,7 @@ endfunction()
 # Parameters:
 # - headers_found:    Output variable, which will hold the found headers
 # - module_root_dir:  The search path for the headers. Typically it will be the module's root dir, so "${CMAKE_CURRENT_SOURCE_DIR}" or a derivative of it.
-macro (xcash_find_all_headers headers_found module_root_dir)
+macro (rapidly_find_all_headers headers_found module_root_dir)
   file(GLOB ${headers_found}
            "${module_root_dir}/*.h*"    # h* will include hpps as well.
            "${module_root_dir}/**/*.h*" # Any number of subdirs will be included.
@@ -437,25 +437,25 @@ elseif(CMAKE_SYSTEM_NAME MATCHES ".*BSDI.*")
   set(BSDI TRUE)
 endif()
 
-set(XCASH_DEPENDENCY_HINTS "")
+set(RAPIDLY_DEPENDENCY_HINTS "")
 include_directories(external/rapidjson/include external/easylogging++ src contrib/epee/include external)
 if(APPLE)
-  set(_xcash_homebrew_prefix "$ENV{HOMEBREW_PREFIX}")
-  if(NOT _xcash_homebrew_prefix AND EXISTS "/opt/homebrew")
-    set(_xcash_homebrew_prefix "/opt/homebrew")
+  set(_rapidly_homebrew_prefix "$ENV{HOMEBREW_PREFIX}")
+  if(NOT _rapidly_homebrew_prefix AND EXISTS "/opt/homebrew")
+    set(_rapidly_homebrew_prefix "/opt/homebrew")
   endif()
-  if(_xcash_homebrew_prefix)
+  if(_rapidly_homebrew_prefix)
     if(CMAKE_PREFIX_PATH)
-      set(CMAKE_PREFIX_PATH "${_xcash_homebrew_prefix};${_xcash_homebrew_prefix}/opt/openssl@3;${_xcash_homebrew_prefix}/opt;${CMAKE_PREFIX_PATH}")
+      set(CMAKE_PREFIX_PATH "${_rapidly_homebrew_prefix};${_rapidly_homebrew_prefix}/opt/openssl@3;${_rapidly_homebrew_prefix}/opt;${CMAKE_PREFIX_PATH}")
     else()
-      set(CMAKE_PREFIX_PATH "${_xcash_homebrew_prefix};${_xcash_homebrew_prefix}/opt/openssl@3;${_xcash_homebrew_prefix}/opt")
+      set(CMAKE_PREFIX_PATH "${_rapidly_homebrew_prefix};${_rapidly_homebrew_prefix}/opt/openssl@3;${_rapidly_homebrew_prefix}/opt")
     endif()
-    set(XCASH_DEPENDENCY_HINTS "${_xcash_homebrew_prefix};${_xcash_homebrew_prefix}/opt")
-    set(BOOST_ROOT "${_xcash_homebrew_prefix}" CACHE PATH "Preferred Boost prefix" FORCE)
-    if(EXISTS "${_xcash_homebrew_prefix}/opt/openssl@3")
-      set(OpenSSL_ROOT_DIR "${_xcash_homebrew_prefix}/opt/openssl@3" CACHE PATH "Preferred OpenSSL prefix" FORCE)
+    set(RAPIDLY_DEPENDENCY_HINTS "${_rapidly_homebrew_prefix};${_rapidly_homebrew_prefix}/opt")
+    set(BOOST_ROOT "${_rapidly_homebrew_prefix}" CACHE PATH "Preferred Boost prefix" FORCE)
+    if(EXISTS "${_rapidly_homebrew_prefix}/opt/openssl@3")
+      set(OpenSSL_ROOT_DIR "${_rapidly_homebrew_prefix}/opt/openssl@3" CACHE PATH "Preferred OpenSSL prefix" FORCE)
     endif()
-    set(SODIUM_ROOT_DIR "${_xcash_homebrew_prefix}" CACHE PATH "Preferred libsodium prefix" FORCE)
+    set(SODIUM_ROOT_DIR "${_rapidly_homebrew_prefix}" CACHE PATH "Preferred libsodium prefix" FORCE)
   endif()
 endif()
 
@@ -550,20 +550,20 @@ if (APPLE AND NOT IOS)
 endif()
 
 find_package(OpenSSL 1.1.1 REQUIRED)
-if(APPLE AND _xcash_homebrew_prefix)
-  set(_xcash_openssl_prefix "${_xcash_homebrew_prefix}/opt/openssl@3")
-  if(OPENSSL_CRYPTO_LIBRARY MATCHES "/usr/local" AND EXISTS "${_xcash_openssl_prefix}/lib/libcrypto.dylib")
-    set(OPENSSL_CRYPTO_LIBRARY "${_xcash_openssl_prefix}/lib/libcrypto.dylib" CACHE FILEPATH "OpenSSL crypto library" FORCE)
+if(APPLE AND _rapidly_homebrew_prefix)
+  set(_rapidly_openssl_prefix "${_rapidly_homebrew_prefix}/opt/openssl@3")
+  if(OPENSSL_CRYPTO_LIBRARY MATCHES "/usr/local" AND EXISTS "${_rapidly_openssl_prefix}/lib/libcrypto.dylib")
+    set(OPENSSL_CRYPTO_LIBRARY "${_rapidly_openssl_prefix}/lib/libcrypto.dylib" CACHE FILEPATH "OpenSSL crypto library" FORCE)
   endif()
-  if(OPENSSL_SSL_LIBRARY MATCHES "/usr/local" AND EXISTS "${_xcash_openssl_prefix}/lib/libssl.dylib")
-    set(OPENSSL_SSL_LIBRARY "${_xcash_openssl_prefix}/lib/libssl.dylib" CACHE FILEPATH "OpenSSL SSL library" FORCE)
+  if(OPENSSL_SSL_LIBRARY MATCHES "/usr/local" AND EXISTS "${_rapidly_openssl_prefix}/lib/libssl.dylib")
+    set(OPENSSL_SSL_LIBRARY "${_rapidly_openssl_prefix}/lib/libssl.dylib" CACHE FILEPATH "OpenSSL SSL library" FORCE)
   endif()
-  if(OPENSSL_INCLUDE_DIR MATCHES "/usr/local" AND EXISTS "${_xcash_openssl_prefix}/include")
-    set(OPENSSL_INCLUDE_DIR "${_xcash_openssl_prefix}/include" CACHE PATH "OpenSSL include dir" FORCE)
+  if(OPENSSL_INCLUDE_DIR MATCHES "/usr/local" AND EXISTS "${_rapidly_openssl_prefix}/include")
+    set(OPENSSL_INCLUDE_DIR "${_rapidly_openssl_prefix}/include" CACHE PATH "OpenSSL include dir" FORCE)
   endif()
-  if(EXISTS "${_xcash_openssl_prefix}/lib/libssl.dylib" AND EXISTS "${_xcash_openssl_prefix}/lib/libcrypto.dylib")
-    set(OPENSSL_LIBRARIES "${_xcash_openssl_prefix}/lib/libssl.dylib;${_xcash_openssl_prefix}/lib/libcrypto.dylib" CACHE STRING "OpenSSL libraries" FORCE)
-    set(OPENSSL_CRYPTO_LIBRARIES "${_xcash_openssl_prefix}/lib/libcrypto.dylib" CACHE STRING "OpenSSL crypto libraries" FORCE)
+  if(EXISTS "${_rapidly_openssl_prefix}/lib/libssl.dylib" AND EXISTS "${_rapidly_openssl_prefix}/lib/libcrypto.dylib")
+    set(OPENSSL_LIBRARIES "${_rapidly_openssl_prefix}/lib/libssl.dylib;${_rapidly_openssl_prefix}/lib/libcrypto.dylib" CACHE STRING "OpenSSL libraries" FORCE)
+    set(OPENSSL_CRYPTO_LIBRARIES "${_rapidly_openssl_prefix}/lib/libcrypto.dylib" CACHE STRING "OpenSSL crypto libraries" FORCE)
   endif()
 endif()
 message(STATUS "Using OpenSSL include dir at ${OPENSSL_INCLUDE_DIR}")
@@ -605,7 +605,7 @@ option(COVERAGE "Enable profiling for test coverage report" OFF)
 if(COVERAGE)
     message(STATUS "Building with profiling for test coverage report")
 endif()
-macro (xcash_enable_coverage)
+macro (rapidly_enable_coverage)
   if(COVERAGE)
     foreach(COV_FLAG -fprofile-arcs -ftest-coverage --coverage)
       set(CMAKE_C_FLAGS   "${CMAKE_C_FLAGS}   ${COV_FLAG}")
@@ -614,29 +614,29 @@ macro (xcash_enable_coverage)
   endif()
 endmacro()
 
-function (xcash_add_library name)
-    xcash_add_library_with_deps(NAME "${name}" SOURCES ${ARGN})
+function (rapidly_add_library name)
+    rapidly_add_library_with_deps(NAME "${name}" SOURCES ${ARGN})
 endfunction()
 
-function (xcash_add_library_with_deps)
-  cmake_parse_arguments(XCASH_ADD_LIBRARY "" "NAME" "DEPENDS;SOURCES" ${ARGN})
-  source_group("${XCASH_ADD_LIBRARY_NAME}" FILES ${XCASH_ADD_LIBRARY_SOURCES})
+function (rapidly_add_library_with_deps)
+  cmake_parse_arguments(RAPIDLY_ADD_LIBRARY "" "NAME" "DEPENDS;SOURCES" ${ARGN})
+  source_group("${RAPIDLY_ADD_LIBRARY_NAME}" FILES ${RAPIDLY_ADD_LIBRARY_SOURCES})
 
   # Define a ("virtual") object library and an actual library that links those
   # objects together. The virtual libraries can be arbitrarily combined to link
   # any subset of objects into one library archive. This is used for releasing
   # libwallet, which combines multiple components.
-  set(objlib obj_${XCASH_ADD_LIBRARY_NAME})
-  add_library(${objlib} OBJECT ${XCASH_ADD_LIBRARY_SOURCES})
-  add_library("${XCASH_ADD_LIBRARY_NAME}" $<TARGET_OBJECTS:${objlib}>)
-  xcash_set_target_no_relink("${XCASH_ADD_LIBRARY_NAME}")
-  xcash_set_target_strip    ("${XCASH_ADD_LIBRARY_NAME}")
-  if (XCASH_ADD_LIBRARY_DEPENDS)
-    add_dependencies(${objlib} ${XCASH_ADD_LIBRARY_DEPENDS})
+  set(objlib obj_${RAPIDLY_ADD_LIBRARY_NAME})
+  add_library(${objlib} OBJECT ${RAPIDLY_ADD_LIBRARY_SOURCES})
+  add_library("${RAPIDLY_ADD_LIBRARY_NAME}" $<TARGET_OBJECTS:${objlib}>)
+  rapidly_set_target_no_relink("${RAPIDLY_ADD_LIBRARY_NAME}")
+  rapidly_set_target_strip    ("${RAPIDLY_ADD_LIBRARY_NAME}")
+  if (RAPIDLY_ADD_LIBRARY_DEPENDS)
+    add_dependencies(${objlib} ${RAPIDLY_ADD_LIBRARY_DEPENDS})
   endif()
-  set_property(TARGET "${XCASH_ADD_LIBRARY_NAME}" PROPERTY FOLDER "libs")
+  set_property(TARGET "${RAPIDLY_ADD_LIBRARY_NAME}" PROPERTY FOLDER "libs")
   target_compile_definitions(${objlib}
-    PRIVATE $<TARGET_PROPERTY:${XCASH_ADD_LIBRARY_NAME},INTERFACE_COMPILE_DEFINITIONS>)
+    PRIVATE $<TARGET_PROPERTY:${RAPIDLY_ADD_LIBRARY_NAME},INTERFACE_COMPILE_DEFINITIONS>)
 endfunction ()
 
 add_subdirectory(external)
@@ -661,9 +661,9 @@ include_directories(${LIBUNWIND_INCLUDE})
 link_directories(${LIBUNWIND_LIBRARY_DIRS})
 
 # Hardware wallets: src/device builds its Ledger code only with HIDAPI_FOUND and HAVE_HIDAPI, and nothing
-# here looks for HIDAPI, so the programs are built without it, as the original XCash programs are (the lookup
+# here looks for HIDAPI, so the programs are built without it, as the upstream programs are (the lookup
 # of PCSC that stood here had no find module, found nothing and defined a macro no source file reads).
-# The Ledger code has not been run against a device application that signs XCash transactions.
+# The Ledger code has not been run against a device application that signs Rapd transactions.
 
   include(TestCXXAcceptsFlag)
   message(STATUS "Building on ${CMAKE_SYSTEM_PROCESSOR} for ${ARCH}")
@@ -759,7 +759,7 @@ link_directories(${LIBUNWIND_LIBRARY_DIRS})
 
   add_cxx_flag_if_supported(-Woverloaded-virtual CXX_WARNINGS)
 
-  xcash_enable_coverage()
+  rapidly_enable_coverage()
   # With GCC 6.1.1 the compiled binary malfunctions due to aliasing. Until that
   # is fixed in the code (Issue #847), force compiler to be conservative.
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fno-strict-aliasing")
@@ -891,7 +891,7 @@ endif()
 
   set(DEBUG_FLAGS "-g3")
 
-  # At least some CLANGs default to not enough for monero
+  # At least some CLANGs default to not enough for Rapidly
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ftemplate-depth=900")
 
   if(NOT DEFINED USE_LTO_DEFAULT)

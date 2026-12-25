@@ -818,86 +818,86 @@ TEST(Expect, EqualNoCopies)
 TEST(Expect, Macros) {
     EXPECT_TRUE(
         [] () -> std::error_code {
-            XCASH_PRECOND(true);
+            RAPIDLY_PRECOND(true);
             return common_error::kInvalidErrorCode;
         } () == common_error::kInvalidErrorCode
     );
     EXPECT_TRUE(
         [] () -> std::error_code {
-            XCASH_PRECOND(false);
+            RAPIDLY_PRECOND(false);
             return common_error::kInvalidErrorCode;
         } () == common_error::kInvalidArgument
     );
     EXPECT_TRUE(
         [] () -> expect<void> {
-            XCASH_PRECOND(true);
+            RAPIDLY_PRECOND(true);
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidErrorCode
     );
     EXPECT_TRUE(
         [] () -> expect<void> {
-            XCASH_PRECOND(false);
+            RAPIDLY_PRECOND(false);
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidArgument
     );
     EXPECT_TRUE(
         [] () -> expect<int> {
-            XCASH_PRECOND(true);
+            RAPIDLY_PRECOND(true);
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidErrorCode
     );
     EXPECT_TRUE(
         [] () -> expect<int> {
-            XCASH_PRECOND(false);
+            RAPIDLY_PRECOND(false);
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidArgument
     );
 
     EXPECT_TRUE(
         [] () -> std::error_code {
-            XCASH_CHECK(expect<void>{});
+            RAPIDLY_CHECK(expect<void>{});
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidErrorCode
     );
     EXPECT_TRUE(
         [] () -> std::error_code {
-            XCASH_CHECK(expect<void>{common_error::kInvalidArgument});
+            RAPIDLY_CHECK(expect<void>{common_error::kInvalidArgument});
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidArgument
     );
     EXPECT_TRUE(
         [] () -> expect<void> {
-            XCASH_CHECK(expect<void>{});
+            RAPIDLY_CHECK(expect<void>{});
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidErrorCode
     );
     EXPECT_TRUE(
         [] () -> expect<void> {
-            XCASH_CHECK(expect<void>{common_error::kInvalidArgument});
+            RAPIDLY_CHECK(expect<void>{common_error::kInvalidArgument});
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidArgument
     );
     EXPECT_TRUE(
         [] () -> expect<int> {
-            XCASH_CHECK(expect<void>{});
+            RAPIDLY_CHECK(expect<void>{});
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidErrorCode
     );
     EXPECT_TRUE(
         [] () -> expect<int> {
-            XCASH_CHECK(expect<void>{common_error::kInvalidArgument});
+            RAPIDLY_CHECK(expect<void>{common_error::kInvalidArgument});
             return {common_error::kInvalidErrorCode};
         } () == common_error::kInvalidArgument
     );
 
-    EXPECT_NO_THROW(XCASH_UNWRAP(success()));
-    EXPECT_NO_THROW(XCASH_UNWRAP(expect<void>{}));
-    EXPECT_NO_THROW(XCASH_UNWRAP(expect<int>{0}));
+    EXPECT_NO_THROW(RAPIDLY_UNWRAP(success()));
+    EXPECT_NO_THROW(RAPIDLY_UNWRAP(expect<void>{}));
+    EXPECT_NO_THROW(RAPIDLY_UNWRAP(expect<int>{0}));
     EXPECT_THROW(
-        XCASH_UNWRAP(expect<void>{common_error::kInvalidArgument}), std::system_error
+        RAPIDLY_UNWRAP(expect<void>{common_error::kInvalidArgument}), std::system_error
     );
     EXPECT_THROW(
-        XCASH_UNWRAP(expect<int>{common_error::kInvalidArgument}), std::system_error
+        RAPIDLY_UNWRAP(expect<int>{common_error::kInvalidArgument}), std::system_error
     );
 }
 

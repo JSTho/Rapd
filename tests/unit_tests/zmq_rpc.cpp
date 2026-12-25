@@ -119,9 +119,9 @@ namespace
   {
     net::zmq::socket sock{zmq_socket(ctx, ZMQ_PAIR)};
     if (!sock)
-      XCASH_ZMQ_THROW("failed to create socket");
+      RAPIDLY_ZMQ_THROW("failed to create socket");
     if (zmq_bind(sock.get(), address) != 0)
-      XCASH_ZMQ_THROW("socket bind failure");
+      RAPIDLY_ZMQ_THROW("socket bind failure");
     return sock;
   }
 
@@ -330,9 +330,9 @@ namespace
         pub(std::make_shared<cryptonote::listener::zmq_pub>(ctx.get()))
     {
       if (!dummy_client)
-        XCASH_ZMQ_THROW("failed to create socket");
+        RAPIDLY_ZMQ_THROW("failed to create socket");
       if (zmq_connect(dummy_client.get(), inproc_pub) != 0)
-        XCASH_ZMQ_THROW("failed to connect to dummy pub");
+        RAPIDLY_ZMQ_THROW("failed to connect to dummy pub");
     }
 
     virtual void TearDown() override final
@@ -385,9 +385,9 @@ namespace
 
       sub.reset(zmq_socket(ctx, ZMQ_SUB));
       if (!sub)
-        XCASH_ZMQ_THROW("failed to create socket");
+        RAPIDLY_ZMQ_THROW("failed to create socket");
       if (zmq_connect(sub.get(), inproc_pub) != 0)
-        XCASH_ZMQ_THROW("failed to connect to dummy pub");
+        RAPIDLY_ZMQ_THROW("failed to connect to dummy pub");
 
       server.run();
     }
@@ -404,7 +404,7 @@ namespace
     void subscribe(const char (&topic)[N])
     {
       if (zmq_setsockopt(sub.get(), ZMQ_SUBSCRIBE, topic, N - 1) != 0)
-        XCASH_ZMQ_THROW("failed to subscribe");
+        RAPIDLY_ZMQ_THROW("failed to subscribe");
     }
   };
 }

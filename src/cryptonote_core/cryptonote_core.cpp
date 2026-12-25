@@ -58,8 +58,8 @@ using namespace epee;
 
 #include <boost/filesystem.hpp>
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "cn"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "cn"
 
 DISABLE_VS_WARNINGS(4355)
 
@@ -69,37 +69,37 @@ DISABLE_VS_WARNINGS(4355)
 
 namespace cryptonote
 {
-  std::size_t xcash_trusted_sync_block = 1;
-  std::string xcash_dpops_backup_ip_address = "";
-  std::string xcash_dpops_delegates_ip_address = "127.0.0.1";
-  std::string xcash_dpops_delegates_public_address = "";
-  std::string xcash_dpops_delegates_secret_key = "";
+  std::size_t rapidly_trusted_sync_block = 1;
+  std::string rapidly_dpops_backup_ip_address = "";
+  std::string rapidly_dpops_delegates_ip_address = "127.0.0.1";
+  std::string rapidly_dpops_delegates_public_address = "";
+  std::string rapidly_dpops_delegates_secret_key = "";
 
 
-  const command_line::arg_descriptor<size_t> arg_xcash_trusted_sync_block = {
-    "xcash_trusted_sync_block"
+  const command_line::arg_descriptor<size_t> arg_rapidly_trusted_sync_block = {
+    "rapidly_trusted_sync_block"
   , "The block height until the node can trust and sync withoud verifying. Use only with trusted source!"
   , 1
   };
 
-  const command_line::arg_descriptor<std::string> arg_xcash_dpops_backup_ip_address = {
-    "xcash-dpops-backup-ip-address"
+  const command_line::arg_descriptor<std::string> arg_rapidly_dpops_backup_ip_address = {
+    "rapidly-dpops-backup-ip-address"
   , "The IP address of fully synced node. Only to help restore sync in case all seed nodes are down."
   , ""
   };
 
-  const command_line::arg_descriptor<std::string> arg_xcash_dpops_delegates_ip_address = {
-    "xcash-dpops-delegates-ip-address"
+  const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_ip_address = {
+    "rapidly-dpops-delegates-ip-address"
   , "The IP address the block verifier is running on. Default is 127.0.0.1, but needs to be changed if running the \"XCASH_DPOPS_delegates_IP_address\" parameter in XCASH_DPOPS. This parameter is only needed if you are a registered delegate, for XCASH_DPOPS."
   , "127.0.0.1"
   };
-  const command_line::arg_descriptor<std::string> arg_xcash_dpops_delegates_public_address = {
-    "xcash-dpops-delegates-public-address"
+  const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_public_address = {
+    "rapidly-dpops-delegates-public-address"
   , "The public address the block verifier is running on the server. Used for signing the message to download network block data from the block verifiers. This parameter is only needed if you are a registered delegate, for XCASH_DPOPS."
   , ""
   };
-  const command_line::arg_descriptor<std::string> arg_xcash_dpops_delegates_secret_key = {
-    "xcash-dpops-delegates-secret-key"
+  const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_secret_key = {
+    "rapidly-dpops-delegates-secret-key"
   , "The block verifiers ECDSA secret key the block verifier is running on the server. Used for signing the message to download network block data from the block verifiers. This parameter is only needed if you are a registered delegate, for XCASH_DPOPS."
   , ""
   };
@@ -188,7 +188,7 @@ namespace cryptonote
   };
   // static const command_line::arg_descriptor<std::string> arg_check_updates = {
   //   "check-updates"
-  // , "Check for new versions of xcash: [disabled|notify|download|update]"
+  // , "Check for new versions of Rapidly: [disabled|notify|download|update]"
   // , "notify"
   // };
   static const command_line::arg_descriptor<bool> arg_no_fluffy_blocks  = {
@@ -341,11 +341,11 @@ namespace cryptonote
   {
     command_line::add_arg(desc, arg_data_dir);
 
-    command_line::add_arg(desc, arg_xcash_trusted_sync_block);
-    command_line::add_arg(desc, arg_xcash_dpops_backup_ip_address);
-    command_line::add_arg(desc, arg_xcash_dpops_delegates_ip_address);
-    command_line::add_arg(desc, arg_xcash_dpops_delegates_public_address);
-    command_line::add_arg(desc, arg_xcash_dpops_delegates_secret_key);
+    command_line::add_arg(desc, arg_rapidly_trusted_sync_block);
+    command_line::add_arg(desc, arg_rapidly_dpops_backup_ip_address);
+    command_line::add_arg(desc, arg_rapidly_dpops_delegates_ip_address);
+    command_line::add_arg(desc, arg_rapidly_dpops_delegates_public_address);
+    command_line::add_arg(desc, arg_rapidly_dpops_delegates_secret_key);
 
     command_line::add_arg(desc, arg_testnet_on);
     command_line::add_arg(desc, arg_stagenet_on);
@@ -401,11 +401,11 @@ namespace cryptonote
       m_nettype = get_network_type_from_args(vm);
     }
 
-    xcash_trusted_sync_block = command_line::get_arg(vm, arg_xcash_trusted_sync_block);
-    xcash_dpops_backup_ip_address = command_line::get_arg(vm, arg_xcash_dpops_backup_ip_address);
-    xcash_dpops_delegates_ip_address = command_line::get_arg(vm, arg_xcash_dpops_delegates_ip_address);
-    xcash_dpops_delegates_public_address = command_line::get_arg(vm, arg_xcash_dpops_delegates_public_address);
-    xcash_dpops_delegates_secret_key = command_line::get_arg(vm, arg_xcash_dpops_delegates_secret_key);
+    rapidly_trusted_sync_block = command_line::get_arg(vm, arg_rapidly_trusted_sync_block);
+    rapidly_dpops_backup_ip_address = command_line::get_arg(vm, arg_rapidly_dpops_backup_ip_address);
+    rapidly_dpops_delegates_ip_address = command_line::get_arg(vm, arg_rapidly_dpops_delegates_ip_address);
+    rapidly_dpops_delegates_public_address = command_line::get_arg(vm, arg_rapidly_dpops_delegates_public_address);
+    rapidly_dpops_delegates_secret_key = command_line::get_arg(vm, arg_rapidly_dpops_delegates_secret_key);
 
     m_config_folder = command_line::get_arg(vm, arg_data_dir);
 
@@ -531,8 +531,8 @@ namespace cryptonote
       if (boost::filesystem::exists(old_files / "blockchain.bin"))
       {
         MWARNING("Found old-style blockchain.bin in " << old_files.string());
-        MWARNING("X-CASH now uses a new format. You can either remove blockchain.bin to start syncing");
-        MWARNING("the blockchain anew, or use xcash-blockchain-export and xcash-blockchain-import to");
+        MWARNING("Rapidly now uses a new format. You can either remove blockchain.bin to start syncing");
+        MWARNING("the blockchain anew, or use rapidly-blockchain-export and rapidly-blockchain-import to");
         MWARNING("convert your existing blockchain.bin to the new format. See README.md for instructions.");
         return false;
       }
@@ -1896,7 +1896,7 @@ namespace cryptonote
     try { success = m_blockchain_storage.prepare_handle_incoming_blocks(blocks); }
     catch (const std::exception &e) { MERROR("Failed prepare handle incoming blocks: " << e.what()); }
     catch (...) { MERROR("Failed prepare handling incoming blocks"); }
-    // every XCash caller runs cleanup_handle_incoming_blocks afterwards, which releases the lock
+    // every Rapidly caller runs cleanup_handle_incoming_blocks afterwards, which releases the lock
     return success;
   }
 
@@ -2092,7 +2092,7 @@ namespace cryptonote
       srand(time(NULL));
       std::string main_message;
       if (m_offline)
-        main_message = "The daemon is running offline and will not attempt to sync to the X-CASH network.";
+        main_message = "The daemon is running offline and will not attempt to sync to the Rapd network.";
       else
         main_message = "The daemon will start synchronizing with the network. This may take a long time to complete.";
       MGINFO_YELLOW(ENDL << "**********************************************************************" << ENDL
@@ -2139,7 +2139,7 @@ namespace cryptonote
   /*
   bool core::check_updates()
   {
-    static const char software[] = "xcash";
+    static const char software[] = "rapidly";
 #ifdef BUILD_TAG
     static const char buildtag[] = BOOST_PP_STRINGIZE(BUILD_TAG);
     static const char subdir[] = "cli"; // because it can never be simple
@@ -2159,7 +2159,7 @@ namespace cryptonote
     if (!tools::check_updates(software, buildtag, version, hash))
       return false;
 
-    if (tools::vercmp(version.c_str(), XCASH_VERSION) <= 0)
+    if (tools::vercmp(version.c_str(), RAPIDLY_VERSION) <= 0)
     {
       m_update_available = false;
       return true;

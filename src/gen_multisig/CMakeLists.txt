@@ -29,7 +29,7 @@
 set(gen_multisig_sources
   gen_multisig.cpp)
 
-xcash_add_executable(gen_multisig
+rapidly_add_executable(gen_multisig
   ${gen_multisig_sources})
 target_link_libraries(gen_multisig
   PRIVATE
@@ -48,5 +48,5 @@ add_dependencies(gen_multisig
   version)
 set_property(TARGET gen_multisig
   PROPERTY
-    OUTPUT_NAME "xcash-gen-trusted-multisig")
+    OUTPUT_NAME "rapidly-gen-trusted-multisig")
 install(TARGETS gen_multisig DESTINATION bin)

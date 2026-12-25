@@ -33,8 +33,8 @@
 #include "spawn.h"
 #include "notify.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "notify"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "notify"
 
 namespace tools
 {

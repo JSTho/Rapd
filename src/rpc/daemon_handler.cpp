@@ -526,7 +526,7 @@ namespace rpc
     res.info.testnet = m_core.get_nettype() == TESTNET;
     res.info.stagenet = m_core.get_nettype() == STAGENET;
     res.info.start_time = m_restricted ? 0 : (uint64_t)m_core.get_start_time();
-    res.info.version = m_restricted ? "" : XCASH_VERSION;
+    res.info.version = m_restricted ? "" : RAPIDLY_VERSION;
 
     res.status = Message::STATUS_OK;
     res.error_details = "";

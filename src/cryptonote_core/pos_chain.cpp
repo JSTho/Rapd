@@ -36,8 +36,8 @@
 #include "misc_log_ex.h"
 #include "string_tools.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "pos"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "pos"
 
 namespace cryptonote
 {

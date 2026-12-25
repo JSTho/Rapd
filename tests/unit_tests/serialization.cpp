@@ -772,7 +772,7 @@ TEST(Serialization, serializes_ringct_types)
   ASSERT_TRUE(blob == blob2);
 }
 
-// The portability data files come from Monero and name accounts by their Monero testnet address. Rapd writes addresses
+// The portability data files come from upstream and name accounts by their upstream testnet address. Rapd writes addresses
 // with other prefixes, so the tests compare the public spend and view keys that those addresses stand for:
 // 9svHk1wHPo3ULf2AZykghzcye6sitaRE4MaDjPC6uanTHCynHjJHZaiAb922PojE1GexhhRt1LVf5DC43feyrRZMLXQr3mk
 #define TEST_ADDRESS_9svHk1_KEYS "13daa2af00ad26a372d317195de0bdd716f7a05d33bc4d7aff1664b6ee93c060e47d4b6df6ab7339539148c2a03ad3e2f3434e5ab2046848e1f21369a3937cad"
@@ -783,7 +783,7 @@ static std::string address_keys_hex(const cryptonote::account_public_address &ad
   return epee::string_tools::pod_to_hex(addr.m_spend_public_key) + epee::string_tools::pod_to_hex(addr.m_view_public_key);
 }
 
-// A wallet file written by the original X-CASH command line wallet (version 2.2.0) on a private testnet chain. The expected
+// A wallet file written by the upstream command line wallet (version 2.2.0) on a private testnet chain. The expected
 // values are the ones that program showed for it.
 TEST(Serialization, portability_wallet)
 {
@@ -1091,7 +1091,7 @@ inline void serialize(Archive &a, unsigned_tx_set &x, const boost::serialization
 #define UNSIGNED_TX_PREFIX "X-CASH unsigned tx set\003"
 TEST(Serialization, portability_unsigned_tx)
 {
-  const boost::filesystem::path filename = unit_test::data_dir / "unsigned_xcash_tx";
+  const boost::filesystem::path filename = unit_test::data_dir / "unsigned_rapd_tx";
   std::string s;
   const cryptonote::network_type nettype = cryptonote::TESTNET;
   bool r = epee::file_io_utils::load_file_to_string(filename.string(), s);
@@ -1239,7 +1239,7 @@ TEST(Serialization, portability_unsigned_tx)
 #define SIGNED_TX_PREFIX "X-CASH signed tx set\003"
 TEST(Serialization, portability_signed_tx)
 {
-  const boost::filesystem::path filename = unit_test::data_dir / "signed_xcash_tx";
+  const boost::filesystem::path filename = unit_test::data_dir / "signed_rapd_tx";
   const cryptonote::network_type nettype = cryptonote::TESTNET;
   std::string s;
   bool r = epee::file_io_utils::load_file_to_string(filename.string(), s);

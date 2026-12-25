@@ -36,7 +36,7 @@ add_library(fuzz_unsafe_macro OBJECT
 target_compile_definitions(fuzz_unsafe_macro
   PRIVATE FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
 
-xcash_add_minimal_executable(fuzz_rpc
+rapidly_add_minimal_executable(fuzz_rpc
   fuzz_rpc/initialisation.cpp
   fuzz_rpc/rpc_endpoints.cpp
   fuzz_rpc/fuzz_rpc.cpp
@@ -52,7 +52,7 @@ set_property(TARGET fuzz_rpc
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(fuzz_rpc_full
+rapidly_add_minimal_executable(fuzz_rpc_full
   fuzz_rpc/initialisation.cpp
   fuzz_rpc/rpc_endpoints.cpp
   fuzz_rpc/fuzz_rpc.cpp
@@ -67,7 +67,7 @@ set_property(TARGET fuzz_rpc_full
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(fuzz_rpc_full_no_exceptions
+rapidly_add_minimal_executable(fuzz_rpc_full_no_exceptions
   fuzz_rpc/initialisation.cpp
   fuzz_rpc/rpc_endpoints.cpp
   fuzz_rpc/fuzz_rpc.cpp
@@ -83,7 +83,7 @@ set_property(TARGET fuzz_rpc_full_no_exceptions
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(fuzz_zmq
+rapidly_add_minimal_executable(fuzz_zmq
   fuzz_rpc/zmq_endpoints.cpp
   fuzz_rpc/fuzz_zmq.cpp)
 target_link_libraries(fuzz_zmq
@@ -96,7 +96,7 @@ set_property(TARGET fuzz_zmq
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(wallet-proof-uri_fuzz_tests wallet-proof-uri.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(wallet-proof-uri_fuzz_tests wallet-proof-uri.cpp fuzzer.cpp)
 target_link_libraries(wallet-proof-uri_fuzz_tests
   PRIVATE
     wallet
@@ -111,7 +111,7 @@ set_property(TARGET wallet-proof-uri_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(wallet-scan_fuzz_tests wallet-scan.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(wallet-scan_fuzz_tests wallet-scan.cpp fuzzer.cpp)
 target_link_libraries(wallet-scan_fuzz_tests
   PRIVATE
     wallet
@@ -126,7 +126,7 @@ set_property(TARGET wallet-scan_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(wallet-refresh_fuzz_tests wallet-refresh.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(wallet-refresh_fuzz_tests wallet-refresh.cpp fuzzer.cpp)
 target_link_libraries(wallet-refresh_fuzz_tests
   PRIVATE
     wallet
@@ -141,7 +141,7 @@ set_property(TARGET wallet-refresh_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(pending-tx-sanity_fuzz_tests pending-tx-sanity.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(pending-tx-sanity_fuzz_tests pending-tx-sanity.cpp fuzzer.cpp)
 target_link_libraries(pending-tx-sanity_fuzz_tests
   PRIVATE
     wallet
@@ -161,7 +161,7 @@ set_property(TARGET pending-tx-sanity_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(p2p-commands_fuzz_tests p2p-commands.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(p2p-commands_fuzz_tests p2p-commands.cpp fuzzer.cpp)
 target_link_libraries(p2p-commands_fuzz_tests
   PRIVATE
     p2p
@@ -176,7 +176,7 @@ set_property(TARGET p2p-commands_fuzz_tests
     FOLDER "tests")
 endif()
 
-xcash_add_minimal_executable(block_fuzz_tests block.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(block_fuzz_tests block.cpp fuzzer.cpp)
 target_link_libraries(block_fuzz_tests
   PRIVATE
     cryptonote_core
@@ -190,7 +190,7 @@ set_property(TARGET block_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(pos_fuzz_tests pos.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(pos_fuzz_tests pos.cpp fuzzer.cpp)
 target_link_libraries(pos_fuzz_tests
   PRIVATE
     cryptonote_core
@@ -205,7 +205,7 @@ set_property(TARGET pos_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(transaction_fuzz_tests transaction.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(transaction_fuzz_tests transaction.cpp fuzzer.cpp)
 target_link_libraries(transaction_fuzz_tests
   PRIVATE
     cryptonote_core
@@ -219,7 +219,7 @@ set_property(TARGET transaction_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(signature_fuzz_tests signature.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(signature_fuzz_tests signature.cpp fuzzer.cpp)
 target_link_libraries(signature_fuzz_tests
   PRIVATE
     wallet
@@ -234,7 +234,7 @@ set_property(TARGET signature_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(cold-outputs_fuzz_tests cold-outputs.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(cold-outputs_fuzz_tests cold-outputs.cpp fuzzer.cpp)
 target_link_libraries(cold-outputs_fuzz_tests
   PRIVATE
     wallet
@@ -249,7 +249,7 @@ set_property(TARGET cold-outputs_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(cold-transaction_fuzz_tests cold-transaction.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(cold-transaction_fuzz_tests cold-transaction.cpp fuzzer.cpp)
 target_link_libraries(cold-transaction_fuzz_tests
   PRIVATE
     wallet
@@ -264,7 +264,7 @@ set_property(TARGET cold-transaction_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(wallet-cache_fuzz_tests wallet-cache.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(wallet-cache_fuzz_tests wallet-cache.cpp fuzzer.cpp)
 target_link_libraries(wallet-cache_fuzz_tests
   PRIVATE
     wallet
@@ -279,7 +279,7 @@ set_property(TARGET wallet-cache_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(load-from-binary_fuzz_tests load_from_binary.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(load-from-binary_fuzz_tests load_from_binary.cpp fuzzer.cpp)
 target_link_libraries(load-from-binary_fuzz_tests
   PRIVATE
     common
@@ -292,7 +292,7 @@ set_property(TARGET load-from-binary_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(load-from-json_fuzz_tests load_from_json.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(load-from-json_fuzz_tests load_from_json.cpp fuzzer.cpp)
 target_link_libraries(load-from-json_fuzz_tests
   PRIVATE
     common
@@ -305,7 +305,7 @@ set_property(TARGET load-from-json_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(base58_fuzz_tests base58.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(base58_fuzz_tests base58.cpp fuzzer.cpp)
 target_link_libraries(base58_fuzz_tests
   PRIVATE
     common
@@ -318,7 +318,7 @@ set_property(TARGET base58_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(parse-url_fuzz_tests parse_url.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(parse-url_fuzz_tests parse_url.cpp fuzzer.cpp)
 target_link_libraries(parse-url_fuzz_tests
   PRIVATE
     epee
@@ -332,7 +332,7 @@ set_property(TARGET parse-url_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(network-address_fuzz_tests network_address.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(network-address_fuzz_tests network_address.cpp fuzzer.cpp)
 target_link_libraries(network-address_fuzz_tests
   PRIVATE
     net
@@ -345,7 +345,7 @@ set_property(TARGET network-address_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(http-client_fuzz_tests http-client.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(http-client_fuzz_tests http-client.cpp fuzzer.cpp)
 target_link_libraries(http-client_fuzz_tests
   PRIVATE
     epee
@@ -360,7 +360,7 @@ set_property(TARGET http-client_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(levin_fuzz_tests levin.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(levin_fuzz_tests levin.cpp fuzzer.cpp)
 target_link_libraries(levin_fuzz_tests
   PRIVATE
     common
@@ -375,7 +375,7 @@ set_property(TARGET levin_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(bulletproof_fuzz_tests bulletproof.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(bulletproof_fuzz_tests bulletproof.cpp fuzzer.cpp)
 target_link_libraries(bulletproof_fuzz_tests
   PRIVATE
     ringct
@@ -387,7 +387,7 @@ set_property(TARGET bulletproof_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(tx-extra_fuzz_tests tx-extra.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(tx-extra_fuzz_tests tx-extra.cpp fuzzer.cpp)
 target_link_libraries(tx-extra_fuzz_tests
   PRIVATE
     cryptonote_basic
@@ -404,7 +404,7 @@ set_property(TARGET tx-extra_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(utf8_fuzz_tests utf8.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(utf8_fuzz_tests utf8.cpp fuzzer.cpp)
 target_link_libraries(utf8_fuzz_tests
   PRIVATE
     common
@@ -414,7 +414,7 @@ target_link_libraries(utf8_fuzz_tests
     ${EXTRA_LIBRARIES}
     $ENV{LIB_FUZZING_ENGINE})
 
-xcash_add_minimal_executable(multisig-kex_fuzz_tests multisig_kex.cpp fuzzer.cpp)
+rapidly_add_minimal_executable(multisig-kex_fuzz_tests multisig_kex.cpp fuzzer.cpp)
 target_link_libraries(multisig-kex_fuzz_tests
   PRIVATE
     multisig
@@ -428,7 +428,7 @@ set_property(TARGET multisig-kex_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(multisig-tx_fuzz_tests multisig_tx.cpp multisig_init.h fuzzer.cpp)
+rapidly_add_minimal_executable(multisig-tx_fuzz_tests multisig_tx.cpp multisig_init.h fuzzer.cpp)
 target_link_libraries(multisig-tx_fuzz_tests
   PRIVATE
     wallet
@@ -444,7 +444,7 @@ set_property(TARGET multisig-tx_fuzz_tests
   PROPERTY
     FOLDER "tests")
 
-xcash_add_minimal_executable(multisig-info_fuzz_tests multisig_info.cpp multisig_init.h fuzzer.cpp)
+rapidly_add_minimal_executable(multisig-info_fuzz_tests multisig_info.cpp multisig_init.h fuzzer.cpp)
 target_link_libraries(multisig-info_fuzz_tests
   PRIVATE
     wallet

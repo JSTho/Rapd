@@ -34,7 +34,7 @@
 
 #include <vector>
 
-namespace XCash {
+namespace Rapidly {
   
 Subaddress::~Subaddress() {}
   

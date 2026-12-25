@@ -44,8 +44,8 @@
 
 namespace po = boost::program_options;
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "gen_ssl_cert"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "gen_ssl_cert"
 
 namespace gencert
 {
@@ -98,13 +98,13 @@ int main(int argc, char* argv[])
 
   if (command_line::get_arg(vm, command_line::arg_help))
   {
-    std::cout << "X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")" << ENDL << ENDL;
+    std::cout << "Rapidly '" << RAPIDLY_RELEASE_NAME << "' (v" << RAPIDLY_VERSION_FULL << ")" << ENDL << ENDL;
     std::cout << desc_options << std::endl;
     return 0;
   }
   if (command_line::get_arg(vm, command_line::arg_version))
   {
-    std::cout << "X-CASH '" << XCASH_RELEASE_NAME << "' (v" << XCASH_VERSION_FULL << ")" << ENDL;
+    std::cout << "Rapidly '" << RAPIDLY_RELEASE_NAME << "' (v" << RAPIDLY_VERSION_FULL << ")" << ENDL;
     return 0;
   }
 

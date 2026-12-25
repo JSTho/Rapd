@@ -54,8 +54,8 @@
 #include "serialization/wire/json.h"
 #include "serialization/wire/wrapper/range.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net.zmq"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net.zmq"
 
 namespace
 {
@@ -354,7 +354,7 @@ namespace
   {
     zmq_msg_t msg;
     zmq_msg_init(std::addressof(msg));
-    XCASH_CHECK(net::zmq::retry_op(zmq_msg_recv, std::addressof(msg), relay, ZMQ_DONTWAIT));
+    RAPIDLY_CHECK(net::zmq::retry_op(zmq_msg_recv, std::addressof(msg), relay, ZMQ_DONTWAIT));
 
     const boost::string_ref payload{
       reinterpret_cast<const char*>(zmq_msg_data(std::addressof(msg))),
@@ -395,9 +395,9 @@ zmq_pub::zmq_pub(void* context)
 
   relay_.reset(zmq_socket(context, ZMQ_PAIR));
   if (!relay_)
-    XCASH_ZMQ_THROW("Failed to create relay socket");
+    RAPIDLY_ZMQ_THROW("Failed to create relay socket");
   if (zmq_connect(relay_.get(), relay_endpoint()) != 0)
-    XCASH_ZMQ_THROW("Failed to connect relay socket");
+    RAPIDLY_ZMQ_THROW("Failed to connect relay socket");
 }
 
 zmq_pub::~zmq_pub()

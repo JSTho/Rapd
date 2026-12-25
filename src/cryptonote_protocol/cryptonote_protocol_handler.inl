@@ -50,8 +50,8 @@
 #include "net/http_protocol_handler.h"
 #include "net/network_throttle-detail.hpp"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "net.cn"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "net.cn"
 
 #define MLOG_P2P_MESSAGE(x) MCINFO("net.p2p.msg", context << x)
 #define MLOGIF_P2P_MESSAGE(init, test, x) \
@@ -61,10 +61,10 @@
     if (ELPP->vRegistry()->allowed(level, cat)) { \
       init; \
       if (test) { \
-        std::stringstream xcash_log_ss_; \
-        xcash_log_ss_ << x; \
-        const std::string xcash_log_str_ = xcash_log_ss_.str(); \
-        el::base::Writer(level, el::Color::Default, __FILE__, __LINE__, ELPP_FUNC, el::base::DispatchAction::NormalLog).construct(cat) << xcash_log_str_; \
+        std::stringstream rapidly_log_ss_; \
+        rapidly_log_ss_ << x; \
+        const std::string rapidly_log_str_ = rapidly_log_ss_.str(); \
+        el::base::Writer(level, el::Color::Default, __FILE__, __LINE__, ELPP_FUNC, el::base::DispatchAction::NormalLog).construct(cat) << rapidly_log_str_; \
       } \
     } \
   } while(0)
@@ -706,11 +706,11 @@ namespace cryptonote
     // name some that nobody has costs a peer next to nothing.)
     //
     // Instead of requesting missing transactions by hash like BTC,
-    // we do it by index (thanks to a suggestion from xcashmooo) because
+    // we do it by index (thanks to a suggestion from rapidlymooo) because
     // we're way cooler .. and also because they're smaller than hashes.
     //
     // Also, remember to pepper some whitespace changes around to bother
-    // xcashmooo ... only because I <3 him.
+    // rapidlymooo ... only because I <3 him.
     const auto ask_for_missing_txs = [&]() -> bool
     {
       std::vector<uint64_t> need_tx_indices;
@@ -1366,7 +1366,7 @@ skip:
     cryptonote::network_type nettype = m_core.get_nettype();
 
     // Don't simply use remaining number of blocks for the estimate but "sync weight" as provided by
-    // "cumulative_block_sync_weight" which knows about strongly varying Monero mainnet block sizes
+    // "cumulative_block_sync_weight" which knows about the strongly varying block sizes of upstream's mainnet
     uint64_t synced_weight = tools::cumulative_block_sync_weight(nettype, m_sync_start_height, current_blockchain_height - m_sync_start_height);
     float us_per_weight = (float)sync_time.total_microseconds() / (float)synced_weight;
     uint64_t remaining_weight = tools::cumulative_block_sync_weight(nettype, current_blockchain_height, target_blockchain_height - current_blockchain_height);
@@ -2501,7 +2501,7 @@ skip:
         context.m_expect_response = NOTIFY_RESPONSE_GET_OBJECTS::ID;
         LOG_PRINT_CCONTEXT_L1("-->>NOTIFY_REQUEST_GET_OBJECTS: blocks.size()=" << req.blocks.size()
             << "requested blocks count=" << count << " / " << count_limit << " from " << span.first << ", first hash " << req.blocks.front());
-        //epee::net_utils::network_throttle_manager::get_global_throttle_inreq().logger_handle_net("log/dr-xcash/net/req-all.data", sec, get_avg_block_size());
+        //epee::net_utils::network_throttle_manager::get_global_throttle_inreq().logger_handle_net("log/dr-rapidly/net/req-all.data", sec, get_avg_block_size());
 
         context.m_num_requested += req.blocks.size();
         post_notify<NOTIFY_REQUEST_GET_OBJECTS>(req, context);
@@ -2515,7 +2515,7 @@ skip:
     // All blocks that this peer has named can be in the queue already. If they wait there and no thread
     // adds them (the database could not write them, and the connection that has brought them is gone),
     // this connection does it. If it asked for the chain again instead, it would get the same answer
-    // over and over, and if all connections do so nobody ever adds the blocks. Monero does this as well.
+    // over and over, and if all connections do so nobody ever adds the blocks. Upstream does this as well.
     boost::uuids::uuid came_from;
     if (next_blocks_need_a_thread(came_from))
     {
@@ -2657,7 +2657,7 @@ skip:
         }
       }
       MGINFO_YELLOW(ENDL << "**********************************************************************" << ENDL
-        << "You are now synchronized with the network. You may now start xcash-wallet-cli." << ENDL
+        << "You are now synchronized with the network. You may now start rapidly-wallet-cli." << ENDL
         << ENDL
         << "Use the \"help\" command to see the list of available commands." << ENDL
         << "**********************************************************************");
@@ -3223,7 +3223,7 @@ skip:
     const bool public_peer_closed = is_public_peer(context);
     if (public_peer_closed && !has_public_peers && !m_stopping)
     {
-      MCWARNING("global", "xcashd has no public peers available for block sync");
+      MCWARNING("global", "rapidlyd has no public peers available for block sync");
       m_ask_for_txpool_complement = true;
     }
     if ((target_decreased || public_peer_closed) && target < m_core.get_current_blockchain_height() + 5)

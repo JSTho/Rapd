@@ -178,11 +178,11 @@ namespace cryptonote
 
   // Temporary consensus leader metadata (Phase 3)
   // Format: [tag][size][leader_id_string][signature]
-  // leader_id: X-CASH public address (97 chars)
+  // leader_id: Rapd public address (97 chars)
   // signature: Ed25519 signature (64 bytes) over block hash
   struct tx_extra_leader_info
   {
-    std::string leader_id;          // X-CASH public address
+    std::string leader_id;          // Rapd public address
     crypto::signature signature;    // Ed25519 signature over block hash
 
     BEGIN_SERIALIZE()

@@ -63,10 +63,10 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Copy source code
-COPY . /build/xcash-core-migration
+COPY . /build/rapidly-core-migration
 
-# Build X-CASH
-RUN cd /build/xcash-core-migration && \
+# Build Rapidly
+RUN cd /build/rapidly-core-migration && \
     # Remove git references if present
     rm -rf .git .gitmodules && \
     # Determine build threads
@@ -81,8 +81,8 @@ RUN cd /build/xcash-core-migration && \
 ###########################
 FROM ubuntu:22.04
 
-LABEL maintainer="X-CASH Tech"
-LABEL description="X-CASH Core Daemon - Migration Network"
+LABEL maintainer="Rapidly Tech"
+LABEL description="Rapidly Core Daemon - Migration Network"
 
 # Install runtime dependencies
 RUN apt-get update && \
@@ -116,17 +116,17 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Copy binaries from builder
-COPY --from=builder /build/xcash-core-migration/build/release/bin/xcashd /usr/local/bin/
-COPY --from=builder /build/xcash-core-migration/build/release/bin/xcash-wallet-cli /usr/local/bin/
-COPY --from=builder /build/xcash-core-migration/build/release/bin/xcash-wallet-rpc /usr/local/bin/
+COPY --from=builder /build/rapidly-core-migration/build/release/bin/rapidlyd /usr/local/bin/
+COPY --from=builder /build/rapidly-core-migration/build/release/bin/rapidly-wallet-cli /usr/local/bin/
+COPY --from=builder /build/rapidly-core-migration/build/release/bin/rapidly-wallet-rpc /usr/local/bin/
 
 # Create directories
 RUN mkdir -p /data/bc /data/logs && \
     chmod -R 755 /data
 
 # Create non-root user
-RUN useradd -m -u 1000 -s /bin/bash xcash && \
-    chown -R xcash:xcash /data
+RUN useradd -m -u 1000 -s /bin/bash rapidly && \
+    chown -R rapidly:rapidly /data
 
 WORKDIR /data
 
@@ -141,10 +141,10 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
     CMD curl -sf http://localhost:58281/get_info || exit 1
 
 # Default user
-USER xcash
+USER rapidly
 
 # Default command for migration network (testnet mode)
-CMD ["xcashd", \
+CMD ["rapidlyd", \
      "--testnet", \
      "--data-dir", "/data/bc", \
      "--rpc-bind-ip", "0.0.0.0", \
@@ -157,6 +157,6 @@ CMD ["xcashd", \
      "--restricted-zmq-rpc", \
      "--restricted-rpc", \
      "--confirm-external-bind", \
-     "--log-file", "/data/logs/xcash-daemon.log", \
+     "--log-file", "/data/logs/rapidly-daemon.log", \
      "--log-level", "1", \
      "--non-interactive"]

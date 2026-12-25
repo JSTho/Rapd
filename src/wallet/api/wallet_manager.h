@@ -33,7 +33,7 @@
 #include "net/http.h"
 #include <string>
 
-namespace XCash {
+namespace Rapidly {
 
 class WalletManagerImpl : public WalletManager
 {

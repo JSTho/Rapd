@@ -43,8 +43,8 @@
 #include "util.h"
 #include "spawn.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "spawn"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "spawn"
 
 namespace tools
 {

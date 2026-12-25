@@ -129,7 +129,7 @@ TEST(select_outputs, gamma)
   }
   double median = epee::misc_utils::median(ages);
   MDEBUG("median age: " << median / 86400. << " days");
-  // a little above Monero's 1.3 to 1.4 days: 300000 five minute blocks reach further back, so fewer old picks are dropped
+  // a little above upstream's 1.3 to 1.4 days: 300000 five minute blocks reach further back, so fewer old picks are dropped
   ASSERT_GE(median, 1.35 * 86400);
   ASSERT_LE(median, 1.48 * 86400);
 }

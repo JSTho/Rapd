@@ -54,11 +54,11 @@ endif()
 
 set(common_headers)
 
-xcash_find_all_headers(common_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(common_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(common
+rapidly_private_headers(common
   ${common_private_headers})
-xcash_add_library(common
+rapidly_add_library(common
   ${common_sources}
   ${common_headers}
   ${common_private_headers})
@@ -92,5 +92,5 @@ target_include_directories(common
   PRIVATE
     ${Boost_INCLUDE_DIRS})
 
-#xcash_install_headers(common
+#rapidly_install_headers(common
 #  ${common_headers})

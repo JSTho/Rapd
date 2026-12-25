@@ -31,8 +31,8 @@
 
 #include "bootstrap_file.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "bcutil"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "bcutil"
 
 namespace po = boost::program_options;
 
@@ -57,7 +57,7 @@ namespace
   };
 
   // This number was picked by taking the leading 4 bytes from this output:
-  // echo X-CASH bootstrap file | sha1sum
+  // the mark of these files, kept from upstream: the start of the SHA-1 of a line with its name
   const uint32_t blockchain_raw_magic = 0x28721586;
   const uint32_t header_size = 1024;
 

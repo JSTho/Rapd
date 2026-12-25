@@ -68,8 +68,8 @@ using boost::asio::ip::tcp;
 #include "common/send_and_receive_data.h"
 #include "scope_guard.h"
 
-#undef XCASH_DEFAULT_LOG_CATEGORY
-#define XCASH_DEFAULT_LOG_CATEGORY "wallet.rpc"
+#undef RAPIDLY_DEFAULT_LOG_CATEGORY
+#define RAPIDLY_DEFAULT_LOG_CATEGORY "wallet.rpc"
 
 #define DEFAULT_AUTO_REFRESH_PERIOD 20 // seconds
 #define REFRESH_INDICATIVE_BLOCK_CHUNK_SIZE 256    // just to split refresh in separate calls to play nicer with other threads
@@ -80,7 +80,7 @@ using boost::asio::ip::tcp;
     if (m_wallet->get_multisig_status().multisig_is_active && !m_wallet->is_multisig_enabled()) \
     { \
       er.code = WALLET_RPC_ERROR_CODE_DISABLED; \
-      er.message = "This wallet is multisig, and multisig is disabled. Multisig is an experimental feature and may have bugs. Things that could go wrong include: funds sent to a multisig wallet can't be spent at all, can only be spent with the participation of a malicious group member, or can be stolen by a malicious group member. You can enable it by running this once in xcash-wallet-cli: set enable-multisig-experimental 1"; \
+      er.message = "This wallet is multisig, and multisig is disabled. Multisig is an experimental feature and may have bugs. Things that could go wrong include: funds sent to a multisig wallet can't be spent at all, can only be spent with the participation of a malicious group member, or can be stolen by a malicious group member. You can enable it by running this once in rapidly-wallet-cli: set enable-multisig-experimental 1"; \
       return false; \
     } \
   } while(0)
@@ -160,7 +160,7 @@ namespace
   const command_line::arg_descriptor<std::size_t> arg_rpc_max_connections = {"rpc-max-connections", "Max RPC connections permitted; clients on this machine can use as many more as one private IP is permitted", DEFAULT_RPC_MAX_CONNECTIONS};
   const command_line::arg_descriptor<std::size_t> arg_rpc_response_soft_limit = {"rpc-response-soft-limit", "Max response bytes that can be queued, enforced at next response attempt", DEFAULT_RPC_SOFT_LIMIT_SIZE};
 
-  constexpr const char default_rpc_username[] = "xcash";
+  constexpr const char default_rpc_username[] = "rapidly";
 
   boost::optional<tools::password_container> password_prompter(const char *prompt, bool verify)
   {
@@ -449,7 +449,7 @@ namespace tools
     // written only once the port is ours, so a failed start cannot replace the login file of the process holding it
     if (generated_password)
     {
-      const std::string temp = "xcash-wallet-rpc." + bind_port + ".login";
+      const std::string temp = "rapidly-wallet-rpc." + bind_port + ".login";
       rpc_login_file = tools::private_file::drop_and_recreate(temp);
       if (!rpc_login_file.handle())
       {
@@ -1260,7 +1260,7 @@ namespace tools
           }
           if (addresses.empty())
           {
-            er.message = std::string("No X-CASH address found at ") + url;
+            er.message = std::string("No Rapd address found at ") + url;
             return {};
           }
           return addresses[0];
@@ -2756,7 +2756,7 @@ namespace tools
         }
         if (addresses.empty())
         {
-          er.message = std::string("No X-CASH address found at ") + url;
+          er.message = std::string("No Rapd address found at ") + url;
           return {};
         }
         return addresses[0];
@@ -3571,7 +3571,7 @@ namespace tools
         }
         if (addresses.empty())
         {
-          er.message = std::string("No X-CASH address found at ") + url;
+          er.message = std::string("No Rapd address found at ") + url;
           return {};
         }
         return addresses[0];
@@ -3626,7 +3626,7 @@ namespace tools
           }
           if (addresses.empty())
           {
-            er.message = std::string("No X-CASH address found at ") + url;
+            er.message = std::string("No Rapd address found at ") + url;
             return {};
           }
           return addresses[0];
@@ -4981,7 +4981,7 @@ namespace tools
             }
             if (addresses.empty())
             {
-              er.message = std::string("No X-CASH address found at ") + url;
+              er.message = std::string("No Rapd address found at ") + url;
               return {};
             }
             address = addresses[0];
@@ -5342,7 +5342,7 @@ namespace tools
   bool wallet_rpc_server::on_get_version(const wallet_rpc::COMMAND_RPC_GET_VERSION::request& req, wallet_rpc::COMMAND_RPC_GET_VERSION::response& res, epee::json_rpc::error& er, const connection_context *ctx)
   {
     res.version = WALLET_RPC_VERSION;
-    res.release = XCASH_VERSION_IS_RELEASE;
+    res.release = RAPIDLY_VERSION_IS_RELEASE;
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
@@ -5359,7 +5359,7 @@ void sync_minutes_and_seconds(const int SETTINGS)
   }
 
   // wait for the minutes in which the block verifiers take the message, then a random 5 to 10 seconds
-  xcash_net::wait_for_valid_data_time(SETTINGS);
+  rapidly_net::wait_for_valid_data_time(SETTINGS);
 }
 
 
@@ -5417,7 +5417,7 @@ bool wallet_rpc_server::on_vote(const wallet_rpc::COMMAND_RPC_VOTE::request& req
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5448,7 +5448,7 @@ bool wallet_rpc_server::on_vote(const wallet_rpc::COMMAND_RPC_VOTE::request& req
   sync_minutes_and_seconds(1);
 
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5556,7 +5556,7 @@ bool wallet_rpc_server::on_delegate_register(const wallet_rpc::COMMAND_RPC_DELEG
   sync_minutes_and_seconds(0);
 
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5593,7 +5593,7 @@ bool wallet_rpc_server::on_delegate_register(const wallet_rpc::COMMAND_RPC_DELEG
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5736,7 +5736,7 @@ bool wallet_rpc_server::on_delegate_update(const wallet_rpc::COMMAND_RPC_DELEGAT
   sync_minutes_and_seconds(0);
 
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
     er.message = "Failed to update the delegates information";
@@ -5773,7 +5773,7 @@ bool wallet_rpc_server::on_delegate_update(const wallet_rpc::COMMAND_RPC_DELEGAT
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5864,7 +5864,7 @@ bool wallet_rpc_server::on_delegate_recover(const wallet_rpc::COMMAND_RPC_DELEGA
   sync_minutes_and_seconds(0);
 
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5973,7 +5973,7 @@ bool wallet_rpc_server::on_vote_status(const wallet_rpc::COMMAND_RPC_VOTE_STATUS
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -5984,7 +5984,7 @@ bool wallet_rpc_server::on_vote_status(const wallet_rpc::COMMAND_RPC_VOTE_STATUS
   data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
 
   // ask the network data nodes, in random order, until one of them sends the vote of this wallet
-  string = xcash_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
+  string = rapidly_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
 
   if (string.empty())
   {
@@ -6064,7 +6064,7 @@ bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request&
     };
     print_address_sub();
   
-  if (public_address.length() != XCASH_WALLET_LENGTH || public_address.substr(0,sizeof(XCASH_WALLET_PREFIX)-1) != XCASH_WALLET_PREFIX)
+  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
   {
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
     er.message = "Invalid address";
@@ -6075,7 +6075,7 @@ bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request&
   data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
 
   // ask the network data nodes, in random order, until one of them sends the vote of this wallet
-  string = xcash_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
+  string = rapidly_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
 
   if (string.empty())
   {
@@ -6118,7 +6118,7 @@ bool wallet_rpc_server::on_revote(const wallet_rpc::COMMAND_RPC_REVOTE::request&
   sync_minutes_and_seconds(1);
 
   // get the current block verifiers list
-  if ((string = xcash_net::get_current_block_verifiers_list()) == "")
+  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
   {
     er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
     er.message = "Failed to revote";
@@ -6482,12 +6482,12 @@ int main(int argc, char** argv) {
   bool should_terminate = false;
   std::tie(vm, should_terminate) = wallet_args::main(
     argc, argv,
-    "xcash-wallet-rpc [--wallet-file=<file>|--generate-from-json=<file>|--wallet-dir=<directory>] [--rpc-bind-port=<port>]",
-    tools::wallet_rpc_server::tr("This is the RPC xcash wallet. It needs to connect to a xcash\ndaemon to work correctly."),
+    "rapidly-wallet-rpc [--wallet-file=<file>|--generate-from-json=<file>|--wallet-dir=<directory>] [--rpc-bind-port=<port>]",
+    tools::wallet_rpc_server::tr("This is the RPC Rapidly wallet. It needs to connect to a Rapidly\ndaemon to work correctly."),
     desc_params,
     po::positional_options_description(),
     [](const std::string &s, bool emphasis){ tools::scoped_message_writer(emphasis ? epee::console_color_white : epee::console_color_default, true) << s; },
-    "xcash-wallet-rpc.log",
+    "rapidly-wallet-rpc.log",
     true
   );
   if (!vm)

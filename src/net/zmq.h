@@ -37,7 +37,7 @@
 #include "span.h"
 
 //! If the expression is less than 0, return the current ZMQ error code.
-#define XCASH_ZMQ_CHECK(...)                      \
+#define RAPIDLY_ZMQ_CHECK(...)                      \
     do                                             \
     {                                              \
         if (( __VA_ARGS__ ) < 0)                   \
@@ -45,15 +45,15 @@
     } while (0)
 
 //! Print a message followed by the current ZMQ error message. 
-#define XCASH_LOG_ZMQ_ERROR(...)                                                   \
+#define RAPIDLY_LOG_ZMQ_ERROR(...)                                                   \
     do                                                                          \
     {                                                                           \
         MERROR( __VA_ARGS__ << ": " << ::net::zmq::get_error_code().message()); \
     } while (0)
 
 //! Throw an exception with a custom `msg`, current ZMQ error code, filename, and line number.
-#define XCASH_ZMQ_THROW(msg)                         \
-    XCASH_THROW( ::net::zmq::get_error_code(), msg )
+#define RAPIDLY_ZMQ_THROW(msg)                         \
+    RAPIDLY_THROW( ::net::zmq::get_error_code(), msg )
 
 namespace epee
 {

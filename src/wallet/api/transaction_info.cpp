@@ -33,7 +33,7 @@
 
 using namespace std;
 
-namespace XCash {
+namespace Rapidly {
 
 TransactionInfo::~TransactionInfo() {}
 

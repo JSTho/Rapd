@@ -31,11 +31,11 @@ set(mnemonics_sources
 
 set(mnemonics_headers)
 
-xcash_find_all_headers(mnemonics_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+rapidly_find_all_headers(mnemonics_private_headers "${CMAKE_CURRENT_SOURCE_DIR}")
 
-xcash_private_headers(mnemonics
+rapidly_private_headers(mnemonics
   ${mnemonics_private_headers})
-xcash_add_library(mnemonics
+rapidly_add_library(mnemonics
   ${mnemonics_sources}
   ${mnemonics_headers}
   ${mnemonics_private_headers})

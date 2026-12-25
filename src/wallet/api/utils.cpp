@@ -35,7 +35,7 @@
 
 using namespace std;
 
-namespace XCash {
+namespace Rapidly {
 namespace Utils {
 
 bool isAddressLocal(const std::string &address)

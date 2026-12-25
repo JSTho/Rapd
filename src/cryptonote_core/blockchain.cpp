@@ -4230,7 +4230,16 @@ leave:
   // do this after updating the hard fork state since the weight limit may change due to fork
   update_next_cumulative_weight_limit();
 
-  MINFO("+++++ BLOCK SUCCESSFULLY ADDED" << std::endl << "id:\t" << id << std::endl << "PoW:\t" << proof_of_work << std::endl << "HEIGHT " << new_height-1 << ", difficulty:\t" << current_diffic << std::endl << "block reward: " << print_money(fee_summary + base_reward) << "(" << print_money(base_reward) << " + " << print_money(fee_summary) << "), coinbase_weight: " << coinbase_weight << ", cumulative weight: " << cumulative_block_weight << ", " << block_processing_time << "(" << target_calculating_time << "/" << longhash_calculating_time << ")ms");
+  uint64_t paid = base_reward, paid_fees = fee_summary;
+  if (pos_block)
+  {
+    // no subsidy: a proof of stake block pays out what the validators' state says, and the fees less the penalty for its weight
+    paid = 0;
+    for (const pos::withdrawal &w: pos_meta.withdrawals)
+      paid += w.amount;
+    paid_fees = get_outs_money_amount(bl.miner_tx) - paid;
+  }
+  MINFO("+++++ BLOCK SUCCESSFULLY ADDED" << std::endl << "id:\t" << id << std::endl << "PoW:\t" << proof_of_work << std::endl << "HEIGHT " << new_height-1 << ", difficulty:\t" << current_diffic << std::endl << "block reward: " << print_money(paid + paid_fees) << "(" << print_money(paid) << " + " << print_money(paid_fees) << "), coinbase_weight: " << coinbase_weight << ", cumulative weight: " << cumulative_block_weight << ", " << block_processing_time << "(" << target_calculating_time << "/" << longhash_calculating_time << ")ms");
   if(m_show_time_stats)
   {
     MINFO("Height: " << new_height << " coinbase weight: " << coinbase_weight << " cumm: "

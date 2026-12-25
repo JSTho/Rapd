@@ -54,8 +54,8 @@ static uint64_t prevtxs, currtxs;
 static uint64_t currblks;
 static uint64_t h;
 static uint64_t totins, totouts, totrings;
-static boost::multiprecision::uint128_t prevemission, prevfees;
-static boost::multiprecision::uint128_t emission, fees;
+static boost::multiprecision::int128_t prevemission, emission; // the proposer of a heavy proof of stake block gets less than its fees
+static boost::multiprecision::uint128_t prevfees, fees;
 static boost::multiprecision::uint128_t totdiff, mindiff, maxdiff;
 
 #define MAX_INOUT	0xffffffff
@@ -66,6 +66,12 @@ static uint32_t minouts = MAX_INOUT, maxouts;
 static uint32_t minrings = MAX_RINGS, maxrings;
 static uint32_t io, tottxs;
 static uint32_t txhr[24];
+
+static std::string print_signed(const boost::multiprecision::int128_t &amount)
+{
+  const std::string s = print_money(boost::multiprecision::uint128_t(amount < 0 ? -amount : amount));
+  return amount < 0 ? "-" + s : s;
+}
 
 static void doprint()
 {
@@ -81,7 +87,7 @@ static void doprint()
   if (!tottxs)
     tottxs = 1;
   if (do_emission) {
-    std::cout << "\t" << print_money(emission) << "\t" << print_money(prevemission + emission);
+    std::cout << "\t" << print_signed(emission) << "\t" << print_signed(prevemission + emission);
     prevemission += emission;
     emission = 0;
   }
@@ -370,7 +376,8 @@ plot 'stats.csv' index "DATA" using (timecolumn(1,"%Y-%m-%d")):4 with lines, '' 
     }
     if (do_emission) {
       coinbase_amount = get_outs_money_amount(blk.miner_tx);
-      emission += coinbase_amount - tx_fee_amount;
+      emission += coinbase_amount;
+      emission -= tx_fee_amount;
     }
     if (do_fees) {
       fees += tx_fee_amount;

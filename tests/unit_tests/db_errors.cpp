@@ -1664,6 +1664,39 @@ TEST_F(db_errors, a_block_that_the_database_would_refuse_is_a_bad_one)
   EXPECT_EQ(m_core.get_current_blockchain_height(), m_height + 1);
 }
 
+// The proposer of a heavy proof of stake block gets its fees less a penalty. Such a block by itself has issued no coins, and not a number of
+// them just below 2^64. Among others it counts as what it is.
+TEST_F(db_errors, a_block_that_pays_less_than_its_fees_has_issued_no_coins)
+{
+  made m = m_ours[0];
+  std::vector<transaction> txs(m.txs.size());
+  uint64_t fees = 0;
+  for (size_t i = 0; i < txs.size(); ++i)
+  {
+    ASSERT_TRUE(parse_and_validate_tx_from_blob(m.txs[i], txs[i]));
+    fees += get_tx_fee(txs[i]);
+  }
+  ASSERT_GT(fees, 1);
+  m.b.miner_tx.vout.resize(1);
+  const uint64_t before = m_core.get_coinbase_tx_sum(0, m_height).first.convert_to<uint64_t>();
+  for (const uint64_t paid: {fees + 7, fees, fees - 1, uint64_t(1)})
+  {
+    SCOPED_TRACE(testing::Message() << paid << " paid, fees " << fees);
+    m.b.miner_tx.vout[0].amount = paid;
+    m.b.miner_tx.invalidate_hashes();
+    m.b.invalidate_hashes();
+    m_db->add_block(m.b, 1000, m_db->get_block_cumulative_difficulty(m_height - 1) + 1, m_db->get_block_already_generated_coins(m_height - 1), txs);
+    const auto of_block = m_core.get_coinbase_tx_sum(m_height, 1), of_chain = m_core.get_coinbase_tx_sum(0, m_height + 1);
+    EXPECT_EQ(of_block.first, paid > fees ? paid - fees : 0);
+    EXPECT_EQ(of_block.second, fees);
+    EXPECT_EQ(of_chain.first, before + paid - fees);
+    block popped;
+    std::vector<transaction> popped_txs;
+    m_db->pop_block(popped, &popped_txs);
+    EXPECT_EQ(get_block_hash(popped), get_block_hash(m.b));
+  }
+}
+
 // What a peer or a wallet asks for is given to it as it is, or not at all. Where nobody looks at a "no" the error has to
 // get through: a peer whose question ends with it is not left waiting.
 TEST_F(db_errors, while_questions_are_answered)

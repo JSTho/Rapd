@@ -1327,13 +1327,13 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
   std::pair<boost::multiprecision::uint128_t, boost::multiprecision::uint128_t> core::get_coinbase_tx_sum(const uint64_t start_offset, const size_t count)
   {
-    boost::multiprecision::uint128_t emission_amount = 0;
+    boost::multiprecision::uint128_t total_coinbase_amount = 0;
     boost::multiprecision::uint128_t total_fee_amount = 0;
     if (count)
     {
       const uint64_t end = start_offset + count - 1;
       m_blockchain_storage.for_blocks_range(start_offset, end,
-        [this, &emission_amount, &total_fee_amount](uint64_t, const crypto::hash& hash, const block& b){
+        [this, &total_coinbase_amount, &total_fee_amount](uint64_t, const crypto::hash& hash, const block& b){
       uint64_t coinbase_amount = get_outs_money_amount(b.miner_tx);
       uint64_t tx_fee_amount = 0;
       // read the blobs directly: looking them up through the blockchain from inside the
@@ -1347,12 +1347,16 @@ namespace cryptonote
         tx_fee_amount += get_tx_fee(tx);
       }
       
-      emission_amount += coinbase_amount - tx_fee_amount;
+      total_coinbase_amount += coinbase_amount;
       total_fee_amount += tx_fee_amount;
       return true;
       });
     }
 
+    // the proposer of a heavy proof of stake block gets less than its fees, so blocks can take coins out of the chain
+    boost::multiprecision::uint128_t emission_amount = 0;
+    if (total_coinbase_amount > total_fee_amount)
+      emission_amount = total_coinbase_amount - total_fee_amount;
     return std::pair<boost::multiprecision::uint128_t, boost::multiprecision::uint128_t>(emission_amount, total_fee_amount);
   }
   //-----------------------------------------------------------------------------------------------

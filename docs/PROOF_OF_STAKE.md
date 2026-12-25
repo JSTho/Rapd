@@ -242,9 +242,13 @@ when it is spent, to the mother wallet:
   inputs. This is new cryptography: it should be checked by outside cryptographers before it holds
   real money.
 - A transaction counts its tax to a slot of its own (`taxSlot`). A block takes it only if that
-  slot is the block's slot or one of the 600 seconds before it (`tax_window_slots`); the pool drops
-  it after that. Wallets count the tax to the current slot, so a transaction has to be sent within
-  10 minutes after it is made. With cold signing, make, sign and send it within those 10 minutes.
+  slot is the block's slot or one of the 600 seconds before it (`tax_window_slots`). After that a
+  node passes it on to nobody and drops it from its pool within 30 seconds (at once if another
+  transaction spends the same outputs); one that gets it refuses it without blaming the peer that
+  sent it (which can be an honest one: clocks differ by a little, and
+  a transaction can come at the end of its window). Wallets count the tax to the current slot, so a
+  transaction has to be sent within 10 minutes after it is made. With cold signing, make, sign and
+  send it within those 10 minutes.
 - The mother wallet's address is part of the program: `MOTHER_ADDRESS` in
   `src/cryptonote_config.h`. It is empty for now, and while it is empty proof of stake cannot be
   turned on on the main network. Test networks (testnet, stagenet, regtest) use a test mother
@@ -306,7 +310,9 @@ with its blocks. Where there is none, the chain stops for good.
 
 For the network tax, `get_outs.bin` gives the slot that each output's age counts from
 (`tax_slot`), and `send_raw_transaction` answers `wrong_tax_kind` for a transaction of the wrong
-kind (one without the tax after the start of proof of stake, or with it before).
+kind (one without the tax after the start of proof of stake, or with it before), and
+`wrong_tax_slot` for one whose tax slot does not fit the current slot (its window has passed, or
+it is more than one slot ahead).
 
 The legacy figures of `get_coinbase_tx_sum` and the "block reward" of a block header do not
 describe proof of stake blocks. `supply` in `get_pos_info` is the count of coins ever issued

@@ -562,7 +562,8 @@ namespace cryptonote
      *
      * After a certain time, it is assumed that a transaction which has not
      * yet been mined will likely not be mined.  These transactions are removed
-     * from the pool to avoid buildup.
+     * from the pool to avoid buildup. In the proof of stake era, so is one that came
+     * alone as soon as its tax window has passed (tax_window_passed()).
      *
      * @return true
      */
@@ -603,7 +604,8 @@ namespace cryptonote
      * @param fee what it pays
      * @param tvc return-by-reference: why it is refused
      *
-     * @return false if it is refused: it has timed out here before, pays too little, or spends what one in the pool does
+     * @return false if it is refused: it has timed out here before, is not of the kind of the network tax or does not
+     * fit the current slot for it (in the proof of stake era), pays too little, or spends what one in the pool does
      */
     bool check_against_pool(const transaction &tx, const crypto::hash &id, uint64_t weight, uint64_t fee, tx_verification_context &tvc);
 
@@ -651,6 +653,8 @@ namespace cryptonote
      * They held when they were checked, the blocks that have the outputs that they refer to are
      * still on the chain, and nothing on the chain has spent them since. (Signatures are not
      * checked again. After a change of the chain this can be false for a valid transaction.)
+     * In the proof of stake era its tax window has not passed either: this and the functions
+     * below are false for one whose window has (tax_window_passed()).
      *
      * @param meta what the pool knows about the transaction
      * @param txblob the transaction
@@ -687,6 +691,14 @@ namespace cryptonote
      * @return true if its inputs hold. False if they never have, and there is no time left to look at them again
      */
     bool inputs_hold(const crypto::hash &txid, txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob, std::chrono::steady_clock::duration &time_left) const;
+
+    /**
+     * @brief in the proof of stake era: whether no block of the current slot or of a later one can take a transaction of the
+     * pool any more, as the slot that it counts its network tax to is too old. Peers refuse it then (and blame nobody)
+     *
+     * @param meta what the pool knows about the transaction
+     */
+    bool tax_window_passed(const txpool_tx_meta_t &meta) const;
 
     /**
      * @brief forget a transaction's spent key images

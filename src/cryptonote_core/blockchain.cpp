@@ -3719,6 +3719,25 @@ bool Blockchain::tax_slot_fits(const transaction &tx, uint64_t slot, bool pool) 
   return slot <= tax_slot || slot - tax_slot <= window;
 }
 //------------------------------------------------------------------
+bool Blockchain::tax_slot_fits_now(const transaction &tx) const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (tx.version < 2 || tx.rct_signatures.type != rct::RCTTypeTax)
+    return true;
+  const pos::fork_choice *fc = m_pos.fork_choice();
+  return tax_slot_fits(tx, fc ? fc->current_slot() : 0, true);
+}
+//------------------------------------------------------------------
+uint64_t Blockchain::oldest_tax_slot_now() const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  const pos::fork_choice *fc = m_pos.fork_choice();
+  if (!fc || !is_tax_era())
+    return 0;
+  const uint64_t current = fc->current_slot(), window = m_pos.config().tax_window_slots;
+  return current > window ? current - window : 0;
+}
+//------------------------------------------------------------------
 bool Blockchain::check_tx_tax(transaction &tx, const std::vector<std::vector<rct::ctkey>> &pubkeys, const std::vector<std::vector<uint64_t>> &heights, bool kept_by_block)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);

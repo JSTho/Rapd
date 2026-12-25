@@ -396,9 +396,9 @@ namespace
     }
     // The miner pays this much out of a miner transaction that was not spent yet. The ring is made of the oldest ones, or
     // of that one and the newest outputs that can be used. Once proof of stake has started there is no fee: the network tax
-    // goes to the mother wallet (the test one), counted to the newest slot of the ring.
+    // goes to the mother wallet (the test one), counted to the newest slot of the ring, or to tax_slot if that comes later.
     transaction pay(uint64_t amount, const account_public_address &to, const std::vector<uint8_t> &extra, bool newest = false, uint64_t fee = 10 * COIN,
-        rct::RangeProofType range_proof = rct::RangeProofPaddedBulletproof)
+        rct::RangeProofType range_proof = rct::RangeProofPaddedBulletproof, uint64_t tax_slot = 0)
     {
       const bool tax = m_chain.pos_started();
       const transaction from = m_db->get_block_from_height(++m_spent).miner_tx;
@@ -427,6 +427,7 @@ namespace
       tx_tax_data tax_data{};
       if (tax)
       {
+        tax_data.tax_slot = tax_slot;
         std::vector<uint64_t> created;
         for (const auto &member: source.outputs)
         {
@@ -794,20 +795,27 @@ namespace
     pos::config m_config;
     std::vector<std::pair<pos::bls_public_key, pos::bls_secret_key>> m_keys;
     const uint64_t m_slot;                    // the one that it is now
+    const uint64_t m_seconds_per_slot;
+    const uint64_t m_tax_window_slots;        // 0: as pos::test_config() has it
+    const bool m_with_blocks;                 // false: the chain ends where proof of stake starts, and there are no payments
     std::vector<made> m_ours, m_others;       // two blocks (slots 1 and 2), and three (slots 3 to 5) for which more validators vote
     std::vector<blobdata> m_votes;            // two, for the first one of the others
     std::vector<transaction> m_payments;      // 0 and 1 in the first one of ours, 2 in the second. 1 and 3 in the second one of the others
     std::string m_err;
 
     // (the proof of work of version 5 takes less time than that of the later ones, and it has miner transactions of the new kind)
-    explicit db_errors_pos(uint64_t slot = 6): node_with_failing_db({{1, 0}, {5, 1}, {13, +DEPOSITS_HEIGHT}}), m_slot(slot) {}
+    explicit db_errors_pos(uint64_t slot = 6, uint64_t seconds_per_slot = 300, uint64_t tax_window_slots = 0, bool with_blocks = true):
+      node_with_failing_db({{1, 0}, {5, 1}, {13, +DEPOSITS_HEIGHT}}), m_slot(slot), m_seconds_per_slot(seconds_per_slot), m_tax_window_slots(tax_window_slots),
+      m_with_blocks(with_blocks) {}
 
     virtual void SetUp() override
     {
       m_config = pos::test_config();
       m_config.deposit_start_height = DEPOSITS_HEIGHT;
       m_config.min_genesis_active_validator_count = VALIDATORS;
-      m_config.seconds_per_slot = 300;
+      m_config.seconds_per_slot = m_seconds_per_slot;
+      if (m_tax_window_slots)
+        m_config.tax_window_slots = m_tax_window_slots;
       // (one miner transaction is enough for a validator: the amounts are made smaller by a number that each of them
       // is a multiple of, so that they keep their ratios)
       for (uint64_t *amount: {&m_config.effective_balance_increment, &m_config.min_deposit_amount, &m_config.min_activation_balance, &m_config.max_effective_balance,
@@ -828,6 +836,11 @@ namespace
       ASSERT_EQ(give({entry(make_old(first_block, deposits))}), "");
       ASSERT_TRUE(m_chain.pos_started());
       m_height = m_chain.get_current_blockchain_height();
+      if (!m_with_blocks)
+      {
+        m_pos_is_on = true;
+        return;
+      }
       for (size_t i = 0; i < 4; ++i)
         m_payments.push_back(pay(COIN, m_miner.get_keys().m_account_address, {}));
 
@@ -945,6 +958,7 @@ namespace
   {
   protected:
     payment_rings(): db_errors_pos(18) {}
+    payment_rings(uint64_t slot, uint64_t seconds_per_slot, uint64_t tax_window_slots, bool with_blocks): db_errors_pos(slot, seconds_per_slot, tax_window_slots, with_blocks) {}
 
     transaction pay_with_newest_ring() { return pay(COIN, m_miner.get_keys().m_account_address, {}, true); }
     static transaction spoilt(transaction tx)
@@ -2059,6 +2073,125 @@ TEST_F(payment_rings, of_different_sizes)
   const size_t before = m_db->ring_members();
   expect_refused(tx, true);
   EXPECT_EQ(m_db->ring_members(), before);
+}
+
+namespace
+{
+  // Payments in the window of the network tax: slots of 3 seconds, a window of 4 slots, and a chain that ends where proof of
+  // stake starts
+  class tax_window: public payment_rings
+  {
+  protected:
+    static constexpr uint64_t WINDOW = 4;
+    tax_window(): payment_rings(6, 3, WINDOW, false) {}
+
+    // the slot that it is now, by the node's clock (which it looks at now)
+    uint64_t now()
+    {
+      m_chain.pos_tick();
+      return m_chain.with_pos([](const pos_chain &p) { return p.fork_choice()->current_slot(); });
+    }
+    // until that slot has begun
+    void wait_for(uint64_t slot)
+    {
+      const uint64_t start_ms = m_chain.with_pos([&](const pos_chain &p) { return p.fork_choice()->slot_start_ms(slot); });
+      for (;;)
+      {
+        const uint64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (ms >= start_ms)
+          break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(start_ms - ms + 10));
+      }
+      ASSERT_GE(now(), slot);
+    }
+    transaction counted_to(uint64_t slot) { return pay(COIN, m_miner.get_keys().m_account_address, {}, false, 0, rct::RangeProofPaddedBulletproof, slot); }
+    std::set<crypto::hash> handed_to_a_peer()
+    {
+      std::vector<blobdata> blobs;
+      EXPECT_TRUE(m_core.get_txpool_complement({}, blobs));
+      std::set<crypto::hash> res;
+      for (const blobdata &blob: blobs)
+      {
+        transaction tx;
+        EXPECT_TRUE(parse_and_validate_tx_from_blob(blob, tx));
+        res.insert(get_transaction_hash(tx));
+      }
+      return res;
+    }
+  };
+}
+
+// A payment that counts its tax to a slot that does not fit the current one is refused at a glance, before its proofs. Nobody
+// is blamed for it: the clocks of nodes differ, and a payment can come at the end of its window. (The peer that had passed it
+// on was dropped)
+TEST_F(tax_window, a_payment_whose_slot_does_not_fit_is_refused_at_a_glance_and_nobody_is_blamed)
+{
+  const uint64_t slot = now();
+  ASSERT_GT(slot, WINDOW);
+  for (const uint64_t wrong: {slot - WINDOW - 1, slot + 2})
+  {
+    const transaction tx = counted_to(wrong);
+    ASSERT_EQ(tx.rct_signatures.taxSlot, wrong);
+    const tx_verification_context tvc = hear_of(tx);
+    EXPECT_TRUE(tvc.m_verifivation_failed) << wrong;
+    EXPECT_TRUE(tvc.m_wrong_tax_slot) << wrong;
+    EXPECT_TRUE(tvc.m_no_drop_offense) << wrong;
+    EXPECT_FALSE(tvc.m_costly) << wrong;
+    EXPECT_FALSE(tvc.m_invalid_input) << wrong;
+    EXPECT_FALSE(m_core.pool_has_tx(get_transaction_hash(tx))) << wrong;
+  }
+  // the first slot of the window and the next slot fit
+  for (const uint64_t right: {slot - WINDOW, slot + 1})
+  {
+    const transaction tx = counted_to(right);
+    const tx_verification_context tvc = hear_of(tx);
+    EXPECT_TRUE(tvc.m_added_to_pool) << right;
+    EXPECT_FALSE(tvc.m_wrong_tax_slot) << right;
+  }
+}
+
+// A payment whose window passes while it is in the pool is handed to no peer from then on (the peer would refuse it). One whose
+// window is still open is. (That the pool drops it at its next look is shown by the test network pos43.py: this test cannot let
+// the pool look)
+TEST_F(tax_window, a_payment_whose_window_passes_in_the_pool_is_handed_to_nobody)
+{
+  const uint64_t slot = now();
+  ASSERT_GT(slot, WINDOW);
+  // the first fits up to the next slot, the second one 4 slots longer
+  const transaction ending = counted_to(slot + 1 - WINDOW), open = counted_to(slot + 1);
+  const crypto::hash ending_id = get_transaction_hash(ending), open_id = get_transaction_hash(open);
+  ASSERT_TRUE(hear_of(ending).m_added_to_pool);
+  ASSERT_TRUE(hear_of(open).m_added_to_pool);
+  EXPECT_EQ(handed_to_a_peer(), (std::set<crypto::hash>{ending_id, open_id}));
+  EXPECT_EQ(m_chain.oldest_tax_slot_now(), slot - WINDOW);
+
+  ASSERT_NO_FATAL_FAILURE(wait_for(slot + 2));
+  ASSERT_LE(now(), slot + 1 + WINDOW) << "the test took too long";
+  EXPECT_EQ(m_chain.oldest_tax_slot_now(), now() - WINDOW);
+  EXPECT_EQ(handed_to_a_peer(), std::set<crypto::hash>{open_id});
+}
+
+// Another payment may spend what one whose window has passed spends: that one makes way (it can never go into a block)
+TEST_F(tax_window, a_payment_whose_window_has_passed_makes_way)
+{
+  const uint64_t slot = now();
+  ASSERT_GT(slot, WINDOW);
+  const transaction ending = counted_to(slot + 1 - WINDOW);
+  ASSERT_TRUE(hear_of(ending).m_added_to_pool);
+  // the same output, spent again (pay() takes the next miner transaction each time)
+  --m_spent;
+  const transaction again = counted_to(slot + 1);
+  ASSERT_EQ(boost::get<txin_to_key>(again.vin[0]).k_image, boost::get<txin_to_key>(ending.vin[0]).k_image);
+  {
+    const tx_verification_context tvc = hear_of(again);
+    EXPECT_TRUE(tvc.m_double_spend);
+    EXPECT_TRUE(tvc.m_no_drop_offense);
+  }
+  ASSERT_NO_FATAL_FAILURE(wait_for(slot + 2));
+  ASSERT_LE(now(), slot + 1 + WINDOW) << "the test took too long";
+  EXPECT_TRUE(hear_of(again).m_added_to_pool);
+  EXPECT_FALSE(m_core.pool_has_tx(get_transaction_hash(ending)));
+  EXPECT_TRUE(m_core.pool_has_tx(get_transaction_hash(again)));
 }
 
 // The validators go over to a chain that is shorter. For a moment there was a block at a height at which there is none now, and the

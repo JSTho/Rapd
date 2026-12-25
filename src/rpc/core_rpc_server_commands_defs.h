@@ -580,6 +580,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       bool fee_too_low;
       bool sanity_check_failed;
       bool wrong_tax_kind;      // see tx_verification_context::m_wrong_tax_kind
+      bool wrong_tax_slot;      // see tx_verification_context::m_wrong_tax_slot
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(status)
@@ -594,6 +595,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(fee_too_low)
         KV_SERIALIZE(sanity_check_failed)
         KV_SERIALIZE_OPT(wrong_tax_kind, false)
+        KV_SERIALIZE_OPT(wrong_tax_slot, false)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;

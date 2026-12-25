@@ -150,7 +150,15 @@ struct txpool_tx_meta_t
   uint8_t failure_for_top_only: 1; //!< the failure at last_failed_height stands only while that block is the chain's top
   uint8_t bf_padding: 5;
 
-  uint8_t padding[76]; // till 192 bytes
+  uint8_t tax_slot_bytes[8]; //!< see get_tax_slot()
+  uint8_t padding[68]; // till 192 bytes
+
+  /**
+   * @brief the slot that the transaction counts its network tax to (ring signatures of the type RCTTypeTax), 0 for one of
+   * another type. Records written before the tax have 0. (In the byte order of the other numbers of the record)
+   */
+  uint64_t get_tax_slot() const noexcept { uint64_t slot; memcpy(&slot, tax_slot_bytes, sizeof(slot)); return slot; }
+  void set_tax_slot(uint64_t slot) noexcept { memcpy(tax_slot_bytes, &slot, sizeof(slot)); }
 
   /**
    * @brief whether nobody but the users of this node is to be told of the transaction
@@ -160,6 +168,7 @@ struct txpool_tx_meta_t
    */
   bool is_sensitive() const noexcept { return do_not_relay || !relayed || is_local; }
 };
+static_assert(sizeof(txpool_tx_meta_t) == 192, "the pool's records keep their size in the database");
 
 #define DBF_SAFE       1
 #define DBF_FAST       2

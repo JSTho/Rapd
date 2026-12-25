@@ -447,6 +447,11 @@ namespace rpc
         if (!res.error_details.empty()) res.error_details += " and ";
         res.error_details += "not of the kind of the network tax";
       }
+      if (tvc.m_wrong_tax_slot)
+      {
+        if (!res.error_details.empty()) res.error_details += " and ";
+        res.error_details += "the slot of its network tax does not fit the current one";
+      }
       if (res.error_details.empty())
       {
         res.error_details = "an unknown issue was found with the transaction";

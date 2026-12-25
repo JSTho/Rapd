@@ -1064,6 +1064,8 @@ namespace cryptonote
         add_reason(res.reason, "fee too low");
       if ((res.wrong_tax_kind = tvc.m_wrong_tax_kind))
         add_reason(res.reason, "not of the kind of the network tax (from the start of proof of stake every transaction pays it and no fee, before none can)");
+      if ((res.wrong_tax_slot = tvc.m_wrong_tax_slot))
+        add_reason(res.reason, "the slot that it counts its network tax to does not fit the current one (a transaction has to be sent within the tax window after it is made)");
       const std::string punctuation = res.reason.empty() ? "" : ": ";
       if (tvc.m_verifivation_failed)
       {

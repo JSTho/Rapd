@@ -83,6 +83,12 @@ namespace cryptonote
       return amount;
     }
 
+    // what the pool's record keeps of the network tax
+    uint64_t tax_slot_of(const transaction &tx)
+    {
+      return tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax ? tx.rct_signatures.taxSlot : 0;
+    }
+
     uint64_t get_transaction_weight_limit(uint8_t version)
     {
       // from v10, limit a tx to 50% of the minimum block weight
@@ -240,6 +246,7 @@ namespace cryptonote
       meta.failure_for_top_only = 0;
       meta.bf_padding = 0;
       memset(meta.padding, 0, sizeof(meta.padding));
+      meta.set_tax_slot(tax_slot_of(tx));
       try
       {
         meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx, id);
@@ -285,6 +292,7 @@ namespace cryptonote
       meta.failure_for_top_only = 0;
       meta.bf_padding = 0;
       memset(meta.padding, 0, sizeof(meta.padding));
+      meta.set_tax_slot(tax_slot_of(tx));
 
       try
       {
@@ -375,6 +383,17 @@ namespace cryptonote
     // is not refused for its fee)
     if (!m_blockchain.tax_kind_fits(tx, tvc))
       return false;
+    // and counts its tax to the current slot, one of the window before it, or the next one (the clocks of nodes differ). An
+    // honest peer can pass on one that does not: it came at the end of its window, or a clock is ahead. Nobody is blamed, and
+    // it costs nothing to look at (this comes before the proofs)
+    if (!m_blockchain.tax_slot_fits_now(tx))
+    {
+      LOG_PRINT_L1("Transaction with id= " << id << " counts its tax to slot " << tx.rct_signatures.taxSlot << ", which does not fit the current one");
+      tvc.m_verifivation_failed = true;
+      tvc.m_wrong_tax_slot = true;
+      tvc.m_no_drop_offense = true;
+      return false;
+    }
 
     if (!m_blockchain.fee_fits(weight, fee))
     {
@@ -908,15 +927,22 @@ namespace cryptonote
     const uint64_t now = time(nullptr);
     // (in the proof of stake era a transaction that has been here longer has a tax slot that no block can take)
     const uint64_t tax_lifetime = m_blockchain.tax_pool_lifetime();
+    // One that came alone goes as soon as its tax window has passed. (One that came with a block stays as long as above: the
+    // block can come back.)
+    const uint64_t oldest_tax_slot = m_blockchain.oldest_tax_slot_now();
     std::list<std::pair<crypto::hash, uint64_t>> remove;
-    m_blockchain.for_all_txpool_txes([this, &remove, now, tax_lifetime](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
+    m_blockchain.for_all_txpool_txes([this, &remove, now, tax_lifetime, oldest_tax_slot](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
       const uint64_t tx_age = now >= meta.receive_time ? now - meta.receive_time : 0;
+      const bool tax_window_passed = !meta.kept_by_block && meta.get_tax_slot() < oldest_tax_slot;
 
       if((tx_age > CRYPTONOTE_MEMPOOL_TX_LIVETIME && !meta.kept_by_block) ||
          (tx_age > CRYPTONOTE_MEMPOOL_TX_FROM_ALT_BLOCK_LIVETIME && meta.kept_by_block) ||
-         (tax_lifetime != 0 && tx_age > tax_lifetime))
+         (tax_lifetime != 0 && tx_age > tax_lifetime) || tax_window_passed)
       {
-        LOG_PRINT_L1("Tx " << txid << " removed from tx pool due to outdated, age: " << tx_age );
+        if (tax_window_passed)
+          LOG_PRINT_L1("Tx " << txid << " removed from tx pool: the window of the slot that it counts its tax to, " << meta.get_tax_slot() << ", has passed");
+        else
+          LOG_PRINT_L1("Tx " << txid << " removed from tx pool due to outdated, age: " << tx_age );
         remove_tx_from_transient_lists(find_tx_in_sorted_container(txid), txid, meta.is_sensitive());
         m_timed_out_transactions.insert(txid);
         remove.push_back(std::make_pair(txid, meta.weight));
@@ -1744,6 +1770,8 @@ namespace cryptonote
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::inputs_still_hold(const txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob) const
   {
+    if (tax_window_passed(meta))
+      return false;
     if (meta.max_used_block_id == null_hash || m_blockchain.get_block_id_by_height(meta.max_used_block_height) != meta.max_used_block_id)
       return false;
     transaction tx;
@@ -1752,6 +1780,8 @@ namespace cryptonote
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::holds_now(const crypto::hash &txid, txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob) const
   {
+    if (tax_window_passed(meta))
+      return false;
     if (inputs_still_hold(meta, txblob))
       return true;
     // Whatever was put down about it was for the chain of that time.
@@ -1763,6 +1793,8 @@ namespace cryptonote
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::inputs_hold(const crypto::hash &txid, txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob, std::chrono::steady_clock::duration &time_left) const
   {
+    if (tax_window_passed(meta))
+      return false;
     transaction tx;
     if (meta.max_used_block_id != null_hash)
       return inputs_still_hold(meta, txblob) || is_transaction_ready_to_go(meta, txid, txblob, tx);
@@ -1777,6 +1809,11 @@ namespace cryptonote
     const bool holds = is_transaction_ready_to_go(meta, txid, txblob, tx);
     time_left -= std::chrono::steady_clock::now() - start;
     return holds;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::tax_window_passed(const txpool_tx_meta_t &meta) const
+  {
+    return meta.get_tax_slot() < m_blockchain.oldest_tax_slot_now();
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::have_key_images(const std::unordered_set<crypto::key_image>& k_images, const transaction_prefix& tx)

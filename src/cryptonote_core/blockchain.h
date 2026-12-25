@@ -613,6 +613,19 @@ namespace cryptonote
     bool tax_slot_fits(const transaction &tx, uint64_t slot, bool pool) const;
 
     /**
+     * @brief for the pool, in the proof of stake era: whether a transaction of the tax type fits the current slot by this
+     * node's clock, as tax_slot_fits() has it for the pool. One of another type does (tax_kind_fits() judges its type)
+     */
+    bool tax_slot_fits_now(const transaction &tx) const;
+
+    /**
+     * @brief for the pool, in the proof of stake era: the oldest slot that a transaction can count its tax to and go into a
+     * block of the current slot by this node's clock. No block of that slot or of a later one takes a transaction that
+     * counts its tax to an older slot. 0 before proof of stake
+     */
+    uint64_t oldest_tax_slot_now() const;
+
+    /**
      * @brief the slot that the age of an output of the block at a height counts from, for the network tax: 0 for the
      * blocks before proof of stake, else the block's slot
      */

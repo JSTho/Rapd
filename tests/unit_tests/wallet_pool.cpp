@@ -28,7 +28,9 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <functional>
+#include <set>
 #include <boost/filesystem.hpp>
 
 #include "scope_guard.h"
@@ -114,6 +116,40 @@ public:
         transfer.m_subaddr_index = {0, 0};
         wallet.m_key_images[input.k_image] = wallet.m_transfers.size() - 1;
         return transfer;
+    }
+
+    // an output of the new kind, at this place of the chain
+    static const tools::wallet2::transfer_details &add_rct_output(tools::wallet2 &wallet, uint64_t place)
+    {
+        wallet.m_transfers.emplace_back();
+        auto &transfer = wallet.m_transfers.back();
+        crypto::public_key public_key;
+        crypto::secret_key secret_key;
+        crypto::generate_keys(public_key, secret_key);
+        transfer.m_tx.version = 2;
+        transfer.m_tx.vout.push_back({0, cryptonote::txout_to_key(public_key)});
+        transfer.m_global_output_index = place;
+        transfer.m_amount = 1000;
+        transfer.m_rct = true;
+        transfer.m_mask = rct::skGen();
+        transfer.m_key_image = crypto::rand<crypto::key_image>();
+        transfer.m_key_image_known = true;
+        wallet.m_key_images[transfer.m_key_image] = wallet.m_transfers.size() - 1;
+        return transfer;
+    }
+
+    // the places of the outputs in the ring that the wallet would use to spend its newest output
+    static std::vector<uint64_t> pick_ring(tools::wallet2 &wallet, size_t ring_size, std::vector<uint64_t> outputs_of_blocks)
+    {
+        wallet.m_node_rpc_proxy.set_height(outputs_of_blocks.size());
+        std::vector<std::vector<tools::wallet2::get_outs_entry>> outs;
+        std::unordered_set<crypto::public_key> valid_keys;
+        wallet.get_outs(outs, {wallet.m_transfers.size() - 1}, ring_size - 1, outputs_of_blocks, valid_keys);
+        EXPECT_EQ(1, outs.size());
+        std::vector<uint64_t> places;
+        for (const auto &out : outs.at(0))
+            places.push_back(std::get<0>(out));
+        return places;
     }
 };
 
@@ -1105,4 +1141,153 @@ TEST(wallet_pool, retries_full_pool_after_block_parse_failure)
     EXPECT_EQ(2, queries);
     EXPECT_EQ(1, callback.pool_receipts);
     EXPECT_EQ(2, wallet_pool_test::pool_query_time(w));
+}
+
+namespace
+{
+    // answers what the outputs at some places of the chain are
+    class outputs_http_client_factory : public epee::net_utils::http::http_client_factory
+    {
+    public:
+        using output = cryptonote::COMMAND_RPC_GET_OUTPUTS_BIN::outkey;
+        using lookup = std::function<output(uint64_t)>;
+
+        explicit outputs_http_client_factory(const lookup &look): look(look) {}
+
+        std::unique_ptr<epee::net_utils::http::abstract_http_client> create() override
+        {
+            return std::unique_ptr<epee::net_utils::http::abstract_http_client>(new client(look));
+        }
+
+    private:
+        class client : public net::http::client
+        {
+            epee::net_utils::http::http_response_info response;
+            lookup look;
+
+        public:
+            explicit client(const lookup &look): look(look) {}
+
+            bool invoke(const boost::string_ref uri, const boost::string_ref method, const boost::string_ref body,
+                std::chrono::milliseconds timeout, const epee::net_utils::http::http_response_info **result,
+                const epee::net_utils::http::fields_list &headers) override
+            {
+                EXPECT_EQ("/get_outs.bin", uri);
+                cryptonote::COMMAND_RPC_GET_OUTPUTS_BIN::request request = AUTO_VAL_INIT(request);
+                EXPECT_TRUE(epee::serialization::load_t_from_binary(request, std::string(body.data(), body.size())));
+                cryptonote::COMMAND_RPC_GET_OUTPUTS_BIN::response outputs = AUTO_VAL_INIT(outputs);
+                outputs.status = CORE_RPC_STATUS_OK;
+                for (const auto &wanted : request.outputs)
+                    outputs.outs.push_back(look(wanted.index));
+                response.m_response_code = 200;
+                const auto blob = epee::serialization::store_t_to_binary(outputs);
+                response.m_body.assign(reinterpret_cast<const char *>(blob.data()), blob.size());
+                *result = &response;
+                return true;
+            }
+        };
+
+        lookup look;
+    };
+}
+
+// The wallet remembers the ring of an output when it makes a payment, and uses it again for the next one. But the place of the output
+// changes when its payment gets into another block after a reorg.
+TEST(wallet_rings, an_output_that_has_moved_can_be_spent)
+{
+    const auto path = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("rapd-rings-%%%%-%%%%");
+    const epee::scope_guard cleanup([&] { boost::filesystem::remove_all(path); });
+    const size_t ring_size = 21, blocks = 1000, outputs_per_block = 5;
+    std::vector<uint64_t> outputs_of_blocks;
+    for (size_t i = 0; i < blocks; ++i)
+        outputs_of_blocks.push_back((i + 1) * outputs_per_block);
+
+    outputs_http_client_factory::output own;
+    uint64_t place = 0;
+    tools::wallet2 w(cryptonote::MAINNET, 1, true, std::unique_ptr<epee::net_utils::http::http_client_factory>(
+        new outputs_http_client_factory([&](uint64_t index) {
+            outputs_http_client_factory::output other = own;
+            if (index != place)
+            {
+                other.key = rct::rct2pk(rct::pkGen());
+                other.mask = rct::pkGen();
+            }
+            return other;
+        })));
+    w.set_offline(true);
+    w.generate("", "");
+    w.set_offline(false);
+    ASSERT_TRUE(w.set_ring_database(path.string()));
+
+    // `known` is what the wallet remembers, and the output is at `now`
+    const auto pick = [&](const std::vector<uint64_t> &known, uint64_t now) {
+        const auto &transfer = wallet_pool_test::add_rct_output(w, now);
+        place = now;
+        own.key = transfer.get_public_key();
+        own.mask = rct::commit(transfer.amount(), transfer.m_mask);
+        own.unlocked = true;
+        if (!known.empty())
+        { EXPECT_TRUE(w.set_ring(transfer.m_key_image, known, false)); }
+        std::vector<uint64_t> ring;
+        EXPECT_NO_THROW(ring = wallet_pool_test::pick_ring(w, ring_size, outputs_of_blocks));
+        EXPECT_EQ(ring_size, ring.size());
+        EXPECT_TRUE(std::is_sorted(ring.begin(), ring.end()));
+        EXPECT_EQ(ring_size, std::set<uint64_t>(ring.begin(), ring.end()).size());
+        EXPECT_EQ(1, std::count(ring.begin(), ring.end(), now));
+        // this one is remembered now
+        std::vector<uint64_t> remembered;
+        EXPECT_TRUE(w.get_ring(transfer.m_key_image, remembered));
+        EXPECT_EQ(ring, remembered);
+        EXPECT_EQ(ring, wallet_pool_test::pick_ring(w, ring_size, outputs_of_blocks));
+        return ring;
+    };
+    const auto common = [](const std::vector<uint64_t> &a, const std::vector<uint64_t> &b) {
+        return std::count_if(a.begin(), a.end(), [&b](uint64_t i) { return std::count(b.begin(), b.end(), i); });
+    };
+
+    const uint64_t first = 4900, last = blocks * outputs_per_block - 1;
+    EXPECT_EQ(ring_size, pick({}, first).size());
+    std::vector<uint64_t> known;
+    for (size_t i = 0; i < ring_size - 1; ++i)
+        known.push_back(100 + 7 * i);
+    known.push_back(first);
+
+    // it is where it was
+    EXPECT_EQ(known, pick(known, first));
+    // It has moved, a little or to the very end. All the others stay
+    for (const uint64_t now : {first + 1, first - 1, last, uint64_t(3)})
+        EXPECT_EQ(ring_size - 1, common(known, pick(known, now)));
+    // Other outputs were newer than it was. The newest one of them makes room, as that has moved as well
+    std::vector<uint64_t> newer = known;
+    newer.erase(newer.begin(), newer.begin() + 3);
+    newer.insert(newer.end(), {first + 5, first + 9, first + 20});
+    for (const uint64_t now : {first + 1, first - 1, last})
+    {
+        const auto ring = pick(newer, now);
+        EXPECT_EQ(ring_size - 1, common(newer, ring));
+        EXPECT_EQ(0, std::count(ring.begin(), ring.end(), first + 20));
+    }
+
+    // A version before this one has remembered one with the old and the new place, and another chain can have had larger rings. Not
+    // always the same ones are left out, and never the one that is spent
+    std::vector<uint64_t> large = known;
+    large.push_back(first + 1);
+    std::set<uint64_t> left_out;
+    for (size_t i = 0; i < 20; ++i)
+    {
+        const auto ring = pick(large, first + 1);
+        EXPECT_EQ(ring_size, common(large, ring));
+        for (const uint64_t out : large)
+            if (!std::count(ring.begin(), ring.end(), out))
+                left_out.insert(out);
+    }
+    EXPECT_GT(left_out.size(), 3);
+    for (uint64_t i = 0; i < 20; ++i)
+        large.push_back(first + 2 + i);
+    const auto ring = pick(large, first + 30);
+    EXPECT_EQ(ring_size - 1, common(large, ring));
+
+    // one that was smaller is filled up
+    EXPECT_EQ(3, common({200, 300, first}, pick({200, 300, first}, first)));
+    EXPECT_EQ(2, common({200, 300, first}, pick({200, 300, first}, first + 1)));
 }

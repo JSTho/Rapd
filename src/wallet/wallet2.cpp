@@ -9716,6 +9716,33 @@ bool wallet2::tx_add_fake_output(std::vector<std::vector<tools::wallet2::get_out
   return true;
 }
 
+// Makes the known ring of an output one that it can be spent with: the output is in it, and it is not too large
+static void fit_known_ring(std::vector<uint64_t> &ring, uint64_t real_index, size_t ring_size)
+{
+  if (std::find(ring.begin(), ring.end(), real_index) == ring.end())
+  {
+    MWARNING("Known ring does not include the spent output: " + std::to_string(real_index)
+        + ", there may have been a reorg that moved the spent output's position in the chain");
+    // What came in the chain at the output's old position and after it has moved as well, so the last member of the ring
+    // stands for another output now. It makes room for the new position. (A ring with one member more cannot be used, and
+    // every payment with this output would be refused from then on.)
+    if (!ring.empty())
+      ring.pop_back();
+    ring.insert(std::lower_bound(ring.begin(), ring.end(), real_index), real_index);
+  }
+  if (ring.size() > ring_size)
+  {
+    // It comes from another chain with larger rings, or from a version of this wallet that has left one member too many
+    // after a reorg. All payments have rings of the same size here: some members, taken by chance, have to go.
+    MWARNING("Known ring has " << ring.size() << " members, more than the " << ring_size << " of this transaction: leaving some out");
+    ring.erase(std::remove(ring.begin(), ring.end(), real_index), ring.end());
+    std::shuffle(ring.begin(), ring.end(), crypto::random_device{});
+    ring.resize(std::min(ring.size(), ring_size - 1));
+    ring.push_back(real_index);
+    std::sort(ring.begin(), ring.end());
+  }
+}
+
 std::pair<std::set<uint64_t>, size_t> outs_unique(const std::vector<std::vector<tools::wallet2::get_outs_entry>> &outs)
 {
   std::set<uint64_t> unique;
@@ -10044,13 +10071,9 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
         const bool has_ring = it != existing_rings.end();
         if (has_ring)
         {
-          const std::vector<uint64_t> &ring = it->second;
+          std::vector<uint64_t> &ring = it->second;
           MINFO("This output has a known ring, reusing (size " << ring.size() << ")");
-          THROW_WALLET_EXCEPTION_IF(ring.size() > fake_outputs_count + 1, error::wallet_internal_error,
-              "An output in this transaction was previously spent on another chain with ring size " +
-              std::to_string(ring.size()) + ", it cannot be spent now with ring size " +
-              std::to_string(fake_outputs_count + 1) + " as it is smaller: use a higher ring size");
-          bool own_found = false;
+          fit_known_ring(ring, td.m_global_output_index, fake_outputs_count + 1);
           for (const auto &out: ring)
           {
             MINFO("Ring has output " << out);
@@ -10061,20 +10084,12 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
               ++num_found;
               seen_indices.emplace(out);
               if (out == td.m_global_output_index)
-              {
                 MINFO("This is the real output");
-                own_found = true;
-              }
             }
             else
             {
               MINFO("Ignoring output " << out << ", too recent");
             }
-          }
-          if (!own_found)
-          {
-            MWARNING("Known ring does not include the spent output: " + std::to_string(td.m_global_output_index)
-                + ", there may have been a reorg that moved the spent output's position in the chain");
           }
         }
       }

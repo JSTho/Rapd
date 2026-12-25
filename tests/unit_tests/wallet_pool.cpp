@@ -118,6 +118,12 @@ public:
         return transfer;
     }
 
+    // the account that a payment in a block is from
+    static uint32_t &account_of(tools::wallet2 &wallet, const cryptonote::transaction &tx)
+    {
+        return wallet.m_confirmed_txs.at(cryptonote::get_transaction_hash(tx)).m_subaddr_account;
+    }
+
     // the key image of the wallet's newest output
     static crypto::key_image newest_output(const tools::wallet2 &wallet)
     {
@@ -1304,20 +1310,21 @@ namespace
             if (answers_about_transactions == 0)
                 return false;
             --answers_about_transactions;
-            for (size_t height = 0; height < chain.size(); ++height)
-                for (const auto &tx : chain[height].txs)
-                {
-                    const std::string id = epee::string_tools::pod_to_hex(cryptonote::get_transaction_hash(tx));
-                    if (!std::count(request.txs_hashes.begin(), request.txs_hashes.end(), id))
-                        continue;
-                    cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry entry = AUTO_VAL_INIT(entry);
-                    entry.tx_hash = id;
-                    entry.as_hex = epee::string_tools::buff_to_hex_nodelimer(cryptonote::tx_to_blob(tx));
-                    entry.block_height = height;
-                    entry.block_timestamp = chain[height].block.timestamp;
-                    entry.output_indices.resize(tx.vout.size());
-                    response.txs.push_back(entry);
-                }
+            // (in the order of the question)
+            for (const std::string &id : request.txs_hashes)
+                for (size_t height = 0; height < chain.size(); ++height)
+                    for (const auto &tx : chain[height].txs)
+                    {
+                        if (id != epee::string_tools::pod_to_hex(cryptonote::get_transaction_hash(tx)))
+                            continue;
+                        cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry entry = AUTO_VAL_INIT(entry);
+                        entry.tx_hash = id;
+                        entry.as_hex = epee::string_tools::buff_to_hex_nodelimer(cryptonote::tx_to_blob(tx));
+                        entry.block_height = height;
+                        entry.block_timestamp = chain[height].block.timestamp;
+                        entry.output_indices.resize(tx.vout.size());
+                        response.txs.push_back(entry);
+                    }
             return true;
         }
     };
@@ -1653,6 +1660,8 @@ TEST_F(wallet_of_small_node, payments_of_a_block_that_has_lost_wait_again)
         EXPECT_TRUE(is_confirmed(tx, before + 1, as_made));
         EXPECT_TRUE(incoming().empty());
         EXPECT_EQ(balance + 8, w.balance_all(false));
+        EXPECT_EQ(as_made.m_subaddr_account, wallet_pool_test::account_of(w, tx));
+        wallet_pool_test::account_of(w, tx) = 7;
 
         // the reorg
         node.remove_blocks(same_block ? 2 : 1);
@@ -1670,7 +1679,8 @@ TEST_F(wallet_of_small_node, payments_of_a_block_that_has_lost_wait_again)
         EXPECT_EQ(9, waiting(tx).m_amount_in);
         EXPECT_EQ(8, waiting(tx).m_amount_out);
         EXPECT_EQ(timestamp, waiting(tx).m_timestamp);
-        EXPECT_EQ(as_made.m_subaddr_account, waiting(tx).m_subaddr_account);
+        EXPECT_EQ(7, waiting(tx).m_subaddr_account);
+        waiting(tx).m_subaddr_account = as_made.m_subaddr_account;
         EXPECT_EQ(as_made.m_subaddr_indices, waiting(tx).m_subaddr_indices);
         EXPECT_EQ(as_made.m_rings, waiting(tx).m_rings);
         EXPECT_TRUE(wallet_pool_test::is_spent(w, output));
@@ -1758,16 +1768,22 @@ TEST_F(wallet_of_small_node, payments_of_a_lost_block_wait_after_a_background_sy
     const epee::scope_guard cleanup([&] { boost::filesystem::remove_all(folder); });
     w.store_to((folder / "wallet").string(), "");
 
+    // The output that the payment uses has come with a block before that one, or with one that has lost as well and is in another block now
     for (const bool own_password : {false, true})
-        for (const bool comes_back : {true, false})
+        for (const int kind : {0, 1, 2, 3})
         {
+            const bool comes_back = kind < 2, same_fate = kind % 2;
+            // (The payments of these tests use 9 from outputs of 8, and the wallet corrects what it has noted when such a payment is in a block)
+            const uint64_t value = same_fate && !comes_back ? 8 : 9;
             SCOPED_TRACE(own_password);
             SCOPED_TRACE(comes_back);
+            SCOPED_TRACE(same_fate);
             if (own_password)
                 w.setup_background_sync(tools::wallet2::BackgroundSyncCustomPassword, "", epee::wipeable_string("another one"));
             else
                 w.setup_background_sync(tools::wallet2::BackgroundSyncReusePassword, "", boost::none);
-            node.add_block({make_pool_payment(w)});
+            const auto source = make_pool_payment(w);
+            node.add_block({source});
             refresh();
             const auto output = wallet_pool_test::newest_output(w);
             const auto tx = pay(output, LONG_AGO);
@@ -1778,7 +1794,9 @@ TEST_F(wallet_of_small_node, payments_of_a_lost_block_wait_after_a_background_sy
             const uint64_t balance = w.balance_all(false);
 
             w.start_background_sync();
-            node.remove_blocks(1);
+            node.remove_blocks(same_fate ? 2 : 1);
+            if (same_fate)
+                node.add_block({source});
             node.add_block();
             if (comes_back)
                 node.add_block({tx});
@@ -1818,7 +1836,7 @@ TEST_F(wallet_of_small_node, payments_of_a_lost_block_wait_after_a_background_sy
             refresh();
             EXPECT_EQ(payment::failed, waiting(tx).m_state);
             EXPECT_FALSE(wallet_pool_test::is_spent(w, output));
-            EXPECT_EQ(balance + as_made.m_amount_in, w.balance_all(false));
+            EXPECT_EQ(balance + value, w.balance_all(false));
             wallet_pool_test::forget_unconfirmed_tx(w, cryptonote::get_transaction_hash(tx));
         }
 }
@@ -1838,6 +1856,14 @@ TEST_F(wallet_of_small_node, a_scan_that_fails_does_not_forget_the_payments)
     refresh();
     const uint64_t height = node.chain.size() - 1;
     EXPECT_TRUE(is_confirmed(tx, height, as_made));
+    // (another one waits, and what it uses has come with a block that is read once more as well)
+    node.add_block({make_pool_payment(w)});
+    refresh();
+    const auto other_output = wallet_pool_test::newest_output(w);
+    const auto other = pay(other_output);
+    node.gets_into_pool(other);
+    refresh();
+    EXPECT_EQ(payment::pending_in_pool, waiting(other).m_state);
     const uint64_t balance = w.balance_all(false);
 
     for (const size_t answers : {1, 0, 2})
@@ -1851,9 +1877,11 @@ TEST_F(wallet_of_small_node, a_scan_that_fails_does_not_forget_the_payments)
         }
         else
             w.scan_tx({cryptonote::get_transaction_hash(received)});
-        EXPECT_EQ(0, wallet_pool_test::unconfirmed_txs(w));
+        EXPECT_EQ(1, wallet_pool_test::unconfirmed_txs(w));
+        EXPECT_EQ(payment::pending_in_pool, waiting(other).m_state);
         EXPECT_TRUE(is_confirmed(tx, height, as_made));
         EXPECT_TRUE(wallet_pool_test::is_spent(w, output));
+        EXPECT_TRUE(wallet_pool_test::is_spent(w, other_output));
         EXPECT_EQ(balance, w.balance_all(false));
     }
 }
@@ -2029,9 +2057,16 @@ TEST(wallet_rings, an_output_that_has_moved_can_be_spent)
     const auto ring = pick(large, first + 30);
     EXPECT_EQ(ring_size - 1, common(large, ring));
 
-    // one that was smaller is filled up
+    // one that was smaller is filled up. The old place can be among the new ones by chance, but not each time
     EXPECT_EQ(3, common({200, 300, first}, pick({200, 300, first}, first)));
-    EXPECT_EQ(2, common({200, 300, first}, pick({200, 300, first}, first + 1)));
+    size_t without_old_place = 0;
+    for (size_t i = 0; i < 10; ++i)
+    {
+        const auto filled_up = pick({200, 300, first}, first + 1);
+        EXPECT_EQ(2, common({200, 300}, filled_up));
+        without_old_place += !std::count(filled_up.begin(), filled_up.end(), first);
+    }
+    EXPECT_GT(without_old_place, 0);
 }
 
 // The rings that a wallet remembers are encrypted with a key that is made from the wallet's own keys. It has to be the same one each time

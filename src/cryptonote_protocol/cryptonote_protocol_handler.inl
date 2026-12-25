@@ -438,14 +438,18 @@ namespace cryptonote
     {
       context.m_pos_apart = false;
       context.set_state_normal();
-      if (is_inital)
+      // Before proof of stake the later messages of a peer count as well, until the node is synchronized: when
+      // the peer that named a greater height has left, or the last block did not come from a download, nothing
+      // else says so before there is a new block. (Under proof of stake see_if_synchronized() finds that out.)
+      const bool pos = m_core.pos_may_have_started();
+      if (is_inital || (!m_synchronized && !pos))
       {
         // only a peer whose top is our top shows that we are synchronized
         uint64_t local_top_height;
         crypto::hash local_top_id;
         m_core.get_blockchain_top(local_top_height, local_top_id);
         const uint64_t local_height = local_top_height + 1;
-        if (target == local_height && hshd.current_height == local_height)
+        if ((pos ? target == local_height : target <= local_height) && hshd.current_height == local_height)
         {
           block top_block;
           if (hshd.top_id == local_top_id ||
@@ -2544,12 +2548,12 @@ skip:
         if (no_peer_ahead())
           on_connection_synchronized();
       }
-      else if (context.m_remote_blockchain_height >= m_core.get_target_blockchain_height())
+      else if (m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
       {
-        if (m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
-          on_connection_synchronized();
+        // (This peer can have fewer blocks: this thread has also added those that came from the others.)
+        on_connection_synchronized();
       }
-      else
+      else if (context.m_remote_blockchain_height < m_core.get_target_blockchain_height())
       {
         MINFO(context << " we've reached this peer's blockchain height (theirs " << context.m_remote_blockchain_height << ", our target " << m_core.get_target_blockchain_height());
       }

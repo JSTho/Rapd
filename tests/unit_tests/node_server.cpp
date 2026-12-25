@@ -1927,6 +1927,8 @@ namespace
     mutable size_t transactions_read = 0;                         // of these
     crypto::hash cannot_find{};                                   // this one is there, but not when it is looked for
     crypto::hash secret{};                                        // and this one is in the pool, but nobody else is to know that
+    uint64_t target = 1;            // the greatest height that a peer has named,
+    bool keeps_target = false;      // if that is of interest
 
     bool can_judge_blocks(cryptonote::block_verification_context& bvc) const
     {
@@ -2152,6 +2154,8 @@ namespace
     bool pos_started() const { return started && (!state_lost || forgets_late); }
     bool pos_may_have_started() const { return started || state_lost; }
     crypto::hash get_pos_anchor_id() const { return anchor; }
+    uint64_t get_target_blockchain_height() const { return target; }
+    void set_target_blockchain_height(uint64_t height) { if (keeps_target) target = height; }
   };
 
   struct surplus_blocks_test_p2p : nodetool::p2p_endpoint_stub<cryptonote::cryptonote_connection_context>
@@ -5342,6 +5346,150 @@ TEST(cryptonote_protocol_handler, a_peer_that_has_got_a_block_meanwhile_is_asked
     ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
     ASSERT_NO_FATAL_FAILURE(name_chain(handler, p2p, peer, {known, ids[0], ids[1], ids[2], ids[3]}, asked_for));
     EXPECT_EQ(asked_for, std::vector<crypto::hash>{ids[3]});
+  }
+}
+
+// The last block of a download can come from one peer while the thread of another one, which has fewer blocks, adds it to the chain
+// together with its own. The node has everything then, and nobody else would say so.
+TEST(cryptonote_protocol_handler, a_download_can_end_with_a_peer_that_has_fewer_blocks)
+{
+  crypto::hash known{}, ids[2];
+  known.data[0] = 1;
+  cryptonote::block_complete_entry blocks[2]{};
+  for (size_t i = 0; i < 2; ++i)
+    blocks[i].block = make_test_block(8 + i, i ? ids[0] : known, 7 + i, ids[i]);
+
+  for (const bool started : {false, true})
+    for (const bool ends_with_lower : {true, false})
+    {
+      SCOPED_TRACE(testing::Message() << "proof of stake: " << started << ", the thread of the peer with fewer blocks adds the last one: " << ends_with_lower);
+      surplus_blocks_test_core core;
+      surplus_blocks_test_p2p p2p;
+      surplus_blocks_test_handler handler{core, &p2p};
+      ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+      core.known = known;
+      core.started = started;
+      core.remembers = core.keeps_target = true;
+      core.blocks_in_a_span = 1;
+      cryptonote::cryptonote_connection_context lower, higher;
+      set_test_peer(lower, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+      set_test_peer(higher, 2, MAKE_IPV4_ADDRESS_PORT(198, 51, 100, 2, 18080));
+      p2p.connections = {&lower, &higher};
+      std::vector<crypto::hash> asked_for;
+      ASSERT_NO_FATAL_FAILURE(name_top_and_chain(handler, p2p, lower, {known, ids[0]}, asked_for));
+      ASSERT_EQ(asked_for, std::vector<crypto::hash>{ids[0]});
+      ASSERT_NO_FATAL_FAILURE(name_top_and_chain(handler, p2p, higher, {known, ids[0], ids[1]}, asked_for));
+      ASSERT_EQ(asked_for, std::vector<crypto::hash>{ids[1]});
+      ASSERT_EQ(core.target, 10u);
+
+      for (const bool from_lower : {!ends_with_lower, ends_with_lower})
+      {
+        EXPECT_FALSE(handler.is_synchronized());
+        ASSERT_NO_FATAL_FAILURE(send_blocks(handler, from_lower ? lower : higher, from_lower ? 9 : 10, {blocks[from_lower ? 0 : 1]}));
+      }
+      EXPECT_EQ(core.get_current_blockchain_height(), 10u);
+      EXPECT_TRUE(handler.is_synchronized());
+      EXPECT_TRUE(core.synchronized);
+      EXPECT_TRUE(p2p.dropped.empty());
+    }
+}
+
+// Before proof of stake a node is synchronized when it has as many blocks as the highest of its peers, and one of them has the same
+// top block. That can come true without a download that ends and without a new peer: the next message of a peer shows it then.
+TEST(cryptonote_protocol_handler, a_later_message_of_a_peer_shows_that_the_node_is_synchronized)
+{
+  crypto::hash top{}, unknown{}, another{}, older;
+  top.data[0] = 1;
+  unknown.data[0] = 2;
+  another.data[0] = 3;
+  const cryptonote::blobdata older_block = make_test_block(6, crypto::null_hash, 0, older);
+
+  // a node that has 8 blocks, and what three peers say about theirs
+  struct test_node
+  {
+    surplus_blocks_test_core core;
+    surplus_blocks_test_p2p p2p;
+    surplus_blocks_test_handler handler{core, &p2p};
+    cryptonote::cryptonote_connection_context peers[3];
+
+    void hears(size_t peer, uint64_t height, const crypto::hash& id)
+    {
+      auto& context = peers[peer];
+      const bool first = context.m_state == cryptonote::cryptonote_connection_context::state_before_handshake;
+      if (first)
+        p2p.connections.push_back(&context);
+      cryptonote::CORE_SYNC_DATA data{};
+      data.current_height = height;
+      data.top_id = id;
+      EXPECT_TRUE(handler.process_payload_sync_data(data, context, first));
+      EXPECT_NE(context.m_state, cryptonote::cryptonote_connection_context::state_before_handshake);
+    }
+    void loses(size_t peer)
+    {
+      p2p.connections.erase(std::find(p2p.connections.begin(), p2p.connections.end(), &peers[peer]));
+      handler.on_connection_close(peers[peer]);
+    }
+  };
+  const auto start = [&](test_node& node, bool started) {
+    ASSERT_TRUE(node.handler.init(boost::program_options::variables_map{}));
+    node.core.known = node.core.top_id = top;
+    node.core.started = started;
+    node.core.remembers = node.core.keeps_target = true;
+    node.core.target = 0;
+    node.core.has = node.core.beside = {older};     // (it is not one of the 8)
+    node.core.side_block = older_block;
+    for (uint8_t i = 0; i < 3; ++i)
+    {
+      set_test_peer(node.peers[i], i + 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, i + 1, 18080));
+      node.peers[i].m_state = cryptonote::cryptonote_connection_context::state_before_handshake;
+      node.peers[i].m_remote_blockchain_height = 0;
+    }
+  };
+
+  // Under proof of stake the number of blocks says nothing, and a node finds out by itself that it is not behind (see_if_synchronized())
+  for (const bool started : {false, true})
+  {
+    SCOPED_TRACE(testing::Message() << "proof of stake: " << started);
+    {
+      // The peer that has named the greatest height leaves. One of the others has another block at the height of the node's top block
+      test_node node;
+      ASSERT_NO_FATAL_FAILURE(start(node, started));
+      node.hears(0, 20, unknown);
+      node.hears(1, 8, top);
+      node.hears(2, 8, another);
+      node.hears(1, 8, top);
+      EXPECT_EQ(node.core.target, 20u);
+      EXPECT_FALSE(node.handler.is_synchronized());
+      node.loses(0);
+      EXPECT_EQ(node.core.target, 8u);
+      EXPECT_FALSE(node.handler.is_synchronized());
+      node.hears(1, 8, top);
+      EXPECT_EQ(node.handler.is_synchronized(), !started);
+      EXPECT_EQ(node.core.synchronized, !started);
+    }
+    {
+      // It leaves, and the others have fewer blocks than the node. Then one connects that has the same ones
+      test_node node;
+      ASSERT_NO_FATAL_FAILURE(start(node, started));
+      node.hears(0, 20, unknown);
+      node.hears(1, 7, another);
+      node.loses(0);
+      EXPECT_EQ(node.core.target, 7u);
+      EXPECT_FALSE(node.handler.is_synchronized());
+      node.hears(2, 8, top);
+      EXPECT_EQ(node.handler.is_synchronized(), !started);
+    }
+    {
+      // The node was ahead of its peer, which has the same blocks now. (Under proof of stake it is enough that no peer is ahead)
+      test_node node;
+      ASSERT_NO_FATAL_FAILURE(start(node, started));
+      node.hears(0, 7, older);
+      EXPECT_EQ(node.handler.is_synchronized(), started);
+      node.hears(0, 7, older);
+      EXPECT_EQ(node.handler.is_synchronized(), started);
+      node.hears(0, 8, top);
+      EXPECT_TRUE(node.handler.is_synchronized());
+    }
   }
 }
 

@@ -29,6 +29,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <cstdio>
+#include <functional>
 #include <iostream>
 #include <chrono>
 #include <thread>
@@ -392,6 +393,66 @@ TYPED_TEST(BlockchainDBTest, AViewEndsWithItsGuard)
 
 // How much room a batch takes is an estimate, or is not known before, as when the chain goes over to another branch. A write that
 // finds no room fails. If the next batch began with the same file it would fail as well
+TYPED_TEST(BlockchainDBTest, TheStateBeforeTheLastWriteCanBeOpened)
+{
+  const boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+  this->set_prefix(tempPath.string());
+
+  // LMDB writes its states to two places in turn, so the newest one may be in either of them
+  for (const bool one_write_more: {false, true})
+  {
+    SCOPED_TRACE(one_write_more ? "with one write more" : "without one write more");
+    const std::string dirPath = (tempPath / (one_write_more ? "a" : "b")).string();
+    const auto open = [&dirPath](int flags, const std::function<void(BlockchainDB&)> &use)
+    {
+      TypeParam db;
+      ASSERT_NO_THROW(db.open(dirPath, flags));
+      HardFork hardfork(db, 1, 0);
+      hardfork.init();
+      db.set_hard_fork(&hardfork);
+      use(db);
+      ASSERT_NO_THROW(db.close());
+    };
+    const auto add_block = [this](BlockchainDB &db, size_t i)
+    {
+      ASSERT_TRUE(db.batch_start());
+      ASSERT_NO_THROW(db.add_block(this->m_blocks[i], t_sizes[i], t_diffs[i], t_coins[i], this->m_txs[i]));
+      ASSERT_NO_THROW(db.batch_stop());
+    };
+
+    open(0, [&](BlockchainDB &db)
+    {
+      add_block(db, 0);
+      if (one_write_more)
+      {
+        ASSERT_TRUE(db.batch_start());
+        ASSERT_NO_THROW(db.add_txpool_tx(crypto::cn_fast_hash("a", 1), "a", txpool_tx_meta_t{}));
+        ASSERT_NO_THROW(db.batch_stop());
+      }
+      add_block(db, 1);
+      EXPECT_EQ(2, db.height());
+    });
+    open(DBF_SALVAGE, [&](BlockchainDB &db)
+    {
+      EXPECT_EQ(1, db.height());
+      EXPECT_FALSE(db.block_exists(get_block_hash(this->m_blocks[1])));
+      EXPECT_EQ(one_write_more, db.txpool_has_tx(crypto::cn_fast_hash("a", 1)));
+    });
+    // it is the newest state from then on
+    open(0, [&](BlockchainDB &db)
+    {
+      EXPECT_EQ(1, db.height());
+      add_block(db, 1);
+      EXPECT_EQ(2, db.height());
+    });
+    open(0, [&](BlockchainDB &db)
+    {
+      EXPECT_EQ(2, db.height());
+      EXPECT_TRUE(db.block_exists(get_block_hash(this->m_blocks[1])));
+    });
+  }
+}
+
 TYPED_TEST(BlockchainDBTest, TheFileMayGrowAfterAWriteThatFoundNoRoom)
 {
   constexpr size_t FIRST_SIZE = 1 << 30;       // what a new file may grow to, and what is added to that when it is too small

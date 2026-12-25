@@ -41,6 +41,9 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include <thread>
 #include <utility>
 
@@ -1081,6 +1084,72 @@ TEST(ban, limit)
   ASSERT_TRUE(server.block_subnet(ipv6_subnet, 1));
   ASSERT_LT(server.get_blocked_subnets().at(ipv4_subnet), std::numeric_limits<time_t>::max());
   ASSERT_LT(server.get_blocked_ipv6_subnets().at(ipv6_subnet), std::numeric_limits<time_t>::max());
+}
+
+TEST(ban, very_many_hosts_do_not_fill_the_memory)
+{
+  test_core pr_core;
+  cryptonote::t_cryptonote_protocol_handler<test_core> cprotocol(pr_core, NULL);
+  Server server(cprotocol);
+  cprotocol.set_p2p_endpoint(&server);
+  nodetool::i_p2p_endpoint<cryptonote::cryptonote_connection_context> &endpoint = server;
+  epee::net_utils::i_connection_filter &filter = server;
+
+  // the hosts of one network of IPv6 addresses
+  uint32_t last = 0;
+  const auto next_host = [&last]() -> epee::net_utils::network_address
+  {
+    ++last;
+    boost::asio::ip::address_v6::bytes_type bytes{{0x20, 0x01, 0x0d, 0xb8}};
+    memcpy(bytes.data() + 12, &last, sizeof(last));
+    return epee::net_utils::ipv6_network_address{boost::asio::ip::address_v6(bytes), 18080};
+  };
+
+  // each fails once
+  for (unsigned i = 0; i < 2 * MAX_LISTED_HOSTS - 1; ++i)
+    endpoint.add_host_fail(next_host(), 1);
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 33)
+  const size_t before = mallinfo2().uordblks;
+  for (unsigned i = 0; i < 4 * MAX_LISTED_HOSTS; ++i)
+    endpoint.add_host_fail(next_host(), 1);
+  EXPECT_LT(mallinfo2().uordblks, before + MAX_LISTED_HOSTS * 40);
+#endif
+#endif
+
+  // the list is full with this one: its points are not lost, as long as there is no new one
+  const epee::net_utils::network_address host = next_host();
+  endpoint.add_host_fail(host, P2P_IP_FAILS_BEFORE_BLOCK);
+  EXPECT_FALSE(is_blocked(server, host));
+  endpoint.add_host_fail(host, 1);
+  EXPECT_TRUE(is_blocked(server, host));
+
+  // each is blocked at once. Those that the operator has blocked for longer stay so, and so do the last ones
+  const std::string categories = mlog_get_categories();
+  mlog_set_categories("*:ERROR,global:ERROR");
+  ASSERT_TRUE(server.block_host(MAKE_IPV4_ADDRESS(1,2,3,4), 7 * 24 * 60 * 60));
+  ASSERT_TRUE(server.block_host(MAKE_IPV4_ADDRESS(1,2,3,5), std::numeric_limits<time_t>::max()));
+  for (unsigned i = 0; i < 3 * MAX_LISTED_HOSTS; ++i)
+  {
+    const epee::net_utils::network_address other = next_host();
+    endpoint.add_host_fail(other, P2P_IP_FAILS_BEFORE_BLOCK + 1);
+    if (i % 1000 == 999)
+      EXPECT_FALSE(filter.is_remote_host_allowed(other));
+  }
+  EXPECT_LE(server.get_blocked_hosts().size(), MAX_LISTED_HOSTS + 2);
+  EXPECT_TRUE(is_blocked(server, MAKE_IPV4_ADDRESS(1,2,3,4)));
+  EXPECT_TRUE(is_blocked(server, MAKE_IPV4_ADDRESS(1,2,3,5)));
+
+  // however many the operator has blocked
+  for (unsigned i = 0; i < 2 * MAX_LISTED_HOSTS; ++i)
+    ASSERT_TRUE(server.block_host(next_host(), std::numeric_limits<time_t>::max()));
+  for (unsigned i = 0; i < 100; ++i)
+    endpoint.add_host_fail(next_host(), P2P_IP_FAILS_BEFORE_BLOCK + 1);
+  mlog_set_categories(categories.c_str());
+  size_t stay = 0;
+  for (const auto &other : server.get_blocked_hosts())
+    stay += other.second == std::numeric_limits<time_t>::max();
+  EXPECT_EQ(2 * MAX_LISTED_HOSTS + 1, stay);
 }
 
 TEST(ban, ignores_port)

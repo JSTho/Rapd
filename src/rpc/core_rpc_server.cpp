@@ -278,6 +278,8 @@ namespace cryptonote
       return false;
 
     CRITICAL_REGION_LOCAL(m_host_fails_score_lock);
+    if (m_host_fails_score.size() >= MAX_LISTED_HOSTS && !m_host_fails_score.count(ctx->m_remote_address.host_str()))
+      m_host_fails_score.clear();
     uint64_t fails = ++m_host_fails_score[ctx->m_remote_address.host_str()];
     MDEBUG("Host " << ctx->m_remote_address.host_str() << " fail score=" << fails);
     if(fails > RPC_IP_FAILS_BEFORE_BLOCK)

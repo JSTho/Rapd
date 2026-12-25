@@ -444,6 +444,9 @@ namespace nodetool
     auto it = m_blocked_hosts.find(host_str);
     if (it == m_blocked_hosts.end())
     {
+      // (not for what the operator blocks for longer: a list of those can be long, and nothing of it would go)
+      if (limit - now <= P2P_IP_BLOCKTIME && m_blocked_hosts.size() >= MAX_LISTED_HOSTS)
+        shorten_blocked_hosts(now);
       m_blocked_hosts[host_str] = limit;
 
       // if the host was already blocked due to being in a blocked subnet, let it be silent
@@ -487,6 +490,30 @@ namespace nodetool
     else
       MINFO("Host " << host_str << " block time updated.");
     return true;
+  }
+  //-----------------------------------------------------------------------------------
+  // Takes the half that has the least time left out of the list, if it is full. A host whose time is over is in there until
+  // it comes back. What the operator has blocked for more than a day stays, however much that is.
+  template<class t_payload_net_handler>
+  void node_server<t_payload_net_handler>::shorten_blocked_hosts(time_t now)
+  {
+    std::vector<time_t> ends;
+    for (const auto &host : m_blocked_hosts)
+      if (host.second - now <= P2P_IP_BLOCKTIME)
+        ends.push_back(host.second);
+    if (ends.size() < MAX_LISTED_HOSTS)
+      return;
+
+    const auto middle = ends.begin() + ends.size() / 2;
+    std::nth_element(ends.begin(), middle, ends.end());
+    const time_t until = *middle;
+    for (auto i = m_blocked_hosts.begin(); i != m_blocked_hosts.end(); )
+    {
+      if (i->second <= until)
+        i = m_blocked_hosts.erase(i);
+      else
+        ++i;
+    }
   }
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler>
@@ -644,6 +671,8 @@ namespace nodetool
       return false;
 
     CRITICAL_REGION_LOCAL(m_host_fails_score_lock);
+    if (m_host_fails_score.size() >= MAX_LISTED_HOSTS && !m_host_fails_score.count(address.host_str()))
+      m_host_fails_score.clear();
     uint64_t fails = m_host_fails_score[address.host_str()] += score;
     MDEBUG("Host " << address.host_str() << " fail score=" << fails);
     if(fails > P2P_IP_FAILS_BEFORE_BLOCK)
@@ -1849,6 +1878,8 @@ namespace nodetool
   void node_server<t_payload_net_handler>::record_addr_failed(const epee::net_utils::network_address& addr)
   {
     CRITICAL_REGION_LOCAL(m_conn_fails_cache_lock);
+    if (m_conn_fails_cache.size() >= MAX_LISTED_HOSTS && !m_conn_fails_cache.count(addr.host_str()))
+      m_conn_fails_cache.clear();
     m_conn_fails_cache[addr.host_str()] = time(NULL);
   }
   //-----------------------------------------------------------------------------------

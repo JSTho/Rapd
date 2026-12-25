@@ -3432,7 +3432,7 @@ void wallet2::process_pool_info_extent(const cryptonote::COMMAND_RPC_GET_BLOCKS_
   complete = resolved == added_pool_txids.size();
 }
 //----------------------------------------------------------------------------------------------------
-void wallet2::pull_blocks(bool first, bool try_incremental, uint64_t start_height, uint64_t &blocks_start_height, const std::list<crypto::hash> &short_chain_history, std::vector<cryptonote::block_complete_entry> &blocks, std::vector<cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::block_output_indices> &o_indices, uint64_t &current_height, std::vector<std::tuple<cryptonote::transaction, crypto::hash, bool>>& process_pool_txs)
+void wallet2::pull_blocks(bool first, bool try_incremental, uint64_t start_height, uint64_t &blocks_start_height, const std::list<crypto::hash> &short_chain_history, std::vector<cryptonote::block_complete_entry> &blocks, std::vector<cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::block_output_indices> &o_indices, uint64_t &current_height, std::vector<std::tuple<cryptonote::transaction, crypto::hash, bool>>& process_pool_txs, bool &pool_known)
 {
   cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::request req = AUTO_VAL_INIT(req);
   cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::response res = AUTO_VAL_INIT(res);
@@ -3483,6 +3483,7 @@ void wallet2::pull_blocks(bool first, bool try_incremental, uint64_t start_heigh
         // and we have to update in the "old way"
         update_pool_state_by_pool_query(process_pool_txs, true);
       }
+      pool_known = true;
     }
     catch (...)
     {
@@ -3689,6 +3690,8 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
     ++current_index;
     tx_cache_data_offset += 1 + parsed_blocks[i].txes.size();
   }
+  // (after a reorg the outputs that they use can have been read anew)
+  set_pending_inputs_spent();
 }
 //----------------------------------------------------------------------------------------------------
 void wallet2::refresh(bool trusted_daemon)
@@ -3703,7 +3706,7 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
   refresh(trusted_daemon, start_height, blocks_fetched, received_money);
 }
 //----------------------------------------------------------------------------------------------------
-void wallet2::pull_and_parse_next_blocks(bool first, bool try_incremental, uint64_t start_height, uint64_t &blocks_start_height, std::list<crypto::hash> &short_chain_history, const std::vector<cryptonote::block_complete_entry> &prev_blocks, const std::vector<parsed_block> &prev_parsed_blocks, std::vector<cryptonote::block_complete_entry> &blocks, std::vector<parsed_block> &parsed_blocks, std::vector<std::tuple<cryptonote::transaction, crypto::hash, bool>>& process_pool_txs, bool &last, bool &error)
+void wallet2::pull_and_parse_next_blocks(bool first, bool try_incremental, uint64_t start_height, uint64_t &blocks_start_height, std::list<crypto::hash> &short_chain_history, const std::vector<cryptonote::block_complete_entry> &prev_blocks, const std::vector<parsed_block> &prev_parsed_blocks, std::vector<cryptonote::block_complete_entry> &blocks, std::vector<parsed_block> &parsed_blocks, std::vector<std::tuple<cryptonote::transaction, crypto::hash, bool>>& process_pool_txs, bool &pool_known, bool &last, bool &error)
 {
   error = false;
   last = false;
@@ -3724,7 +3727,7 @@ void wallet2::pull_and_parse_next_blocks(bool first, bool try_incremental, uint6
     // pull the new blocks
     std::vector<cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::block_output_indices> o_indices;
     uint64_t current_height = 0;
-    pull_blocks(first, try_incremental, start_height, blocks_start_height, short_chain_history, blocks, o_indices, current_height, process_pool_txs);
+    pull_blocks(first, try_incremental, start_height, blocks_start_height, short_chain_history, blocks, o_indices, current_height, process_pool_txs, pool_known);
     THROW_WALLET_EXCEPTION_IF(blocks.size() != o_indices.size(), error::wallet_internal_error, "Mismatched sizes of blocks and o_indices");
 
     tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
@@ -3854,44 +3857,62 @@ bool wallet2::accept_pool_tx_for_processing(const crypto::hash &txid, const std:
   }
 }
 //----------------------------------------------------------------------------------------------------
-// Code that is common to 'update_pool_state_by_pool_query' and 'update_pool_state_from_pool_data':
-// Process an unconfirmed transfer after we know whether it's in the pool or not
-void wallet2::process_unconfirmed_transfer(bool incremental, const crypto::hash &txid, wallet2::unconfirmed_transfer_details &tx_details, bool seen_in_pool, std::chrono::system_clock::time_point now, bool refreshed)
+// Set whether the outputs that a payment of this wallet uses are spent
+void wallet2::set_inputs_spent(const wallet2::unconfirmed_transfer_details &tx_details, const bool spent)
 {
-  const auto set_tx_key_images_spent = [&](const bool spent)
+  const auto has_input = [](const wallet2::unconfirmed_transfer_details &details, const crypto::key_image &key_image)
   {
-    for (size_t vini = 0; vini < tx_details.m_tx.vin.size(); ++vini)
-    {
-      if (tx_details.m_tx.vin[vini].type() != typeid(txin_to_key))
-        continue;
-
-      const crypto::key_image &key_image = boost::get<txin_to_key>(tx_details.m_tx.vin[vini]).k_image;
-      const auto it_ki = m_key_images.find(key_image);
-      if (it_ki == m_key_images.end())
-        continue;
-
-      const std::size_t i = it_ki->second;
-      if (i >= m_transfers.size())
-        continue;
-      const transfer_details &td = m_transfers.at(i);
-      if (td.m_key_image != key_image)
-        continue;
-      if (td.m_spent == spent)
-        continue;
-      if (!spent && td.m_spent_height > 0)
-        continue; // spent by a confirmed tx, which this tx failing does not release
-
-      LOG_PRINT_L1("Resetting spent status for output " << vini << ": " << key_image << " (spent=" << spent << ")");
-      if (spent)
-        set_spent(i, 0);
-      else
-        set_unspent(i);
-    }
+    return std::any_of(details.m_tx.vin.begin(), details.m_tx.vin.end(), [&key_image](const cryptonote::txin_v &in) {
+      return in.type() == typeid(txin_to_key) && boost::get<txin_to_key>(in).k_image == key_image;
+    });
   };
 
-  // TODO: set tx_propagation_timeout to CRYPTONOTE_DANDELIONPP_EMBARGO_AVERAGE * 3 / 2 after v15 hardfork
-  constexpr const std::chrono::seconds tx_propagation_timeout{500};
-  if (seen_in_pool)
+  for (size_t vini = 0; vini < tx_details.m_tx.vin.size(); ++vini)
+  {
+    if (tx_details.m_tx.vin[vini].type() != typeid(txin_to_key))
+      continue;
+
+    const crypto::key_image &key_image = boost::get<txin_to_key>(tx_details.m_tx.vin[vini]).k_image;
+    const auto it_ki = m_key_images.find(key_image);
+    if (it_ki == m_key_images.end())
+      continue;
+
+    const std::size_t i = it_ki->second;
+    if (i >= m_transfers.size())
+      continue;
+    const transfer_details &td = m_transfers.at(i);
+    if (td.m_key_image != key_image)
+      continue;
+    if (td.m_spent == spent)
+      continue;
+    if (!spent && td.m_spent_height > 0)
+      continue; // spent by a confirmed tx, which this tx failing does not release
+    if (!spent && std::any_of(m_unconfirmed_txs.begin(), m_unconfirmed_txs.end(), [&](const std::pair<const crypto::hash, wallet2::unconfirmed_transfer_details> &other) {
+        return &other.second != &tx_details && other.second.m_state != wallet2::unconfirmed_transfer_details::failed && has_input(other.second, key_image);
+      }))
+      continue; // spent by another one, which has taken the place of this tx
+
+    LOG_PRINT_L1("Resetting spent status for output " << vini << ": " << key_image << " (spent=" << spent << ")");
+    if (spent)
+      set_spent(i, 0);
+    else
+      set_unspent(i);
+  }
+}
+//----------------------------------------------------------------------------------------------------
+// The outputs that the payments of this wallet use are spent for as long as these may still get into a block
+void wallet2::set_pending_inputs_spent()
+{
+  for (const auto &tx: m_unconfirmed_txs)
+    if (tx.second.m_state != wallet2::unconfirmed_transfer_details::failed)
+      set_inputs_spent(tx.second, true/*spent*/);
+}
+//----------------------------------------------------------------------------------------------------
+// Code that is common to 'update_pool_state_by_pool_query' and 'update_pool_state_from_pool_data':
+// Process an unconfirmed transfer after we know whether it's in the pool or not
+void wallet2::process_unconfirmed_transfer(const crypto::hash &txid, wallet2::unconfirmed_transfer_details &tx_details, bool in_pool)
+{
+  if (in_pool)
   {
     if (tx_details.m_state != wallet2::unconfirmed_transfer_details::pending_in_pool)
     {
@@ -3901,34 +3922,40 @@ void wallet2::process_unconfirmed_transfer(bool incremental, const crypto::hash 
 
     // The inputs are spent, they're in the pool! It's possible the tx was previously marked as failed, so we
     // make sure to re-mark the outputs as spent.
-    set_tx_key_images_spent(true/*spent*/);
+    set_inputs_spent(tx_details, true/*spent*/);
   }
-  else
+  else if (tx_details.m_state == wallet2::unconfirmed_transfer_details::pending_in_pool)
   {
-    if (!incremental)
-    {
-      if (tx_details.m_state == wallet2::unconfirmed_transfer_details::pending_in_pool)
-      {
-        // For the probably unlikely case that a tx once seen in the pool vanishes
-        // again set back to 'pending'
-        tx_details.m_state = wallet2::unconfirmed_transfer_details::pending;
-        MINFO("Already seen txid " << txid << " vanished from pool, marking as pending");
-      }
-    }
+    // It is in a block now, or the daemon has dropped it: set back to 'pending'
+    tx_details.m_state = wallet2::unconfirmed_transfer_details::pending;
+    MINFO("Already seen txid " << txid << " vanished from pool, marking as pending");
+  }
+}
+//----------------------------------------------------------------------------------------------------
+// Judge the payments of this wallet that are not in the pool. This is for when the wallet has all blocks of the daemon:
+// before that, one that has left the pool can be in a block that is still to come.
+void wallet2::fail_lost_transfers()
+{
+  // TODO: set tx_propagation_timeout to CRYPTONOTE_DANDELIONPP_EMBARGO_AVERAGE * 3 / 2 after v15 hardfork
+  constexpr const std::chrono::seconds tx_propagation_timeout{500};
+  const auto now = std::chrono::system_clock::now();
+  for (auto &tx: m_unconfirmed_txs)
+  {
+    wallet2::unconfirmed_transfer_details &tx_details = tx.second;
     // If a tx is pending for a "long time" without appearing in the pool, and if
     // we have refreshed and thus had a chance to really see it if it was there,
     // judge it as failed; the waiting for timeout and refresh happened avoids
     // false alarms with txs going to 'failed' too early
-    if (tx_details.m_state == wallet2::unconfirmed_transfer_details::pending && refreshed &&
-      now > std::chrono::system_clock::from_time_t(tx_details.m_sent_time) + tx_propagation_timeout)
-    {
-      LOG_PRINT_L1("Pending txid " << txid << " not in pool after " << tx_propagation_timeout.count() <<
-        " seconds, marking as failed");
-      tx_details.m_state = wallet2::unconfirmed_transfer_details::failed;
+    if (tx_details.m_state != wallet2::unconfirmed_transfer_details::pending ||
+      now <= std::chrono::system_clock::from_time_t(tx_details.m_sent_time) + tx_propagation_timeout)
+      continue;
 
-      // the inputs aren't spent anymore, since the tx failed
-      set_tx_key_images_spent(false/*spent*/);
-    }
+    LOG_PRINT_L1("Pending txid " << tx.first << " not in pool after " << tx_propagation_timeout.count() <<
+      " seconds, marking as failed");
+    tx_details.m_state = wallet2::unconfirmed_transfer_details::failed;
+
+    // the inputs aren't spent anymore, since the tx failed
+    set_inputs_spent(tx_details, false/*spent*/);
   }
 }
 //----------------------------------------------------------------------------------------------------
@@ -3985,6 +4012,8 @@ void wallet2::update_pool_state(std::vector<std::tuple<cryptonote::transaction, 
   {
     update_pool_state_by_pool_query(process_txs, refreshed);
   }
+  if (refreshed)
+    fail_lost_transfers();
 }
 //----------------------------------------------------------------------------------------------------
 // This is the "old" way of updating the pool with separate queries to get the pool content, used before
@@ -4012,7 +4041,6 @@ void wallet2::update_pool_state_by_pool_query(std::vector<std::tuple<cryptonote:
   MTRACE("update_pool_state_by_pool_query got pool");
 
   // remove any pending tx that's not in the pool
-  const auto now = std::chrono::system_clock::now();
   std::unordered_map<crypto::hash, wallet2::unconfirmed_transfer_details>::iterator it = m_unconfirmed_txs.begin();
 
   const std::unordered_set<crypto::hash> pool_set(res.tx_hashes.begin(), res.tx_hashes.end());
@@ -4023,7 +4051,7 @@ void wallet2::update_pool_state_by_pool_query(std::vector<std::tuple<cryptonote:
     MDEBUG("Checking m_unconfirmed_txs entry " << txid);
     const bool found = pool_set.count(txid) > 0;
     auto pit = it++;
-    process_unconfirmed_transfer(false, txid, pit->second, found, now, refreshed);
+    process_unconfirmed_transfer(txid, pit->second, found);
     MDEBUG("New state of that entry: " << pit->second.m_state);
   }
   MTRACE("update_pool_state_by_pool_query done first loop");
@@ -4075,15 +4103,22 @@ void wallet2::update_pool_state_from_pool_data(bool incremental, const std::vect
     m_encrypt_keys_after_refresh.reset();
   });
 
+  // An incremental update only names what has changed since the last one. It names a tx that has left the
+  // pool and come back since then, because of a reorg for one, both as removed and as added.
+  std::unordered_set<crypto::hash> removed_txids;
+  if (incremental)
+    for (const crypto::hash &txid: removed_pool_txids)
+      if (added_pool_txids.count(txid) == 0)
+        removed_txids.insert(txid);
+
   if (refreshed)
   {
     if (incremental)
     {
       // Delete from the list of unconfirmed payments what the daemon reported as tx that was removed from
       // pool; do so only after refresh to not delete too early and too eagerly; maybe we will find the tx
-      // later in a block, or not, or find it again in the pool txs because it was first removed but then
-      // somehow quickly "resurrected" - that all does not matter here, we retrace the removal
-      remove_obsolete_pool_txs(removed_pool_txids, true);
+      // later in a block, or not
+      remove_obsolete_pool_txs(removed_txids, true);
     }
     else
     {
@@ -4093,15 +4128,15 @@ void wallet2::update_pool_state_from_pool_data(bool incremental, const std::vect
   }
 
   // Possibly remove any pending tx that's not in the pool
-  const auto now = std::chrono::system_clock::now();
   std::unordered_map<crypto::hash, wallet2::unconfirmed_transfer_details>::iterator it = m_unconfirmed_txs.begin();
   while (it != m_unconfirmed_txs.end())
   {
     const crypto::hash &txid = it->first;
     MDEBUG("Checking m_unconfirmed_txs entry " << txid);
-    const bool found = added_pool_txids.count(txid) > 0;
     auto pit = it++;
-    process_unconfirmed_transfer(incremental, txid, pit->second, found, now, refreshed);
+    const bool found = added_pool_txids.count(txid) > 0 || (incremental && removed_txids.count(txid) == 0 &&
+      pit->second.m_state == wallet2::unconfirmed_transfer_details::pending_in_pool);
+    process_unconfirmed_transfer(txid, pit->second, found);
     MDEBUG("Resulting state of that entry: " << pit->second.m_state);
   }
 
@@ -4385,6 +4420,9 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
   // password, and the delay before the pool query would tell a passive observer (or the
   // daemon) that we just received an output
 
+  // whether the daemon has said what is in its pool, and whether all blocks are here that it had then
+  bool pool_known = false, all_blocks = false;
+
   bool pool_processed = !check_pool;
   const epee::scope_guard reset_pool_on_failure([&]() {
     if (!pool_processed)
@@ -4416,13 +4454,14 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
       added_blocks = 0;
       if (!first && blocks.empty())
       {
+        all_blocks = true;
         break;
       }
       // the previous pull reached the daemon's height: process it without asking again, so the
       // time spent processing (a password prompt, for one) is not visible in a later request
       const bool pulling = !last;
       if (pulling)
-        tpool.submit(&waiter, [&]{pull_and_parse_next_blocks(first && check_pool, try_incremental, start_height, next_blocks_start_height, short_chain_history, blocks, parsed_blocks, next_blocks, next_parsed_blocks, process_pool_txs, last, error);});
+        tpool.submit(&waiter, [&]{pull_and_parse_next_blocks(first && check_pool, try_incremental, start_height, next_blocks_start_height, short_chain_history, blocks, parsed_blocks, next_blocks, next_parsed_blocks, process_pool_txs, pool_known, last, error);});
 
       if (!first)
       {
@@ -4476,6 +4515,7 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
       if(!first && (!pulling || blocks_start_height == next_blocks_start_height))
       {
         m_node_rpc_proxy.set_height(m_blockchain.size());
+        all_blocks = true;
         break;
       }
 
@@ -4529,6 +4569,9 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
   }
   if(last_tx_hash_id != (m_transfers.size() ? m_transfers.back().m_txid : null_hash))
     received_money = true;
+
+  if (pool_known && all_blocks)
+    fail_lost_transfers();
 
   try
   {
@@ -4749,8 +4792,42 @@ void wallet2::handle_reorg(uint64_t height, std::map<std::pair<uint64_t, uint64_
   THROW_WALLET_EXCEPTION_IF(height < m_blockchain.offset() && m_blockchain.size() > m_blockchain.offset(),
       error::wallet_internal_error, "Daemon claims reorg below last checkpoint");
 
+  // The payments that this wallet has made in these blocks wait for a block once more. Nobody else knows their recipients.
+  // (Without a tx it is one that was found in a block. If it is in the pool, it is found there again.)
+  std::vector<std::pair<crypto::hash, unconfirmed_transfer_details>> waiting;
+  for (const auto &tx: m_confirmed_txs)
+  {
+    const confirmed_transfer_details &confirmed = tx.second;
+    if (confirmed.m_block_height < height || confirmed.m_tx.vin.empty())
+      continue;
+    unconfirmed_transfer_details details;
+    details.m_tx = confirmed.m_tx;
+    details.m_amount_in = confirmed.m_amount_in;
+    details.m_amount_out = confirmed.m_amount_out;
+    details.m_change = confirmed.m_change;
+    details.m_sent_time = time(NULL);
+    details.m_dests = confirmed.m_dests;
+    details.m_payment_id = confirmed.m_payment_id;
+    details.m_state = unconfirmed_transfer_details::pending;
+    details.m_timestamp = confirmed.m_timestamp;
+    details.m_subaddr_account = confirmed.m_subaddr_account;
+    details.m_subaddr_indices = confirmed.m_subaddr_indices;
+    details.m_rings = confirmed.m_rings;
+    waiting.emplace_back(tx.first, std::move(details));
+  }
+
   detached_blockchain_data dbd = detach_blockchain(height, output_tracker_cache);
   m_skip_to_height = std::min(m_skip_to_height, height);
+
+  for (auto &tx: waiting)
+    m_unconfirmed_txs.emplace(tx.first, std::move(tx.second));
+  set_pending_inputs_spent();
+  // What was in these blocks is in the daemon's pool again, but for what does not hold any more. Look at the whole pool the
+  // next time, and also at what was looked at when it was there before.
+  for (const crypto::hash &txid: dbd.detached_tx_hashes)
+    for (std::unordered_set<crypto::hash> &scanned: m_scanned_pool_txs)
+      scanned.erase(txid);
+  reset_pool_info_query_time();
 
   if (m_background_syncing && height < m_background_sync_data.start_height)
     m_background_sync_data.start_height = height;

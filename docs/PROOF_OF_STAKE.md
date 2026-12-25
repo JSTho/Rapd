@@ -44,6 +44,12 @@ they stay locked.
 A final block can never leave the chain. `get_pos_info` gives the height of the newest final
 block as `finalized_height`.
 
+Before that another branch can still take its place. A payment in a block that has lost goes back
+to the pools and gets into a later block by itself. It cannot if its ring names an output that has
+another place in the new branch, one that had come into the chain just before. The wallet shows
+such a payment as pending, and its coins stay locked, until the blocks are final. Then it shows it
+as failed, and the payment has to be made again.
+
 A node's clock has to be right to within a second: a block or a vote is taken up to two seconds
 before its slot starts by the clock of the node that receives it, so two nodes may differ by
 two seconds at most.

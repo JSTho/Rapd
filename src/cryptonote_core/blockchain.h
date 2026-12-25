@@ -1291,6 +1291,10 @@ namespace cryptonote
     uint64_t m_pos_block_time;              // the timestamp of the proof of stake block that is being checked, or 0
     pos::checkpoint m_pos_pruned_checkpoint; // the final checkpoint that the fork choice was last pruned for
     std::unordered_set<crypto::hash> m_pos_before_final; // blocks that were refused since then because they do not build on that checkpoint
+    std::string m_pos_state_file;           // where the proof of stake state is stored for a restart, see store_pos_state(); empty: nowhere
+    crypto::hash m_pos_stored_block;        // the block whose state that file holds, or the null hash
+    uint64_t m_pos_stored_slot;             // and its slot
+    bool m_pos_store_failed;                // the last write of the file failed (it is said once)
     uint64_t m_sync_counter;
     uint64_t m_bytes_to_sync;
     std::vector<uint64_t> m_timestamps;
@@ -1623,6 +1627,34 @@ namespace cryptonote
      * has started, until it works: see retry_reload()
      */
     bool rebuild_pos(uint64_t &bad_height);
+    // the same, from the stored state if use_stored_state and that file can be used. If a block
+    // after that state is not taken, stored_state_failed is set: it has to be done from the start
+    bool rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &stored_state_failed);
+
+    /**
+     * @brief reads the proof of stake state that store_pos_state() wrote, and checks it
+     *
+     * The state has to be the one after a proof of stake block that the database holds at the
+     * height that the file names: the block's state root has to be that state's. To be called
+     * with the chain's lock held once proof of stake has started in rebuild_pos().
+     *
+     * @param db_height the height of the database
+     * @param height the height of that block
+     * @param id that block
+     * @param s that state
+     *
+     * @return false if there is no such file, or it cannot be used (and why is logged)
+     */
+    bool load_pos_state(uint64_t db_height, uint64_t &height, crypto::hash &id, std::shared_ptr<pos::state> &s);
+
+    /**
+     * @brief stores the state after the block of the newest block's final checkpoint
+     *
+     * A restart then needs to take in only the blocks after it. At most once in 5 minutes of
+     * slots, and only when that block is a new one. A file that cannot be written is no failure.
+     * To be called with the chain's lock held.
+     */
+    void store_pos_state();
 
     // whether anything that is held in memory about the chain's end is not what the database has, because reading it again has failed
     bool needs_reload() const;

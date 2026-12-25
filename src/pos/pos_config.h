@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <string>
+#include "crypto/hash.h"
 
 // The parameters of Rapd's proof of stake.
 //
@@ -183,4 +184,7 @@ namespace pos
 
   // The relations between the values that the code relies on.
   bool check_config(const config &c, std::string &err);
+
+  // A hash of all values of a configuration: what a state worked out under one of them is stored with.
+  crypto::hash config_hash(const config &c);
 }

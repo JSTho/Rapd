@@ -209,6 +209,9 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_batch_missing = false;
   m_pos_fail_reason = pos_fail_block;
   m_pos_block_time = 0;
+  m_pos_stored_block = crypto::null_hash;
+  m_pos_stored_slot = 0;
+  m_pos_store_failed = false;
 }
 //------------------------------------------------------------------
 Blockchain::~Blockchain()
@@ -409,6 +412,9 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   }
 
   m_db = db;
+  // (a database without files of its own, as in some tests, has none for the proof of stake state)
+  const std::vector<std::string> db_files = m_db->get_filenames();
+  m_pos_state_file = db_files.empty() ? std::string() : (boost::filesystem::path(db_files.front()).parent_path() / CRYPTONOTE_POS_STATE_FILENAME).string();
 
   m_nettype = test_options != NULL ? FAKECHAIN : nettype;
 
@@ -862,6 +868,9 @@ bool Blockchain::reset_and_set_genesis_block(const block& b)
   m_pos_rebuild_needed = false;
   m_reload_needed = false;
   m_pos_before_final.clear();
+  // (a stored state belongs to blocks that are gone now: it is not read, see load_pos_state())
+  m_pos_stored_block = crypto::null_hash;
+  m_pos_stored_slot = 0;
   m_hardfork->init();
 
   block_verification_context bvc = {};

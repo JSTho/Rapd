@@ -2373,3 +2373,113 @@ TEST(pos_chain, a_block_carries_only_what_holds_on_its_own_chain)
   ASSERT_TRUE(b.pos_body.attestations[0].data == vote.data);
   ASSERT_EQ(sim.add_block(b, id, sim.ms(vote_slot + 2, 100)), block_result::ok) << sim.err;
 }
+
+TEST(pos_chain, a_restart_from_a_stored_state_ends_where_one_from_the_start_does)
+{
+  chain_sim sim(16);
+  const pos::config &c = sim.c;
+  std::string err;
+  const auto block_at = [&sim](const crypto::hash &id) -> const cryptonote::block*
+  {
+    for (const auto &b: sim.blocks)
+      if (b.second == id)
+        return &b.first;
+    return nullptr;
+  };
+
+  // Blocks and votes in every slot, and after each block the fork choice lets go of what is
+  // before its final checkpoint, as the node does. Once an epoch after the first is final, the
+  // state after the block of the newest block's final checkpoint is known all the time: the
+  // fork choice's own final checkpoint can be ahead of that one, and its block gone.
+  std::set<crypto::hash> roots;
+  bool known = false;
+  uint64_t slot = 1;
+  const uint64_t last = 9 * c.slots_per_epoch + 3;
+  for (; slot <= last; ++slot)
+  {
+    ASSERT_TRUE(sim.step(slot)) << "slot " << slot << ": " << sim.err;
+    sim.chain.prune();
+    crypto::hash root;
+    const std::shared_ptr<const pos::state> s = sim.chain.final_block_state(sim.blocks.back().second, root);
+    if (!s)
+    {
+      ASSERT_FALSE(known) << "slot " << slot;
+      continue;
+    }
+    known = true;
+    roots.insert(root);
+    // the state after that block: its state root is the one that the block names
+    const cryptonote::block *b = block_at(root);
+    ASSERT_NE(b, nullptr) << "slot " << slot;
+    pos::state copy = *s;
+    ASSERT_EQ(pos::state_root_for_block(copy), b->pos_state_root) << "slot " << slot;
+    ASSERT_EQ(s->slot, b->pos_slot);
+    ASSERT_EQ(root, sim.chain.fork_choice()->get_state(sim.blocks.back().second)->finalized_checkpoint.root);
+  }
+  ASSERT_TRUE(known);
+  ASSERT_GE(roots.size(), 5u);
+  // (the fork choice has let go of the first blocks)
+  ASSERT_FALSE(sim.chain.has_block(sim.blocks.front().second));
+
+  // the state of the newest final checkpoint, as a file holds it
+  crypto::hash root;
+  const std::shared_ptr<const pos::state> newest = sim.chain.final_block_state(sim.blocks.back().second, root);
+  ASSERT_TRUE(newest);
+  std::string blob;
+  ASSERT_TRUE(newest->store(blob));
+  std::shared_ptr<pos::state> stored = std::make_shared<pos::state>();
+  ASSERT_TRUE(stored->load(blob, c));
+  ASSERT_EQ(stored->root(), newest->root());
+  size_t at = 0;
+  while (sim.blocks[at].second != root)
+    ++at;
+
+  // a node that reads all blocks again, and one that begins with the stored state
+  const uint64_t now = sim.ms(slot, 1500);
+  chain_sim all(16), from_stored(16);
+  for (const auto &r: sim.blocks)
+    ASSERT_TRUE(all.chain.replay_block(r.first, r.second, err)) << err;
+  ASSERT_TRUE(all.chain.replay_done(now, err)) << err;
+  ASSERT_TRUE(from_stored.chain.seed_replay(root, stored, err)) << err;
+  for (size_t i = at + 1; i < sim.blocks.size(); ++i)
+    ASSERT_TRUE(from_stored.chain.replay_block(sim.blocks[i].first, sim.blocks[i].second, err)) << err;
+  ASSERT_TRUE(from_stored.chain.replay_done(now, err)) << err;
+
+  // end up at the same place
+  for (const chain_sim *other: {&all, &from_stored})
+  {
+    const pos::fork_choice *fc = other->chain.fork_choice();
+    ASSERT_EQ(other->chain.get_head(), sim.chain.get_head());
+    ASSERT_TRUE(fc->justified_checkpoint() == all.chain.fork_choice()->justified_checkpoint());
+    ASSERT_TRUE(fc->finalized_checkpoint() == all.chain.fork_choice()->finalized_checkpoint());
+    ASSERT_EQ(fc->get_state(other->chain.get_head())->root(), sim.chain.fork_choice()->get_state(sim.chain.get_head())->root());
+    crypto::hash again;
+    const std::shared_ptr<const pos::state> s = other->chain.final_block_state(sim.blocks.back().second, again);
+    ASSERT_TRUE(s);
+    ASSERT_EQ(again, root);
+    ASSERT_EQ(s->root(), newest->root());
+  }
+  // and take the next block alike, with the votes of the slot before it
+  cryptonote::block next;
+  crypto::hash next_id;
+  ASSERT_TRUE(sim.make_block(sim.chain.get_head(), slot, next, next_id)) << sim.err;
+  ASSERT_FALSE(next.pos_body.attestations.empty());
+  ASSERT_EQ(all.add_block(next, next_id, sim.ms(slot, 1600)), block_result::ok) << all.err;
+  ASSERT_EQ(from_stored.add_block(next, next_id, sim.ms(slot, 1600)), block_result::ok) << from_stored.err;
+  ASSERT_EQ(all.chain.get_head(), next_id);
+  ASSERT_EQ(from_stored.chain.get_head(), next_id);
+
+  // A stored state goes only with its own block, as the state right after it, and only first.
+  chain_sim other(16);
+  ASSERT_FALSE(other.chain.seed_replay(sim.blocks[at - 1].second, stored, err));
+  std::shared_ptr<pos::state> moved = std::make_shared<pos::state>(*stored);
+  ASSERT_TRUE(pos::process_slots(*moved, stored->slot + 1, c, err)) << err;
+  ASSERT_FALSE(other.chain.seed_replay(root, moved, err));
+  ASSERT_TRUE(other.chain.replay_block(sim.blocks[0].first, sim.blocks[0].second, err)) << err;
+  ASSERT_FALSE(other.chain.seed_replay(root, stored, err));
+  // Blocks after it that do not make its block final: a restart has to read all blocks.
+  chain_sim early(16);
+  ASSERT_TRUE(early.chain.seed_replay(root, stored, err)) << err;
+  ASSERT_TRUE(early.chain.replay_block(sim.blocks[at + 1].first, sim.blocks[at + 1].second, err)) << err;
+  ASSERT_FALSE(early.chain.replay_done(now, err));
+}

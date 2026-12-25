@@ -147,6 +147,15 @@ namespace cryptonote
     // (they were checked when they were added, so signatures and transactions are not checked again)
     bool replay_block(const block &b, const crypto::hash &id, std::string &err);
     bool replay_done(uint64_t now_ms, std::string &err);
+    // Instead of the blocks up to it: the state after a block that a node stored, see
+    // final_block_state(). The replay goes on with the blocks after that one. Only before the
+    // first replay_block().
+    bool seed_replay(const crypto::hash &id, const std::shared_ptr<const pos::state> &s, std::string &err);
+    // The block of the final checkpoint of the state after block `tip`, and the state after that
+    // block: what a restart can begin with when `tip` is the newest block of the chain, as
+    // replay_done() starts from that block. Null while that state is not known here: before an
+    // epoch after the first is final, or when the block is the one that proof of stake started from.
+    std::shared_ptr<const pos::state> final_block_state(const crypto::hash &tip, crypto::hash &root) const;
 
     // ---- time ----
     // Has to be called with the time before anything that arrived at that time is handed in.
@@ -262,6 +271,7 @@ namespace cryptonote
 
     struct replayed_block
     {
+      bool stored = false;            // the state that seed_replay() began with: no block of it is known
       crypto::hash id;
       std::shared_ptr<const pos::state> state;
       block_meta meta;
@@ -355,6 +365,11 @@ namespace cryptonote
     // newest final checkpoint on
     std::shared_ptr<const pos::state> m_replay_state;
     std::deque<replayed_block> m_replay;
+    // The states after the last blocks that were the fork choice's final checkpoint, the newest
+    // last, for final_block_state(): the fork choice holds the block that it started from with a
+    // state moved on to its epoch, and lets go of a block when a later one becomes final, which
+    // can be before the head's state has that one as final.
+    std::deque<std::pair<crypto::hash, std::shared_ptr<const pos::state>>> m_final_states;
 
     uint64_t m_resets;
     uint64_t m_now_ms;                          // the time that on_tick() was last called with

@@ -212,6 +212,7 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 #define CRYPTONOTE_NAME                         "X-CASH"
 #define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "X-CASH_data.mdb"
 #define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "X-CASH_lock.mdb"
+#define CRYPTONOTE_POS_STATE_FILENAME           "X-CASH_pos_state.bin"   // beside the database files: the proof of stake state for restarts
 #define P2P_NET_DATA_FILENAME                   "X-CASH_p2pstate.bin"
 #define MINER_CONFIG_FILE_NAME                  "X-CASH_miner_conf.json"
 

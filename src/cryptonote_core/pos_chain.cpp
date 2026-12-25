@@ -58,6 +58,14 @@ namespace cryptonote
     const size_t MAX_POOLED_SLASHINGS = 256;
     // how many blocks of one proposer for one slot are kept (an honest proposer signs one)
     const size_t MAX_BLOCKS_PER_PROPOSAL = 4;
+    // how many states after blocks of former final checkpoints are kept, see final_block_state()
+    const size_t MAX_FINAL_STATES = 4;
+
+    // whether a state is the one right after the block: not one of a later slot
+    bool is_state_after(const std::shared_ptr<const pos::state> &s, const crypto::hash &block)
+    {
+      return s && s->latest_block_root == block && s->slot == s->latest_block_slot;
+    }
 
     pos::block_info make_block_info(const block &b, const crypto::hash &id)
     {
@@ -128,6 +136,7 @@ namespace cryptonote
     m_meta.clear();
     m_replay_state.reset();
     m_replay.clear();
+    m_final_states.clear();
     m_now_ms = 0;
     m_last_tick_slot = 0;
     m_last_clean_epoch = 0;
@@ -327,6 +336,11 @@ namespace cryptonote
     }
     else
     {
+      if (!m_replay.empty() && m_replay.front().stored)
+      {
+        err = "the newest block's final checkpoint is older than the block of the stored state";
+        return false;
+      }
       // the first epoch, or a final checkpoint whose block is the one that proof of stake started from
       if (final_checkpoint.epoch > pos::GENESIS_EPOCH && final_checkpoint.root != m_anchor.id)
       {
@@ -341,6 +355,8 @@ namespace cryptonote
       err = "the state of the final checkpoint is not there";
       return false;
     }
+    // (the state after the block itself, for final_block_state())
+    const std::shared_ptr<const pos::state> base_block_state = first == 1 ? base_state : std::shared_ptr<const pos::state>();
     const uint64_t checkpoint_slot = m_config.start_slot_at_epoch(final_checkpoint.epoch);
     if (base_state->slot < checkpoint_slot)
     {
@@ -394,7 +410,63 @@ namespace cryptonote
     m_head_state.reset();
     m_last_tick_slot = m_fc->current_slot();
     m_last_clean_epoch = m_fc->current_epoch();
+    m_final_states.clear();
+    if (base_block_state)
+      m_final_states.emplace_back(base_root, base_block_state);
     return true;
+  }
+  //------------------------------------------------------------------
+  bool pos_chain::seed_replay(const crypto::hash &id, const std::shared_ptr<const pos::state> &s, std::string &err)
+  {
+    if (!m_started)
+    {
+      err = "proof of stake has not started";
+      return false;
+    }
+    if (m_replay_state)
+    {
+      err = "blocks have been replayed already";
+      return false;
+    }
+    if (!is_state_after(s, id) || s->genesis_root != m_anchor.id)
+    {
+      err = "the state is not the one after that block";
+      return false;
+    }
+    // (replay_done() starts from the first entry and reads no more of it than this)
+    replayed_block r;
+    r.stored = true;
+    r.id = id;
+    r.state = s;
+    r.meta.slot = s->slot;
+    m_replay.clear();
+    m_replay.push_back(std::move(r));
+    m_replay_state = s;
+    return true;
+  }
+  //------------------------------------------------------------------
+  std::shared_ptr<const pos::state> pos_chain::final_block_state(const crypto::hash &tip, crypto::hash &root) const
+  {
+    root = crypto::null_hash;
+    if (!m_started)
+      return nullptr;
+    const std::shared_ptr<const pos::state> tip_state = m_fc->get_state(tip);
+    if (!tip_state || tip_state->finalized_checkpoint.epoch == pos::GENESIS_EPOCH || tip_state->finalized_checkpoint.root == m_anchor.id)
+      return nullptr;
+    const crypto::hash final_root = tip_state->finalized_checkpoint.root;
+    for (auto i = m_final_states.rbegin(); i != m_final_states.rend(); ++i)
+    {
+      if (i->first == final_root)
+      {
+        root = final_root;
+        return i->second;
+      }
+    }
+    const std::shared_ptr<const pos::state> s = m_fc->get_state(final_root);
+    if (!is_state_after(s, final_root))
+      return nullptr;
+    root = final_root;
+    return s;
   }
   //------------------------------------------------------------------
   void pos_chain::on_tick(uint64_t now_ms)
@@ -689,6 +761,16 @@ namespace cryptonote
     removed = m_fc->prune();
     for (const crypto::hash &h: removed)
       m_meta.erase(h);
+    // The head's state names a final checkpoint that the fork choice had before, until a block
+    // of the next epoch has gone through the end of this one.
+    const crypto::hash &root = m_fc->finalized_checkpoint().root;
+    const std::shared_ptr<const pos::state> s = m_fc->get_state(root);
+    if (is_state_after(s, root) && (m_final_states.empty() || m_final_states.back().first != root))
+    {
+      m_final_states.emplace_back(root, s);
+      while (m_final_states.size() > MAX_FINAL_STATES)
+        m_final_states.pop_front();
+    }
     return removed;
   }
   //------------------------------------------------------------------

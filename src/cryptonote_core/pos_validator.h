@@ -38,6 +38,7 @@
 
 #include "pos/bls.h"
 #include "pos/pos_types.h"
+#include "wipeable_string.h"
 
 // The duties of validators whose keys this node holds: proposing the block of a slot that one
 // of them is drawn for, and voting once per epoch for the chain as this node sees it.
@@ -56,6 +57,10 @@
 namespace cryptonote
 {
   class core;
+
+  // Writes the text to the file so that after a crash the file holds either the old or the new text.
+  // Where the name is a link, the file that it leads to is replaced, and the link stays.
+  bool write_file_durably(const std::string &name, const epee::wipeable_string &text, bool owner_only);
 
   class pos_validator
   {

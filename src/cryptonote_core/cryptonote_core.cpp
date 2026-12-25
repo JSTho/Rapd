@@ -564,6 +564,9 @@ namespace cryptonote
         MERROR("Failed to remove data file in " << filename);
         return false;
       }
+      // and the proof of stake state that a node stored for the old one (it would not be used)
+      boost::system::error_code ec;
+      boost::filesystem::remove(boost::filesystem::path(filename) / CRYPTONOTE_POS_STATE_FILENAME, ec);
     }
 
     try

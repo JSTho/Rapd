@@ -30,13 +30,20 @@
 #include <chrono>
 #include <limits>
 
+#include <boost/filesystem.hpp>
+
 #include "blockchain.h"
 #include "tx_pool.h"
 #include "pos_tx.h"
+#include "pos_validator.h"
 #include "common/notify.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_config.h"
+#include "serialization/binary_utils.h"
+#include "serialization/string.h"
+#include "file_io_utils.h"
+#include "wipeable_string.h"
 #include "misc_language.h"
 #include "scope_guard.h"
 #include "misc_log_ex.h"
@@ -60,6 +67,34 @@ namespace
   // Every transaction in a block spends something: it has a key image, an output key and a
   // signature, 128 bytes together. So none weighs less than this.
   const uint64_t MIN_TX_WEIGHT = 100;
+
+  // The file of the proof of stake state for restarts (store_pos_state()): this mark, a
+  // stored_pos_state, and a hash of both. A file of another version is not read: the version
+  // changes with the fields of the state and with what a block does to them (pos_state.h).
+  const char POS_STATE_FILE_MARK[8] = {'R', 'a', 'p', 'd', 'P', 'o', 'S', '\n'};
+  const uint32_t POS_STATE_FILE_VERSION = 1;
+  // A restart takes in the blocks after the stored state; those of this many seconds cost it
+  // well under a second. So the state is not stored more often.
+  const uint64_t POS_STATE_STORE_SECONDS = 300;
+
+  struct stored_pos_state
+  {
+    uint32_t version;
+    crypto::hash rules;         // pos::config_hash() of the rules that it was worked out under
+    crypto::hash anchor;        // the block that proof of stake started from
+    uint64_t height;            // of the block that the state is the state after
+    crypto::hash block;
+    std::string state;          // pos::state::store()
+
+    BEGIN_SERIALIZE_OBJECT()
+      VARINT_FIELD(version)
+      FIELD(rules)
+      FIELD(anchor)
+      VARINT_FIELD(height)
+      FIELD(block)
+      FIELD(state)
+    END_SERIALIZE()
+  };
 }
 
 //------------------------------------------------------------------
@@ -101,9 +136,22 @@ void Blockchain::get_pos_deposits(const std::vector<transaction> &txs, std::vect
 //------------------------------------------------------------------
 bool Blockchain::rebuild_pos(uint64_t &bad_height)
 {
+  bool stored_state_failed = false;
+  const bool ok = rebuild_pos(bad_height, true, stored_state_failed);
+  if (!stored_state_failed)
+    return ok;
+  MWARNING("Proof of stake: the blocks after the stored state could not all be taken in. All proof of stake blocks are read again");
+  return rebuild_pos(bad_height, false, stored_state_failed);
+}
+//------------------------------------------------------------------
+bool Blockchain::rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &stored_state_failed)
+{
   LOG_PRINT_L3("Blockchain::" << __func__);
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   bad_height = std::numeric_limits<uint64_t>::max();
+  stored_state_failed = false;
+  m_pos_stored_block = crypto::null_hash;
+  m_pos_stored_slot = 0;
   const auto forget = [this]()
   {
     m_pos.reset();
@@ -142,6 +190,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   const uint64_t height = m_db->height();
   uint64_t h = m_pos.config().deposit_start_height;
   uint64_t replayed = 0;
+  uint64_t from_stored = 0;     // the height of the block whose stored state the replay started from
   try
   {
     // the blocks of the old kind from the start height for deposits on: the deposits in their transactions
@@ -180,9 +229,28 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
         }
       }
     }
-    // the proof of stake blocks
+    // the proof of stake blocks, from the state after one of them if that was stored
     if (m_pos.started())
     {
+      if (use_stored_state)
+      {
+        uint64_t stored_height = 0;
+        crypto::hash stored_id;
+        std::shared_ptr<pos::state> stored;
+        std::string err;
+        if (load_pos_state(height, stored_height, stored_id, stored))
+        {
+          if (m_pos.seed_replay(stored_id, stored, err))
+          {
+            from_stored = stored_height;
+            m_pos_stored_block = stored_id;
+            m_pos_stored_slot = stored->slot;
+            h = stored_height + 1;
+          }
+          else
+            MWARNING("The stored proof of stake state is not used: " << err);
+        }
+      }
       for (; h < height; ++h)
       {
         const block b = m_db->get_block_from_height(h);
@@ -201,9 +269,21 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
         }
         ++replayed;
       }
+      // What the blocks before the stored state would show is not known: they are read as well.
+      if (from_stored && bad_height != no_height)
+      {
+        stored_state_failed = true;
+        return false;
+      }
       std::string err;
       if (!m_pos.replay_done(now_ms, err))
       {
+        if (from_stored)
+        {
+          MWARNING("Proof of stake: the fork choice could not be set up from the stored state and the blocks after it: " << err);
+          stored_state_failed = true;
+          return false;
+        }
         MERROR("Failed to set up the fork choice from the proof of stake blocks of the database: " << err);
         return false;
       }
@@ -221,8 +301,11 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   if (m_pos.started())
   {
     const pos::fork_choice *fc = m_pos.fork_choice();
-    MGINFO("Proof of stake: started with block " << m_pos.anchor().height << ", " << replayed << " proof of stake block(s) read, slot " << fc->current_slot()
+    MGINFO("Proof of stake: started with block " << m_pos.anchor().height << ", " << replayed << " proof of stake block(s) read"
+        << (from_stored ? " after the stored state of block " + std::to_string(from_stored) : std::string()) << ", slot " << fc->current_slot()
         << ", justified epoch " << fc->justified_checkpoint().epoch << ", final epoch " << fc->finalized_checkpoint().epoch);
+    // (after a replay of all blocks, so that the next start needs no more)
+    store_pos_state();
   }
   else
   {
@@ -230,6 +313,97 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
         << m_pos.old_validator_count() << " of " << m_pos.config().min_genesis_active_validator_count << " validators with a full stake");
   }
   return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::load_pos_state(uint64_t db_height, uint64_t &height, crypto::hash &id, std::shared_ptr<pos::state> &s)
+{
+  if (m_pos_state_file.empty())
+    return false;
+  boost::system::error_code ec;
+  if (!boost::filesystem::exists(m_pos_state_file, ec))
+    return false;
+  const auto unusable = [this](const char *why)
+  {
+    MWARNING("The proof of stake state stored in " << m_pos_state_file << " is not used: " << why << ". All proof of stake blocks are read");
+    return false;
+  };
+  std::string text;
+  if (!epee::file_io_utils::load_file_to_string(m_pos_state_file, text, std::numeric_limits<size_t>::max()))
+    return unusable("the file cannot be read");
+  constexpr size_t mark_size = sizeof(POS_STATE_FILE_MARK), sum_size = sizeof(crypto::hash);
+  if (text.size() < mark_size + sum_size || memcmp(text.data(), POS_STATE_FILE_MARK, mark_size) != 0)
+    return unusable("it is no such file");
+  const crypto::hash sum = pos::sha256(text.data(), text.size() - sum_size);
+  if (memcmp(sum.data, text.data() + text.size() - sum_size, sum_size) != 0)
+    return unusable("it is damaged");
+  stored_pos_state f;
+  if (!::serialization::parse_binary(text.substr(mark_size, text.size() - mark_size - sum_size), f))
+    return unusable("it is damaged");
+  if (f.version != POS_STATE_FILE_VERSION)
+    return unusable("it was written by a program of another version");
+  if (f.rules != pos::config_hash(m_pos.config()))
+    return unusable("it was worked out under other proof of stake rules");
+  if (f.anchor != m_pos.anchor().id)
+    return unusable("proof of stake started from another block");
+  if (f.height <= m_pos.anchor().height || f.height >= db_height || m_db->get_block_hash_from_height(f.height) != f.block)
+    return unusable("its block is not in the chain, or it is the chain's last");
+  const block b = m_db->get_block_from_height(f.height);
+  std::shared_ptr<pos::state> st = std::make_shared<pos::state>();
+  if (b.major_version < HF_VERSION_ETH_POS || !st->load(f.state, m_pos.config()))
+    return unusable("it holds no state of a proof of stake block");
+  // what the block says about the state after it, and what the replay would check of it
+  if (st->slot != b.pos_slot || st->latest_block_root != f.block || pos::state_root_for_block(*st) != b.pos_state_root)
+    return unusable("it is not the state after its block");
+  height = f.height;
+  id = f.block;
+  s = st;
+  return true;
+}
+//------------------------------------------------------------------
+void Blockchain::store_pos_state()
+{
+  if (m_pos_state_file.empty() || !m_pos.started() || m_db->is_read_only())
+    return;
+  crypto::hash root;
+  const std::shared_ptr<const pos::state> s = m_pos.final_block_state(get_tail_id(), root);
+  if (!s || root == m_pos_stored_block)
+    return;
+  const uint64_t min_slots = std::max<uint64_t>(1, POS_STATE_STORE_SECONDS / m_pos.config().seconds_per_slot);
+  if (m_pos_stored_block != crypto::null_hash && s->slot < m_pos_stored_slot + min_slots)
+    return;
+  uint64_t height = 0;
+  if (!m_db->block_exists(root, &height))
+    return;
+  stored_pos_state f;
+  f.version = POS_STATE_FILE_VERSION;
+  f.rules = pos::config_hash(m_pos.config());
+  f.anchor = m_pos.anchor().id;
+  f.height = height;
+  f.block = root;
+  std::string blob;
+  if (!s->store(f.state) || !::serialization::dump_binary(f, blob))
+  {
+    MERROR("Proof of stake: the state after block " << height << " could not be written out");
+    return;
+  }
+  epee::wipeable_string text(POS_STATE_FILE_MARK, sizeof(POS_STATE_FILE_MARK));
+  text.append(blob.data(), blob.size());
+  const crypto::hash sum = pos::sha256(text.data(), text.size());
+  text.append(sum.data, sizeof(sum.data));
+  // (a file that cannot be written is tried again with the next block whose state is stored)
+  m_pos_stored_block = root;
+  m_pos_stored_slot = s->slot;
+  if (!write_file_durably(m_pos_state_file, text, false))
+  {
+    if (!m_pos_store_failed)
+      MWARNING("The proof of stake state cannot be written to " << m_pos_state_file << ": a restart reads all proof of stake blocks");
+    m_pos_store_failed = true;
+    return;
+  }
+  if (m_pos_store_failed)
+    MWARNING("The proof of stake state could be written to " << m_pos_state_file << " again");
+  m_pos_store_failed = false;
+  MDEBUG("Proof of stake: the state after block " << height << " <" << root << "> is stored, " << text.size() << " bytes");
 }
 //------------------------------------------------------------------
 bool Blockchain::needs_reload() const
@@ -953,6 +1127,7 @@ bool Blockchain::update_pos_head()
     if (!m_pos_in_batch)
       tell_pos_reorgs(true);
   }
+  store_pos_state();
   return changed;
 }
 //------------------------------------------------------------------

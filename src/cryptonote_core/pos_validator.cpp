@@ -142,99 +142,100 @@ namespace cryptonote
       return fsync(fd) == 0;
     }
 #endif
-
-    // Writes the text to the file so that after a crash the file holds either the old or the new text.
-    // Where the name is a link, the file that it leads to is replaced, and the link stays.
-    bool write_file_durably(const std::string &name, const epee::wipeable_string &text, bool owner_only)
+  }
+  //------------------------------------------------------------------
+  bool write_file_durably(const std::string &name, const epee::wipeable_string &text, bool owner_only)
+  {
+    boost::filesystem::path file(name);
+    boost::system::error_code ec;
+    if (boost::filesystem::is_symlink(file, ec))
     {
-      boost::filesystem::path file(name);
-      boost::system::error_code ec;
-      if (boost::filesystem::is_symlink(file, ec))
-      {
-        file = boost::filesystem::canonical(file, ec);
-        if (ec)
-          return false;
-      }
-      // Always a new file: one that is there already (from a crash, or put there by somebody else)
-      // would keep its owner and its rights, and a link would be followed.
-      boost::filesystem::path tmp = file;
-      tmp += ".tmp";
-#ifndef _WIN32
-      unlink(tmp.c_str());
-      const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL, owner_only ? 0600 : 0644);
-      if (fd < 0)
+      file = boost::filesystem::canonical(file, ec);
+      if (ec)
         return false;
-      size_t done = 0;
-      while (done < text.size())
-      {
-        const ssize_t n = write(fd, text.data() + done, text.size() - done);
-        if (n <= 0)
-          break;
-        done += (size_t)n;
-      }
-      bool written = done == text.size() && sync_to_disk(fd);
-      written = close(fd) == 0 && written;
-      if (!written || tools::replace_file(tmp.string(), file.string()))
-      {
-        unlink(tmp.c_str());
-        return false;
-      }
-      // The new name is an entry of the directory, and only what the directory holds on the disk
-      // survives a power failure: without this the old file could be back afterwards.
-      std::string dir = file.parent_path().string();
-      if (dir.empty())
-        dir = ".";
-      // From here on the file is the new one whatever this function answers, so only what
-      // may have gone wrong with the disk is a failure. Where the system does not let a
-      // directory be synced at all (it cannot be opened for reading, or its file system has no
-      // such operation), nothing more can be done and nothing is wrong with the file.
-      bool synced = false, cannot_sync = false;
-      const int dir_fd = open(dir.c_str(), O_RDONLY);
-      if (dir_fd < 0)
-      {
-        cannot_sync = errno == EACCES;
-      }
-      else
-      {
-        synced = sync_to_disk(dir_fd);
-        if (!synced)
-          cannot_sync = errno == EINVAL || errno == EBADF || errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENOSYS;
-        close(dir_fd);
-      }
-      if (cannot_sync)
-      {
-        static std::atomic<bool> said(false);
-        if (!said.exchange(true))
-        {
-          MWARNING("The directory " << dir << " cannot be synced to the disk: after a power failure " << name << " may be as it was before it was last written");
-        }
-      }
-      return synced || cannot_sync;
-#else
-      _wremove(tmp.c_str());
-      const int fd = _wopen(tmp.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
-      if (fd < 0)
-        return false;
-      bool written = text.size() <= (size_t)std::numeric_limits<int>::max()
-          && _write(fd, text.data(), (unsigned int)text.size()) == (int)text.size() && _commit(fd) == 0;
-      written = _close(fd) == 0 && written;
-      // (that function takes names in UTF-8)
-      if (!written || tools::replace_file(epee::string_tools::utf16_to_utf8(tmp.wstring()), epee::string_tools::utf16_to_utf8(file.wstring())))
-      {
-        _wremove(tmp.c_str());
-        return false;
-      }
-      // the same for the file under its new name: the file system writes its log of the renaming with it
-      const int renamed_fd = _wopen(file.c_str(), _O_RDWR | _O_BINARY);
-      if (renamed_fd >= 0)
-      {
-        _commit(renamed_fd);
-        _close(renamed_fd);
-      }
-      return true;
-#endif
     }
-
+    // Always a new file: one that is there already (from a crash, or put there by somebody else)
+    // would keep its owner and its rights, and a link would be followed.
+    boost::filesystem::path tmp = file;
+    tmp += ".tmp";
+#ifndef _WIN32
+    unlink(tmp.c_str());
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL, owner_only ? 0600 : 0644);
+    if (fd < 0)
+      return false;
+    size_t done = 0;
+    while (done < text.size())
+    {
+      const ssize_t n = write(fd, text.data() + done, text.size() - done);
+      if (n <= 0)
+        break;
+      done += (size_t)n;
+    }
+    bool written = done == text.size() && sync_to_disk(fd);
+    written = close(fd) == 0 && written;
+    if (!written || tools::replace_file(tmp.string(), file.string()))
+    {
+      unlink(tmp.c_str());
+      return false;
+    }
+    // The new name is an entry of the directory, and only what the directory holds on the disk
+    // survives a power failure: without this the old file could be back afterwards.
+    std::string dir = file.parent_path().string();
+    if (dir.empty())
+      dir = ".";
+    // From here on the file is the new one whatever this function answers, so only what
+    // may have gone wrong with the disk is a failure. Where the system does not let a
+    // directory be synced at all (it cannot be opened for reading, or its file system has no
+    // such operation), nothing more can be done and nothing is wrong with the file.
+    bool synced = false, cannot_sync = false;
+    const int dir_fd = open(dir.c_str(), O_RDONLY);
+    if (dir_fd < 0)
+    {
+      cannot_sync = errno == EACCES;
+    }
+    else
+    {
+      synced = sync_to_disk(dir_fd);
+      if (!synced)
+        cannot_sync = errno == EINVAL || errno == EBADF || errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENOSYS;
+      close(dir_fd);
+    }
+    if (cannot_sync)
+    {
+      static std::atomic<bool> said(false);
+      if (!said.exchange(true))
+      {
+        MWARNING("The directory " << dir << " cannot be synced to the disk: after a power failure " << name << " may be as it was before it was last written");
+      }
+    }
+    return synced || cannot_sync;
+#else
+    _wremove(tmp.c_str());
+    const int fd = _wopen(tmp.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (fd < 0)
+      return false;
+    bool written = text.size() <= (size_t)std::numeric_limits<int>::max()
+        && _write(fd, text.data(), (unsigned int)text.size()) == (int)text.size() && _commit(fd) == 0;
+    written = _close(fd) == 0 && written;
+    // (that function takes names in UTF-8)
+    if (!written || tools::replace_file(epee::string_tools::utf16_to_utf8(tmp.wstring()), epee::string_tools::utf16_to_utf8(file.wstring())))
+    {
+      _wremove(tmp.c_str());
+      return false;
+    }
+    // the same for the file under its new name: the file system writes its log of the renaming with it
+    const int renamed_fd = _wopen(file.c_str(), _O_RDWR | _O_BINARY);
+    if (renamed_fd >= 0)
+    {
+      _commit(renamed_fd);
+      _close(renamed_fd);
+    }
+    return true;
+#endif
+  }
+  //------------------------------------------------------------------
+  namespace
+  {
     // a number of a protection file: decimal digits and nothing else
     bool parse_record_number(const std::string &text, uint64_t &value)
     {

@@ -31,6 +31,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -421,6 +422,32 @@ TEST(pos_config, overrides)
   bad = pos::test_config();
   bad.shuffle_round_count = 256;
   ASSERT_FALSE(pos::check_config(bad, err));
+}
+
+// What a stored state is checked against: every value of the rules counts.
+TEST(pos_config, the_hash_of_the_rules_covers_every_value)
+{
+  const pos::config c = pos::test_config();
+  const crypto::hash h = pos::config_hash(c);
+  ASSERT_EQ(pos::config_hash(pos::test_config()), h);
+  ASSERT_NE(pos::config_hash(pos::mainnet_config()), h);
+  pos::config other = c;
+  other.network_id[15] ^= 1;
+  ASSERT_NE(pos::config_hash(other), h);
+  // (the configuration is the network's name and numbers of 64 bits, see pos_config.cpp)
+  const size_t numbers = (sizeof(pos::config) - sizeof(c.network_id)) / sizeof(uint64_t);
+  ASSERT_GE(numbers, 40u);
+  std::set<crypto::hash> seen = {h};
+  for (size_t i = 0; i < numbers; ++i)
+  {
+    other = c;
+    uint64_t value;
+    unsigned char *at = reinterpret_cast<unsigned char*>(&other) + sizeof(other.network_id) + i * sizeof(uint64_t);
+    memcpy(&value, at, sizeof(value));
+    ++value;
+    memcpy(at, &value, sizeof(value));
+    ASSERT_TRUE(seen.insert(pos::config_hash(other)).second) << "value " << i;
+  }
 }
 
 // The rule that was asked for: a validator that does all its duties earns twice its stake in a year.

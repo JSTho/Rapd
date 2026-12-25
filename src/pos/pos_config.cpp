@@ -212,6 +212,8 @@ namespace pos
       {"attestation_due_bps", &config::attestation_due_bps},
       {"maximum_clock_disparity_ms", &config::maximum_clock_disparity_ms},
     };
+    // every number of the configuration is in the table, see config_hash()
+    static_assert(sizeof(config) == sizeof(config::network_id) + sizeof(uint64_t) * (sizeof(field_names) / sizeof(field_names[0])), "a field of the proof of stake configuration is not in the table of names");
   }
 
   bool apply_config_overrides(config &c, const std::string &overrides, std::string &err)
@@ -322,5 +324,13 @@ namespace pos
     POS_CONFIG_CHECK(c.attestation_due_bps >= 1 && c.attestation_due_bps < 10000);
     POS_CONFIG_CHECK(c.maximum_clock_disparity_ms < c.seconds_per_slot * 1000);
     return true;
+  }
+
+  crypto::hash config_hash(const config &c)
+  {
+    std::string text(reinterpret_cast<const char*>(c.network_id), sizeof(c.network_id));
+    for (const field_name &f: field_names)
+      text += std::string(f.name) + "=" + std::to_string(c.*(f.field)) + ",";
+    return crypto::cn_fast_hash(text.data(), text.size());
   }
 }

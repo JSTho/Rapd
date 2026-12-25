@@ -234,6 +234,7 @@ namespace cryptonote
       meta.relayed = relayed;
       meta.do_not_relay = do_not_relay;
       meta.is_local = false;
+      meta.failure_for_top_only = 0;
       meta.bf_padding = 0;
       memset(meta.padding, 0, sizeof(meta.padding));
       try
@@ -278,6 +279,7 @@ namespace cryptonote
       meta.do_not_relay = do_not_relay;
       meta.double_spend_seen = false;
       meta.is_local = !kept_by_block && !relayed;
+      meta.failure_for_top_only = 0;
       meta.bf_padding = 0;
       memset(meta.padding, 0, sizeof(meta.padding));
 
@@ -1669,14 +1671,13 @@ namespace cryptonote
     if(txd.max_used_block_id == null_hash)
     {//not checked, lets try to check
 
-      if(txd.last_failed_id != null_hash && m_blockchain.get_current_blockchain_height() > txd.last_failed_height && txd.last_failed_id == m_blockchain.get_block_id_by_height(txd.last_failed_height))
+      if(failed_on_this_chain(txd))
         return false;//we already sure that this tx is broken for this height
 
       tx_verification_context tvc;
       if(!check_tx_inputs([&lazy_tx]()->cryptonote::transaction&{ return lazy_tx(); }, txid, txd.max_used_block_height, txd.max_used_block_id, tvc))
       {
-        txd.last_failed_height = m_blockchain.get_current_blockchain_height()-1;
-        txd.last_failed_id = m_blockchain.get_block_id_by_height(txd.last_failed_height);
+        note_failure(txd, lazy_tx());
         return false;
       }
     }else
@@ -1686,14 +1687,13 @@ namespace cryptonote
       if(true)
       {
         //if we already failed on this height and id, skip actual ring signature check
-        if(txd.last_failed_id == m_blockchain.get_block_id_by_height(txd.last_failed_height))
+        if(failed_on_this_chain(txd))
           return false;
         //check ring signature again, it is possible (with very small chance) that this transaction become again valid
         tx_verification_context tvc;
         if(!check_tx_inputs([&lazy_tx]()->cryptonote::transaction&{ return lazy_tx(); }, txid, txd.max_used_block_height, txd.max_used_block_id, tvc))
         {
-          txd.last_failed_height = m_blockchain.get_current_blockchain_height()-1;
-          txd.last_failed_id = m_blockchain.get_block_id_by_height(txd.last_failed_height);
+          note_failure(txd, lazy_tx());
           return false;
         }
       }
@@ -1707,6 +1707,26 @@ namespace cryptonote
 
     //transaction is ok.
     return true;
+  }
+  //---------------------------------------------------------------------------------
+  void tx_memory_pool::note_failure(txpool_tx_meta_t &txd, const transaction &tx) const
+  {
+    const uint64_t top = m_blockchain.get_current_blockchain_height() - 1;
+    const crypto::hash top_id = m_blockchain.get_block_id_by_height(top);
+    const bool for_top_only = m_blockchain.may_hold_later(tx);
+    txd.last_failed_height = top;
+    txd.last_failed_id = top_id;
+    txd.failure_for_top_only = for_top_only;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::failed_on_this_chain(const txpool_tx_meta_t &txd) const
+  {
+    if (txd.last_failed_id == null_hash)
+      return false;
+    const uint64_t height = m_blockchain.get_current_blockchain_height();
+    if (txd.last_failed_height >= height || txd.last_failed_id != m_blockchain.get_block_id_by_height(txd.last_failed_height))
+      return false;
+    return !txd.failure_for_top_only || txd.last_failed_height + 1 == height;
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::inputs_still_hold(const txpool_tx_meta_t &meta, const cryptonote::blobdata &txblob) const

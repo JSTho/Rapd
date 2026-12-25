@@ -2839,6 +2839,28 @@ bool Blockchain::may_hold_elsewhere(const transaction_prefix &tx) const
   return false;
 }
 //------------------------------------------------------------------
+bool Blockchain::may_hold_later(const transaction_prefix &tx) const
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+
+  for (const txin_v &in: tx.vin)
+  {
+    if (in.type() != typeid(txin_to_key))
+      return false;
+    const txin_to_key &key = boost::get<txin_to_key>(in);
+    const std::vector<uint64_t> offsets = relative_output_offsets_to_absolute(key.key_offsets);
+    std::vector<output_data_t> outputs;
+    m_db->get_output_key(epee::span<const uint64_t>(&key.amount, 1), offsets, outputs, true);
+    if (outputs.size() != offsets.size())
+      return true;
+    for (const output_data_t &output: outputs)
+      if (!is_tx_spendtime_unlocked(output.unlock_time))
+        return true;
+  }
+  return false;
+}
+//------------------------------------------------------------------
 bool Blockchain::check_tx_outputs(const transaction& tx, tx_verification_context &tvc)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);

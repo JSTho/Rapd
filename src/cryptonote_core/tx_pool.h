@@ -735,6 +735,21 @@ namespace cryptonote
     bool is_transaction_ready_to_go(txpool_tx_meta_t& txd, const crypto::hash &txid, const cryptonote::blobdata &txblob, transaction&tx) const;
 
     /**
+     * @brief puts down in the transaction's record that its inputs do not hold on the chain of now
+     *
+     * The failure stands while the chain has its top block of now (see failed_on_this_chain()): the outputs of the rings
+     * and the key images up to it stay what they were. But a ring member that the chain does not have yet, or that is still
+     * locked, can be there and free once the chain has grown: a node that has gone over to a shorter branch gets there later
+     * than the node of the wallet. Such a failure stands only as long as that block is the top.
+     */
+    void note_failure(txpool_tx_meta_t &txd, const transaction &tx) const;
+
+    /**
+     * @brief whether what note_failure() has put down holds for the chain of now
+     */
+    bool failed_on_this_chain(const txpool_tx_meta_t &txd) const;
+
+    /**
      * @brief mark all transactions double spending the one passed
      */
     void mark_double_spend(const transaction &tx);

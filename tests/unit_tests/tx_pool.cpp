@@ -624,10 +624,11 @@ TEST_F(tx_pool, what_holds_on_the_new_chain_as_well_is_still_handed_out)
   m_db->chain[30] = m_db->chain[31] = crypto::cn_fast_hash("other", 5);
   m_db->outputs.pop_back();
   EXPECT_EQ(relayed(), (ids{by_itself, of_block}));
-  EXPECT_EQ(m_db->outputs_read, 3);
+  // (once for each, and once more for the one that does not hold: whether it may later)
+  EXPECT_EQ(m_db->outputs_read, 4);
   // that was put down
   EXPECT_EQ(complement(), (ids{by_itself, of_block}));
-  EXPECT_EQ(m_db->outputs_read, 3);
+  EXPECT_EQ(m_db->outputs_read, 4);
   EXPECT_EQ(m_db->pool.at(of_block).meta.max_used_block_id, m_db->chain[30]);
 
   // once more, while no block needs them any longer
@@ -981,6 +982,78 @@ TEST_F(tx_pool, a_payment_that_does_not_hold_any_more_makes_way)
   EXPECT_TRUE(is_spent(ki));
   EXPECT_EQ(complement(), (ids{first_id}));
   restart();
+}
+
+// A payment can be in the pool while the node goes over to a shorter branch, on which one of its ring members is still locked.
+// It is no good for the next block there, but it is once that branch has grown: then it has to be looked at again.
+TEST_F(tx_pool, a_payment_that_waits_for_a_locked_ring_member_gets_into_a_block_later)
+{
+  const uint64_t outputs = 20, unlock = CHAIN_HEIGHT;     // (free on this chain, of CHAIN_HEIGHT blocks)
+  const transaction tx = make_signed_tx({1}, outputs, unlock);
+  const crypto::hash id = get_transaction_hash(tx);
+  ASSERT_TRUE(add(tx).m_added_to_pool);
+  EXPECT_EQ(next_block(), ids{id});
+
+  // the branch that the node goes over to has two blocks less
+  m_db->chain.resize(CHAIN_HEIGHT - 2);
+  ASSERT_TRUE(m_node.tx_pool.on_blockchain_dec(m_db->chain.size(), m_db->chain.back()));
+  EXPECT_TRUE(next_block().empty());
+  const txpool_tx_meta_t &meta = m_db->pool.at(id).meta;
+  EXPECT_EQ(meta.last_failed_height, CHAIN_HEIGHT - 3);
+  EXPECT_EQ(meta.last_failed_id, m_db->chain.back());
+  EXPECT_TRUE(meta.failure_for_top_only);
+  // (it is not looked at again while the chain is the same)
+  size_t before = m_db->outputs_read;
+  EXPECT_TRUE(next_block().empty());
+  EXPECT_EQ(m_db->outputs_read, before);
+
+  // a block later the output is still locked, and two blocks later it is free
+  new_block();
+  EXPECT_TRUE(next_block().empty());
+  EXPECT_GT(m_db->outputs_read, before);
+  EXPECT_EQ(meta.last_failed_height, CHAIN_HEIGHT - 2);
+  new_block();
+  EXPECT_EQ(next_block(), ids{id});
+  EXPECT_TRUE(in_pool(id));
+  EXPECT_EQ(next_block(), ids{id});
+}
+
+// Whatever else makes a payment fail stands while the chain has the block at which it failed: its signatures are not checked again
+// for every block.
+TEST_F(tx_pool, a_payment_that_does_not_hold_is_not_looked_at_for_every_block)
+{
+  // one with a wrong signature, and one like it whose output is locked for one block more
+  const uint64_t h = 20;
+  transaction bad = make_signed_tx(h), locked = make_signed_tx(h, CHAIN_HEIGHT + 1);
+  for (transaction *tx: {&bad, &locked})
+  {
+    tx->signatures[0][0] = crypto::signature{};
+    tx->invalidate_hashes();
+  }
+  const crypto::hash bad_id = put(bad, false, &h), locked_id = put(locked, false, &h);
+  restart();
+  EXPECT_TRUE(next_block().empty());
+  const txpool_tx_meta_t &of_bad = m_db->pool.at(bad_id).meta, &of_locked = m_db->pool.at(locked_id).meta;
+  EXPECT_EQ(of_bad.last_failed_height, CHAIN_HEIGHT - 1);
+  EXPECT_FALSE(of_bad.failure_for_top_only);
+  EXPECT_EQ(of_locked.last_failed_height, CHAIN_HEIGHT - 1);
+  EXPECT_TRUE(of_locked.failure_for_top_only);
+
+  // the second one is looked at once more, when its output is free
+  new_block();
+  EXPECT_TRUE(next_block().empty());
+  EXPECT_EQ(of_bad.last_failed_height, CHAIN_HEIGHT - 1);
+  EXPECT_EQ(of_locked.last_failed_height, CHAIN_HEIGHT);
+  EXPECT_FALSE(of_locked.failure_for_top_only);
+  const size_t before = m_db->outputs_read;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    new_block();
+    EXPECT_TRUE(next_block().empty());
+  }
+  EXPECT_EQ(m_db->outputs_read, before);
+  EXPECT_TRUE(in_pool(bad_id));
+  EXPECT_TRUE(in_pool(locked_id));
 }
 
 // The new payment can take the place of several, and some of them can be of a block that still needs them.

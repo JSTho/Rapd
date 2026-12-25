@@ -147,7 +147,8 @@ struct txpool_tx_meta_t
   uint8_t do_not_relay;
   uint8_t double_spend_seen: 1;
   uint8_t is_local: 1; //!< it came from a user of this node, and has left it over an anonymity network at most
-  uint8_t bf_padding: 6;
+  uint8_t failure_for_top_only: 1; //!< the failure at last_failed_height stands only while that block is the chain's top
+  uint8_t bf_padding: 5;
 
   uint8_t padding[76]; // till 192 bytes
 

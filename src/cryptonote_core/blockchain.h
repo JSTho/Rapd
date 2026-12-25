@@ -625,6 +625,17 @@ namespace cryptonote
     bool may_hold_elsewhere(const transaction_prefix &tx) const;
 
     /**
+     * @brief whether a transaction whose inputs do not hold on this chain may hold once it has grown
+     *
+     * So it is if a ring has an output that this chain does not have (yet), or one that is still locked.
+     *
+     * @param tx the transaction
+     *
+     * @return true if it may
+     */
+    bool may_hold_later(const transaction_prefix &tx) const;
+
+    /**
      * @brief get fee quantization mask
      *
      * The dynamic fee may be quantized, to mask out the last decimal places

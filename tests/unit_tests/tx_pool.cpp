@@ -69,6 +69,7 @@ namespace
     std::chrono::milliseconds reading_takes{0}; // that
     std::unordered_map<crypto::hash, entry> pool;
     std::unordered_set<crypto::key_image> spent;
+    std::unordered_set<crypto::hash> chain_txs;
     bool chain_can_be_read = true, pool_can_be_read = true;
     mutable size_t fails_in = 0;                // so many calls from now on, the last one of them fails
     const uint8_t version;                      // of the rules, for all blocks but the first one
@@ -113,6 +114,7 @@ namespace
         throw DB_ERROR_TXN_START("no reader slots left");
       return false;
     }
+    virtual bool tx_exists(const crypto::hash &h) const override { return chain_txs.count(h) != 0; }
     virtual crypto::hash top_block_hash() const override { return chain.back(); }
     virtual block get_top_block() const override
     {
@@ -214,6 +216,8 @@ namespace
     const cryptonote::test_options test_options = {hard_forks};
     explicit test_options_for(uint8_t version): hard_forks{{(uint8_t)1, (uint64_t)0}, {version > 1 ? version : (uint8_t)0, (uint64_t)1}, {(uint8_t)0, (uint64_t)0}} {}
   };
+
+  typedef std::unordered_set<crypto::hash> ids;
 
   crypto::key_image image(uint64_t n)
   {
@@ -360,8 +364,12 @@ namespace
       ASSERT_TRUE(m_node.tx_pool.on_blockchain_dec(height, m_db->chain[height - 1]));
       ASSERT_TRUE(m_node.tx_pool.on_blockchain_inc(m_db->chain.size(), m_db->chain.back()));
     }
-    // the pool reads the database again
-    void restart() { ASSERT_TRUE(m_node.tx_pool.init()); }
+    // the pool reads the database again, as when the daemon starts
+    void restart()
+    {
+      ASSERT_TRUE(m_node.tx_pool.init());
+      m_node.tx_pool.validate(m_version);
+    }
 
     bool in_pool(const crypto::hash &id) const { return m_node.tx_pool.have_tx(id) && m_db->pool.count(id); }
     // what a wallet hears that asks for this output, from its own node or from somebody else's
@@ -427,12 +435,44 @@ namespace
       EXPECT_EQ(added, !tvc.m_verifivation_failed);
       return tvc;
     }
+    // what somebody hears who asks for changes of the pool: a user of this node, or anybody else
+    struct news { ids added, removed; bool incremental = false; };
+    news changes_since(time_t start, bool own_user) const
+    {
+      std::vector<std::pair<crypto::hash, tx_memory_pool::tx_details>> added;
+      news res;
+      std::vector<crypto::hash> remaining, removed;
+      EXPECT_TRUE(m_node.tx_pool.get_pool_info(start, own_user, 100, added, remaining, removed, res.incremental));
+      for (const auto &tx: added)
+        res.added.insert(tx.first);
+      res.added.insert(remaining.begin(), remaining.end());
+      res.removed.insert(removed.begin(), removed.end());
+      return res;
+    }
   };
 
   struct tx_pool_v5: public tx_pool { tx_pool_v5(): tx_pool(5) {} };
 }
 
-typedef std::unordered_set<crypto::hash> ids;
+// When the daemon starts it looks through the pool, and what cannot get into a block leaves it. Whoever asks for the pool then gets all
+// the others: a wallet takes a payment of its own for lost if the pool of its node does not have it.
+TEST_F(tx_pool, after_a_start_everybody_hears_of_what_is_left)
+{
+  const ids left{by_itself(1), with_block(2), by_itself(3)};
+  const crypto::hash too_big = by_itself(4), on_the_chain = by_itself(5);
+  m_db->pool.at(too_big).meta.weight = 1000000;
+  m_db->chain_txs.insert(on_the_chain);
+  restart();
+  EXPECT_FALSE(in_pool(too_big) || in_pool(on_the_chain) || is_spent(4) || is_spent(5));
+  for (const time_t since: {time_t(0), time(NULL) - 60})
+    for (const bool own_user: {true, false})
+    {
+      const news what = changes_since(since, own_user);
+      EXPECT_FALSE(what.incremental);
+      EXPECT_EQ(what.added, left);
+      EXPECT_TRUE(what.removed.empty());
+    }
+}
 
 // A peer drops whoever sends it a transaction that does not hold. So this node must not hand out
 // what somebody has put into a block beside the chain, nor what the chain has spent meanwhile.

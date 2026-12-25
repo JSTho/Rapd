@@ -90,6 +90,17 @@ namespace cryptonote
 
 
   //-----------------------------------------------------------------------------------------------------------------------
+  inline bool excused_txs::excuse(const epee::net_utils::network_address &address, std::size_t size, std::uint64_t now)
+  {
+    const boost::unique_lock<boost::mutex> lock{m_mutex};
+    if (now - m_since >= TIME)
+    {
+      m_sizes.clear();
+      m_since = now;
+    }
+    return (m_sizes[epee::net_utils::http::get_rpc_connection_limit_key(address)] += size) <= MAX_SIZE;
+  }
+  //-----------------------------------------------------------------------------------------------------------------------
   template<class t_core>
     t_cryptonote_protocol_handler<t_core>::t_cryptonote_protocol_handler(t_core& rcore, nodetool::i_p2p_endpoint<connection_context>* p_net_layout, bool offline):m_core(rcore),
                                                                                                               m_p2p(p_net_layout),
@@ -1042,7 +1053,8 @@ namespace cryptonote
     {
       cryptonote::tx_verification_context tvc = AUTO_VAL_INIT(tvc);
       m_core.handle_incoming_tx(arg.txs[i], tvc, false, true, false);
-      if(tvc.m_verifivation_failed && tvc.m_no_drop_offense)
+      if(tvc.m_verifivation_failed && tvc.m_no_drop_offense &&
+        (!tvc.m_costly || m_excused_txs.excuse(context.m_remote_address, arg.txs[i].size(), epee::misc_utils::get_tick_count())))
       {
         // a peer that still relays a tx this node timed out is not misbehaving, nor is one whose
         // chain ends with a block that this node does not have, for a tx that uses its outputs

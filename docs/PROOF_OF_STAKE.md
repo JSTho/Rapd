@@ -137,6 +137,11 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   the validator of its slot has signed but that does not build on the final checkpoint, a vote
   for a block that it has not got yet, a request to leave that is not due, a payment that uses
   outputs of a block that it has not got yet or that is not final.
+- The signature of a payment that uses outputs of a block that is not final may only hold on
+  another branch. The node has to do the whole check to find that out, and a made-up payment
+  looks the same. So an address may send a megabyte of them in ten minutes, and what comes from
+  one IPv6 network (/64) is counted together. After that each one costs the sender its
+  connection, but no point.
 - A vote that comes before its block waits for the block. Its signature is checked at once, with
   the keys that the validators have at the final checkpoint: only a validator can make a vote
   wait, and of each one a single vote waits for each epoch. It is counted and passed on when the

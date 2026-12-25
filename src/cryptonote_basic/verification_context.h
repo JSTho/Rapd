@@ -48,6 +48,7 @@ namespace cryptonote
     bool m_overspend;
     bool m_fee_too_low;
     bool m_no_drop_offense; // the tx is refused, but relaying it is not an offense by the peer
+    bool m_costly;          // set together with m_no_drop_offense: its proofs were checked before, which is nearly all of the work for a tx
     bool m_not_in_block;    // it came with a block that does not name it
   };
 

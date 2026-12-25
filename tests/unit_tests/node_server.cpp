@@ -1888,6 +1888,7 @@ namespace
     enum class maker { right, wrong, on_unknown_block, node_failed } made_by = maker::right;
     std::atomic<size_t> makers_looked_at{0};
     size_t transactions_looked_at = 0;
+    bool transactions_hold_elsewhere = false, that_took_work = false;
     bool can_write = true;
     crypto::hash known{};           // the one block that the node has,
     bool remembers = false;         // and also those that were taken
@@ -2107,10 +2108,12 @@ namespace
           txs.push_back(cryptonote::tx_to_blob(tx));
       return true;
     }
-    bool handle_incoming_tx(const cryptonote::blobdata&, cryptonote::tx_verification_context&, bool, bool, bool)
+    bool handle_incoming_tx(const cryptonote::blobdata&, cryptonote::tx_verification_context& tvc, bool, bool, bool)
     {
       ++transactions_looked_at;
-      return true;
+      tvc.m_verifivation_failed = tvc.m_no_drop_offense = transactions_hold_elsewhere;
+      tvc.m_costly = that_took_work;
+      return !transactions_hold_elsewhere;
     }
     bool fluffy_blocks_enabled() const { return true; }
     bool get_transactions(const std::vector<crypto::hash>& ids, std::vector<cryptonote::transaction>& txs, std::vector<crypto::hash>& missed) const
@@ -2577,6 +2580,87 @@ TEST(cryptonote_protocol_handler, a_host_that_sends_surplus_blocks_without_end_i
   EXPECT_EQ(core.looked_at, 102u);
   EXPECT_TRUE(p2p.dropped.empty());
   EXPECT_EQ(p2p.fail_score, 0u);
+}
+
+// A peer is not to blame for payments that hold on its chain and not on this node's. But when they need all of the work for a
+// payment it is excused only for a certain amount: they can be made up.
+TEST(cryptonote_protocol_handler, a_host_is_excused_for_some_payments_that_hold_elsewhere)
+{
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p, true};
+  cryptonote::cryptonote_connection_context a1, a2, b, c1, c2, d;
+  set_test_peer(a1, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+  set_test_peer(a2, 2, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18081));
+  set_test_peer(b, 3, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 2, 18080));
+  set_test_peer(c1, 4, ipv6_address("2001:db8:abcd:1234::1"));
+  set_test_peer(c2, 5, ipv6_address("2001:db8:abcd:1234:ffff:eeee:dddd:cccc"));
+  set_test_peer(d, 6, net::tor_address::unknown());
+  p2p.connections = {&a1, &a2, &b, &c1, &c2, &d};
+  uint32_t number = 0;
+  const auto pass_on = [&](cryptonote::cryptonote_connection_context& peer, size_t count)
+  {
+    cryptonote::NOTIFY_NEW_TRANSACTIONS::request request{};
+    for (size_t i = 0; i < count; ++i)
+    {
+      request.txs.emplace_back(1024, ' ');
+      std::memcpy(&request.txs.back()[0], &++number, sizeof(number));
+    }
+    core.transactions_looked_at = 0;
+    p2p.dropped.clear();
+    EXPECT_TRUE(send_to<cryptonote::NOTIFY_NEW_TRANSACTIONS>(handler, peer, request));
+  };
+  const std::vector<boost::uuids::uuid> nobody;
+
+  // for those that are refused at a glance it always is
+  core.transactions_hold_elsewhere = true;
+  pass_on(a1, 2000);
+  EXPECT_EQ(core.transactions_looked_at, 2000u);
+  EXPECT_EQ(p2p.dropped, nobody);
+  // for the others up to 1 MB, by whichever connection they come
+  core.that_took_work = true;
+  pass_on(a1, 1000);
+  EXPECT_EQ(p2p.dropped, nobody);
+  pass_on(a2, 24);
+  EXPECT_EQ(core.transactions_looked_at, 24u);
+  EXPECT_EQ(p2p.dropped, nobody);
+  // then each one costs it the connection, and what came with it is not looked at
+  for (auto* peer : {&a1, &a2})
+  {
+    pass_on(*peer, 10);
+    EXPECT_EQ(core.transactions_looked_at, 1u);
+    EXPECT_EQ(p2p.dropped, (std::vector<boost::uuids::uuid>{peer->m_connection_id}));
+  }
+  // each address has its own amount, and so has a /64 network of IPv6
+  pass_on(b, 1024);
+  EXPECT_EQ(p2p.dropped, nobody);
+  pass_on(c1, 1000);
+  pass_on(c2, 24);
+  EXPECT_EQ(p2p.dropped, nobody);
+  pass_on(c1, 1);
+  EXPECT_EQ(p2p.dropped, (std::vector<boost::uuids::uuid>{c1.m_connection_id}));
+  pass_on(d, 1024);
+  EXPECT_EQ(p2p.dropped, nobody);
+  // other payments are still taken from there, and nobody is kept from connecting again
+  core.that_took_work = false;
+  pass_on(a1, 10);
+  core.transactions_hold_elsewhere = false;
+  pass_on(a1, 10);
+  EXPECT_EQ(core.transactions_looked_at, 10u);
+  EXPECT_EQ(p2p.dropped, nobody);
+  EXPECT_EQ(p2p.fail_score, 0u);
+}
+
+TEST(cryptonote_protocol_handler, a_host_is_excused_again_after_a_while)
+{
+  cryptonote::excused_txs txs;
+  const epee::net_utils::network_address address = MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080);
+  const uint64_t start = 1000000000, end = start + cryptonote::excused_txs::TIME;
+  EXPECT_TRUE(txs.excuse(address, cryptonote::excused_txs::MAX_SIZE, start));
+  EXPECT_FALSE(txs.excuse(address, 1, start));
+  EXPECT_FALSE(txs.excuse(address, 1, end - 1));
+  EXPECT_TRUE(txs.excuse(address, cryptonote::excused_txs::MAX_SIZE, end));
+  EXPECT_FALSE(txs.excuse(address, 1, end + 1));
 }
 
 TEST(cryptonote_protocol_handler, surplus_blocks_that_come_by_way_of_the_download_are_counted)

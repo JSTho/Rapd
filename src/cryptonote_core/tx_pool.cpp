@@ -207,6 +207,7 @@ namespace cryptonote
       if (!ch_inp_res && !kept_by_block)
       {
         refuse_inputs(tx, tvc);
+        tvc.m_costly = tvc.m_no_drop_offense;
         return false;
       }
     }

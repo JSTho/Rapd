@@ -1722,6 +1722,7 @@ TEST_F(payment_rings, are_looked_at_before_the_proofs)
     const tx_verification_context tvc = hear_of(tx);
     EXPECT_TRUE(tvc.m_verifivation_failed);
     EXPECT_TRUE(tvc.m_no_drop_offense);
+    EXPECT_FALSE(tvc.m_costly);
     return tvc;
   };
   // it pays too little
@@ -1760,6 +1761,7 @@ TEST_F(payment_rings, are_looked_at_before_the_proofs)
   ASSERT_EQ(give({entry(m_ours[0])}), "");
   tvc = hear_of(spoilt(tx));
   EXPECT_TRUE(tvc.m_no_drop_offense);
+  EXPECT_TRUE(tvc.m_costly);
   EXPECT_TRUE(refused_at_a_glance(spoilt(tx)).m_invalid_input);
   // and with nothing else against the payment its proof is looked at
   EXPECT_FALSE(hear_of(without_proof(m_payments[2])).m_no_drop_offense);

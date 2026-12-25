@@ -77,6 +77,26 @@ namespace cryptonote
 			virtual double estimate_one_block_size() noexcept; // for estimating size of blocks to download
 	};
 
+  // A payment that holds on the chain of the peer that passes it on does not have to hold on this node's, and the peer is
+  // not to blame for that. But the node has to do nearly all of the work for a payment before it knows that
+  // (tx_verification_context::m_costly), and a made-up one looks the same. So a peer is excused for a certain amount of
+  // them only. The amount is that of its address (for IPv6 of the /64 network, as a host can take any address of it), so
+  // that the peer gets no new one when it connects again.
+  class excused_txs
+  {
+  public:
+    static constexpr const std::size_t MAX_SIZE = 1024 * 1024;    // bytes from one address ...
+    static constexpr const std::uint64_t TIME = 10 * 60 * 1000;   // ... in this time (milliseconds)
+
+    // whether the peer is excused for one more, of this size
+    bool excuse(const epee::net_utils::network_address &address, std::size_t size, std::uint64_t now);
+
+  private:
+    std::unordered_map<std::string, std::size_t> m_sizes;
+    std::uint64_t m_since{0};
+    boost::mutex m_mutex;
+  };
+
   template<class t_core>
   class t_cryptonote_protocol_handler:  public i_cryptonote_protocol, cryptonote_protocol_handler_base
   { 
@@ -279,6 +299,7 @@ namespace cryptonote
     std::unordered_map<std::string, surplus_sender> m_surplus_senders;   // by address, and by /64 network; see count_surplus_block
     uint64_t m_surplus_senders_since{0};                   // when the count began (misc_utils::get_tick_count())
     boost::mutex m_surplus_senders_mutex;
+    excused_txs m_excused_txs;
     std::atomic<uint64_t> m_failed_write_pause_end{0};  // see pause_adding_blocks() (misc_utils::get_tick_count())
     std::atomic<uint64_t> m_queue_pause_end{0};  // blocks of the queue wait that could not be added: they are not tried again before this moment
     boost::mutex m_announced_block_mutex;   // held while an announced block is added

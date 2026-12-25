@@ -75,9 +75,9 @@ namespace
     std::vector<std::pair<cryptonote::block, crypto::hash>> blocks;   // what step() made
     std::string err;
 
-    explicit chain_sim(size_t validators)
+    explicit chain_sim(size_t validators, const pos::config &config = pos::test_config())
     {
-      c = pos::test_config();
+      c = config;
       c.deposit_start_height = 1;
       if (!chain.set_config(c, err))
         throw std::runtime_error("configuration: " + err);
@@ -481,6 +481,7 @@ TEST(pos_chain, a_block_that_names_no_validator_of_its_parents_state_costs_no_st
   // work out who joined there.
   const uint64_t parent_epoch = c.epoch_at_slot(sim.chain.fork_choice()->get_node(parent)->slot);
   ASSERT_EQ(boundary, c.start_slot_at_epoch(parent_epoch + 1));
+  crypto::hash first_good_id = crypto::null_hash;
   for (const uint64_t far_epochs: {(uint64_t)3, (uint64_t)9})
   {
     ASSERT_EQ(pos::can_join_without_blocks(*sim.chain.fork_choice()->get_node(parent)->post_state, parent_epoch + 1 + far_epochs, c), far_epochs == 9);
@@ -537,7 +538,16 @@ TEST(pos_chain, a_block_that_names_no_validator_of_its_parents_state_costs_no_st
     // the block itself
     ASSERT_EQ(sim.add_block(good, good_id, sim.ms(far_slot, 130)), block_result::ok) << sim.err;
     ASSERT_EQ(sim.chain.block_states_made(), made + 2);
-    ASSERT_EQ(sim.chain.get_head(), good_id);
+    // (In the second case the block of the first one is its sibling. No vote counts for either,
+    // and the new one gets no boost, since it does not build on the head's draw of validators:
+    // the one with the larger id is the head.)
+    if (far_epochs == 3)
+    {
+      ASSERT_EQ(sim.chain.get_head(), good_id);
+      first_good_id = good_id;
+    }
+    else
+      ASSERT_EQ(sim.chain.get_head(), memcmp(good_id.data, first_good_id.data, sizeof(good_id.data)) > 0 ? good_id : first_good_id);
     // its state knows the new validator, which waits for its turn and is in no committee yet
     ASSERT_EQ(sim.chain.fork_choice()->get_node(good_id)->post_state->validators().size(), 17u);
     pos::attestation_data data;
@@ -772,18 +782,34 @@ TEST(pos_chain, a_block_that_does_not_build_on_the_final_checkpoint_is_no_offenc
   const pos::fork_choice *fc = sim.chain.fork_choice();
   // The first slot of epoch 3 stays without a block: the epoch starts from the one before. In epoch 4
   // comes a block that leaves the chain two blocks before that one.
-  const uint64_t empty_slot = c.start_slot_at_epoch(3), side_slot = c.start_slot_at_epoch(4) + 2, next_slot = c.start_slot_at_epoch(5);
+  // (The block on the other branch is one of another validator than the chain's block of its slot,
+  // from the third slot of epoch 4 on: two blocks of one validator for one slot are an offence. Its
+  // parent is the block two slots before the last one of epoch 2, or one before that: where one
+  // validator made two blocks of an epoch, their reveals cancel out, and both branches can have the
+  // same validators for epoch 4.)
+  const uint64_t empty_slot = c.start_slot_at_epoch(3), next_slot = c.start_slot_at_epoch(5);
+  uint64_t side_slot = 0;
   crypto::hash side_id;
   for (uint64_t slot = 1; slot < next_slot; ++slot)
   {
     ASSERT_TRUE(sim.step(slot, slot != empty_slot)) << slot << ": " << sim.err;
-    if (slot == side_slot)
+    if (side_slot == 0 && slot >= c.start_slot_at_epoch(4) + 2)
     {
-      cryptonote::block side;
-      ASSERT_TRUE(sim.make_block(sim.blocks[empty_slot - 4].second, slot, side, side_id)) << sim.err;
-      ASSERT_EQ(sim.add_block(side, side_id, sim.ms(slot, 2000)), block_result::ok) << sim.err;
+      for (const size_t back: {(size_t)4, (size_t)5, (size_t)6})
+      {
+        cryptonote::block side;
+        crypto::hash id;
+        ASSERT_TRUE(sim.make_block(sim.blocks[empty_slot - back].second, slot, side, id)) << sim.err;
+        if (side.pos_proposer_index == sim.blocks.back().first.pos_proposer_index)
+          continue;
+        ASSERT_EQ(sim.add_block(side, id, sim.ms(slot, 2000)), block_result::ok) << sim.err;
+        side_slot = slot;
+        side_id = id;
+        break;
+      }
     }
   }
+  ASSERT_NE(side_slot, 0u);
   const crypto::hash base = sim.blocks[empty_slot - 2].second, head = sim.chain.get_head();
   ASSERT_EQ(fc->get_node(base)->slot, empty_slot - 1);
   ASSERT_EQ(fc->finalized_checkpoint().epoch, 2u);
@@ -2070,10 +2096,16 @@ TEST(pos_chain, when_all_validators_have_left_a_new_one_goes_on_with_the_chain)
 {
   // The stake of the new validator comes shortly before the last block, and waits in the queue of
   // deposits then; or some epochs earlier, and it is a validator already then that waits for its turn.
+  // (Here four full stakes may leave in an epoch, so that the sixteen leave within four epochs. With
+  // one, the last few would make a checkpoint final an epoch late, and the deposit would have its
+  // turn later than this test needs.)
+  pos::config config = pos::test_config();
+  config.min_per_epoch_churn_limit = 4 * config.min_activation_balance;
+  config.max_per_epoch_activation_exit_churn_limit = 8 * config.min_activation_balance;
   for (const bool is_known: {false, true})
   {
     // two nodes that are given the same blocks and votes
-    chain_sim sim(16), other(16);
+    chain_sim sim(16, config), other(16, config);
     const pos::config &c = sim.c;
     const pos::fork_choice *fc = sim.chain.fork_choice();
     const pos::deposit d = sim.new_validator(16);

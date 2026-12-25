@@ -782,10 +782,14 @@ namespace
       m_config.deposit_start_height = DEPOSITS_HEIGHT;
       m_config.min_genesis_active_validator_count = VALIDATORS;
       m_config.seconds_per_slot = 300;
-      // (one miner transaction is enough for a validator)
+      // (one miner transaction is enough for a validator: the amounts are made smaller by a number that each of them
+      // is a multiple of, so that they keep their ratios)
       for (uint64_t *amount: {&m_config.effective_balance_increment, &m_config.min_deposit_amount, &m_config.min_activation_balance, &m_config.max_effective_balance,
-          &m_config.ejection_balance, &m_config.min_per_epoch_churn_limit, &m_config.max_per_epoch_activation_exit_churn_limit, &m_config.min_partial_withdrawal})
-        *amount /= 1000;
+          &m_config.ejection_balance, &m_config.min_per_epoch_churn_limit, &m_config.max_per_epoch_activation_exit_churn_limit})
+      {
+        ASSERT_EQ(*amount % 625, 0u);
+        *amount /= 625;
+      }
       ASSERT_TRUE(m_chain.set_pos_config(m_config));
       ASSERT_NO_FATAL_FAILURE(start());
 

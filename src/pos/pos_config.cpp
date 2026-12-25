@@ -44,20 +44,21 @@ namespace pos
     config c;
     memset(&c, 0, sizeof(c));
 
-    // Ethereum: SLOTS_PER_EPOCH 32, MIN_SEED_LOOKAHEAD 1, MAX_SEED_LOOKAHEAD 4,
+    // Ethereum: SECONDS_PER_SLOT 12, SLOTS_PER_EPOCH 32, MIN_SEED_LOOKAHEAD 1, MAX_SEED_LOOKAHEAD 4,
     // MIN_ATTESTATION_INCLUSION_DELAY 1, MIN_EPOCHS_TO_INACTIVITY_PENALTY 4.
-    // The slot is Rapd's block time since version 13 (DIFFICULTY_TARGET_V13).
-    c.seconds_per_slot = 300;
+    // One block a second: an epoch is 32 seconds, 12 times shorter than Ethereum's 384. Waiting
+    // times below are Ethereum's in hours and days, so they are 12 times as many epochs.
+    c.seconds_per_slot = 1;
     c.slots_per_epoch = 32;
     c.min_seed_lookahead = 1;
     c.max_seed_lookahead = 4;
     c.min_attestation_inclusion_delay = 1;
     c.min_epochs_to_inactivity_penalty = 4;
-    // Ethereum: 256 epochs of 384 seconds, about 27 hours. 10 Rapd epochs are 26 hours 40 minutes.
-    c.min_validator_withdrawability_delay = 10;
-    c.shard_committee_period = 10;
-    // Ethereum: 8192 epochs, about 36 days. 328 Rapd epochs are 36 days 10 hours.
-    c.epochs_per_slashings_vector = 328;
+    // Ethereum: 256 epochs of 384 seconds, 27 hours 18 minutes.
+    c.min_validator_withdrawability_delay = 12 * 256;
+    c.shard_committee_period = 12 * 256;
+    // Ethereum: 8192 epochs, 36 days 10 hours.
+    c.epochs_per_slashings_vector = 12 * 8192;
     // Ethereum keeps 65536 mixes and 8192 block roots so that old ones can be proven to light
     // clients. The rules themselves only read the mixes of the last three epochs and the block
     // roots of the last two.
@@ -65,17 +66,19 @@ namespace pos
     c.slots_per_historical_root = 4 * c.slots_per_epoch;
 
     c.deposit_start_height = 0;
-    // Ethereum: 16384. Two validators for every slot of an epoch.
-    c.min_genesis_active_validator_count = 64;
+    // Ethereum: 16384. Proof of stake starts once 5 validators have a full stake.
+    c.min_genesis_active_validator_count = 5;
 
     // Ethereum: MIN_DEPOSIT_AMOUNT 1 ETH, MIN_ACTIVATION_BALANCE 32 ETH, MAX_EFFECTIVE_BALANCE_ELECTRA
-    // 2048 ETH, EFFECTIVE_BALANCE_INCREMENT 1 ETH, EJECTION_BALANCE 16 ETH. 2,000,000 coins (the
-    // smallest vote of XCash's delegated proof of stake) stand for 32 ETH.
-    c.effective_balance_increment = 62500 * coin;
-    c.min_deposit_amount = c.effective_balance_increment;
-    c.min_activation_balance = 32 * c.effective_balance_increment;
-    c.max_effective_balance = 2048 * c.effective_balance_increment;
-    c.ejection_balance = 16 * c.effective_balance_increment;
+    // 2048 ETH, EFFECTIVE_BALANCE_INCREMENT 1 ETH, EJECTION_BALANCE 16 ETH. Rapd: the smallest
+    // deposit is 1 coin, a full stake (what a validator needs to become active) 10 coins, the
+    // largest stake 100 coins, and a validator whose balance falls to 5 coins is made to leave.
+    // The effective balance moves in steps of a 32nd of a full stake, as Ethereum's.
+    c.min_deposit_amount = 1 * coin;
+    c.min_activation_balance = 10 * coin;
+    c.max_effective_balance = 100 * coin;
+    c.ejection_balance = 5 * coin;
+    c.effective_balance_increment = c.min_activation_balance / 32;
     c.hysteresis_quotient = 4;
     c.hysteresis_downward_multiplier = 1;
     c.hysteresis_upward_multiplier = 5;
@@ -91,10 +94,10 @@ namespace pos
     // Ethereum: INACTIVITY_SCORE_BIAS 4, INACTIVITY_SCORE_RECOVERY_RATE 16,
     // INACTIVITY_PENALTY_QUOTIENT_BELLATRIX 2^24. The lost share of a balance grows with the square
     // of the number of epochs without finality, so the same loss per day with epochs that are
-    // 25 times as long needs the quotient divided by 625.
+    // 12 times shorter needs the quotient multiplied by 144.
     c.inactivity_score_bias = 4;
     c.inactivity_score_recovery_rate = 16;
-    c.inactivity_penalty_quotient = 26844;
+    c.inactivity_penalty_quotient = 144 * (UINT64_C(1) << 24);
     // Ethereum: MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA 4096, WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA 4096,
     // PROPORTIONAL_SLASHING_MULTIPLIER_BELLATRIX 3
     c.min_slashing_penalty_quotient = 4096;
@@ -102,9 +105,10 @@ namespace pos
     c.proportional_slashing_multiplier = 3;
 
     // Ethereum: MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA 128 ETH, MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT
-    // 256 ETH, CHURN_LIMIT_QUOTIENT 65536, MAX_PENDING_DEPOSITS_PER_EPOCH 16
-    c.min_per_epoch_churn_limit = 4 * c.min_activation_balance;
-    c.max_per_epoch_activation_exit_churn_limit = 8 * c.min_activation_balance;
+    // 256 ETH, CHURN_LIMIT_QUOTIENT 65536, MAX_PENDING_DEPOSITS_PER_EPOCH 16. Rapd: one full stake
+    // may join or leave in an epoch, and as the total stake grows (above 65536 full stakes) up to two.
+    c.min_per_epoch_churn_limit = 1 * c.min_activation_balance;
+    c.max_per_epoch_activation_exit_churn_limit = 2 * c.min_activation_balance;
     c.churn_limit_quotient = 65536;
     c.max_pending_deposits_per_epoch = 16;
 
@@ -117,18 +121,20 @@ namespace pos
     c.max_withdrawals_per_payload = 16;
     c.max_validators_per_withdrawals_sweep = 16384;
     // Not in Ethereum, where a payout turn comes about once in nine days. With far fewer
-    // validators every turn comes within hours: a payout is only made once it is worth an output
-    // (about a day's reward of the smallest stake).
-    c.min_partial_withdrawal = 10000 * coin;
+    // validators every turn comes within seconds: a payout is only made once it is worth an output
+    // (about a day's reward of a full stake: 0.05 coins).
+    c.min_partial_withdrawal = c.min_activation_balance / 200;
 
     // Ethereum: SHUFFLE_ROUND_COUNT 90
     c.shuffle_round_count = 90;
 
-    // Ethereum: PROPOSER_SCORE_BOOST 40, ATTESTATION_DUE_BPS 3333, MAXIMUM_GOSSIP_CLOCK_DISPARITY 500 ms.
-    // A node whose clock is a second or two off still follows a chain of 300 second slots.
+    // Ethereum: PROPOSER_SCORE_BOOST 40, ATTESTATION_DUE_BPS 3333, MAXIMUM_GOSSIP_CLOCK_DISPARITY 500 ms
+    // of a 12 second slot. Rapd: the same share of a 1 second slot. A block or a vote that comes
+    // more than this before its slot starts by this node's clock is not taken: nodes need clocks
+    // that are set by NTP or the like.
     c.proposer_score_boost = 40;
     c.attestation_due_bps = 3333;
-    c.maximum_clock_disparity_ms = 2000;
+    c.maximum_clock_disparity_ms = c.seconds_per_slot * 500 / 12;
     return c;
   }
 
@@ -142,7 +148,10 @@ namespace pos
     c.epochs_per_slashings_vector = 16;
     c.slots_per_historical_root = 4 * c.slots_per_epoch;
     c.min_genesis_active_validator_count = 4;
-    c.min_partial_withdrawal = coin;
+    // A test chain runs for minutes: its validators lose a share of their balances to
+    // inactivity in minutes, and get payouts of a fourth of an epoch's reward.
+    c.inactivity_penalty_quotient = 26844;
+    c.min_partial_withdrawal = 5;
     c.maximum_clock_disparity_ms = 500;
     return c;
   }
@@ -284,6 +293,10 @@ namespace pos
     POS_CONFIG_CHECK(c.reward_denominator >= 1 && c.reward_numerator <= (1 << 20) && c.reward_denominator <= (1 << 20));
     // (the reward of an epoch divides by reward_denominator * seconds_per_year)
     POS_CONFIG_CHECK(c.seconds_per_year >= c.seconds_per_epoch() && c.seconds_per_year <= (UINT64_C(1) << 40));
+    // the unit of the balances' fractions stays below 2^52 ...
+    POS_CONFIG_CHECK(c.reward_denominator <= (UINT64_C(1) << 40) / c.seconds_per_year);
+    // ... and the base reward of the largest stake below 2^64 of them divided by 3584
+    POS_CONFIG_CHECK(c.reward_numerator * c.seconds_per_epoch() <= UINT64_MAX / c.max_effective_balance);
     POS_CONFIG_CHECK(c.max_supply < (UINT64_C(1) << 63));
     // the proposer picker multiplies an effective balance by 65535
     POS_CONFIG_CHECK(c.max_effective_balance <= UINT64_MAX / 65535);

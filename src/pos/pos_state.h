@@ -59,6 +59,21 @@ namespace pos
     }
   };
 
+  // What was slashed in one epoch of the ring of the specification (slashings[epoch %
+  // epochs_per_slashings_vector]). The state lists only the epochs in which it is not 0.
+  struct slashed_amount
+  {
+    uint64_t index;                       // epoch % epochs_per_slashings_vector
+    uint64_t amount;
+
+    bool operator==(const slashed_amount &o) const { return index == o.index && amount == o.amount; }
+
+    BEGIN_SERIALIZE_OBJECT()
+      VARINT_FIELD(index)
+      VARINT_FIELD(amount)
+    END_SERIALIZE()
+  };
+
   // Everything of a state but the validator registry.
   struct state_core
   {
@@ -72,8 +87,15 @@ namespace pos
     uint64_t latest_block_slot;
     std::vector<crypto::hash> block_roots;        // ring: block_roots[slot % slots_per_historical_root]
     std::vector<uint64_t> balances;
+    // Not in Ethereum. Rewards, and the penalties of the same size, are counted exactly: what they
+    // give a balance below one atomic unit is kept here, in units of 1 / config::fraction_denominator().
+    // A balance holds balances[i] + balance_fractions[i] / fraction_denominator(); only whole atomic
+    // units are paid out.
+    std::vector<uint64_t> balance_fractions;
     std::vector<crypto::hash> randao_mixes;       // ring: randao_mixes[epoch % epochs_per_historical_vector]
-    std::vector<uint64_t> slashings;              // ring: slashings[epoch % epochs_per_slashings_vector]
+    // The ring slashings[epoch % epochs_per_slashings_vector] of the specification without its zeros:
+    // sorted by index, every amount above 0. (The ring has 98,304 places on the main network.)
+    std::vector<slashed_amount> slashings;
     std::vector<uint8_t> previous_epoch_participation;
     std::vector<uint8_t> current_epoch_participation;
     uint8_t justification_bits;                   // bit n: the epoch n epochs ago is justified
@@ -104,6 +126,7 @@ namespace pos
       VARINT_FIELD(latest_block_slot)
       FIELD(block_roots)
       FIELD(balances)
+      FIELD(balance_fractions)
       FIELD(randao_mixes)
       FIELD(slashings)
       FIELD(previous_epoch_participation)

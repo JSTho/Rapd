@@ -84,8 +84,11 @@ namespace pos
       s.balances[index] += delta;
     }
 
+    // (a balance that has less than delta loses its fraction of an atomic unit as well)
     void decrease_balance(state &s, uint64_t index, uint64_t delta)
     {
+      if (s.balances[index] < delta)
+        s.balance_fractions[index] = 0;
       s.balances[index] = s.balances[index] > delta ? s.balances[index] - delta : 0;
     }
 
@@ -99,6 +102,32 @@ namespace pos
         amount = room;
       s.balances[index] += amount;
       s.rewards_paid += amount;
+    }
+
+    uint64_t saturate64(const u128 &v)
+    {
+      return v > (u128)UINT64_MAX ? UINT64_MAX : low64(v);
+    }
+
+    // Credits an exact reward, in units of 1 / fraction_denominator(): the whole atomic units
+    // through pay_reward, the rest to the balance's fraction.
+    void pay_exact_reward(state &s, uint64_t index, const u128 &units, const config &c)
+    {
+      const uint64_t d = c.fraction_denominator();
+      const u128 total = (u128)s.balance_fractions[index] + units;
+      s.balance_fractions[index] = low64(total % d);
+      pay_reward(s, index, saturate64(total / d), c);
+    }
+
+    // Takes an exact penalty, in units of 1 / fraction_denominator(), from the balance and its
+    // fraction together; a balance that holds less is left with nothing.
+    void decrease_balance_exact(state &s, uint64_t index, const u128 &units, const config &c)
+    {
+      const uint64_t d = c.fraction_denominator();
+      const u128 held = (u128)s.balances[index] * d + s.balance_fractions[index];
+      const u128 left = held > units ? held - units : 0;
+      s.balances[index] = low64(left / d);
+      s.balance_fractions[index] = low64(left % d);
     }
 
     // a * 3 >= b * 2
@@ -524,9 +553,19 @@ namespace pos
   // Ethereum: effective balance in increments * (increment * BASE_REWARD_FACTOR / sqrt(total active
   // balance)). Rapd: the share of one epoch in a year's reward of reward_numerator / reward_denominator
   // (twice) of the effective balance, whatever the total stake is.
+  // (rounded down; the rules count with get_base_reward_units)
   uint64_t get_base_reward(const state &s, uint64_t index, const config &c)
   {
     return mul_div(s.validators()[index].effective_balance, c.reward_numerator * c.seconds_per_epoch(), c.reward_denominator * c.seconds_per_year);
+  }
+
+  namespace
+  {
+    // The base reward exactly, in units of 1 / fraction_denominator(). (check_config keeps it below 2^76.)
+    u128 get_base_reward_units(const state &s, uint64_t index, const config &c)
+    {
+      return (u128)s.validators()[index].effective_balance * (c.reward_numerator * c.seconds_per_epoch()) * (WEIGHT_DENOMINATOR * (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT));
+    }
   }
 
   uint64_t get_finality_delay(const state &s, const config &c)
@@ -553,7 +592,10 @@ namespace pos
   // Ethereum pays out what a balance holds above 32 or 2048 ETH, depending on the kind of the
   // validator's withdrawal credentials, and what the validator asked for (partial withdrawals).
   // Here the line is the validator's own staked amount, and there are no requests: what a balance
-  // holds above the stake leaves by itself once it is worth a payout (min_partial_withdrawal).
+  // holds above the stake leaves by itself once it is worth a payout (min_partial_withdrawal). (The
+  // line is the staked amount itself, not that amount in whole balance increments: a deposit that is
+  // not a whole number of increments keeps all of its coins, and a validator that adds the rest of
+  // a full stake later has it.)
   std::vector<withdrawal> get_expected_withdrawals(const state &s, const config &c)
   {
     std::vector<withdrawal> withdrawals;
@@ -574,8 +616,8 @@ namespace pos
       uint64_t amount = 0;
       if (v.withdrawable_epoch <= epoch && balance > 0)
         amount = balance;                                   // is_fully_withdrawable_validator
-      else if (v.effective_balance == max_effective_balance && balance > max_effective_balance && balance - max_effective_balance >= c.min_partial_withdrawal)
-        amount = balance - max_effective_balance;           // is_partially_withdrawable_validator
+      else if (v.effective_balance == max_effective_balance && balance > v.staked && balance - v.staked >= c.min_partial_withdrawal)
+        amount = balance - v.staked;                        // is_partially_withdrawable_validator
       if (amount > 0)
       {
         withdrawal w;
@@ -616,10 +658,17 @@ namespace pos
     if (!::serialization::parse_binary(blob, s))
       return false;
     const size_t n = s.validators().size();
-    if (s.balances.size() != n || s.previous_epoch_participation.size() != n || s.current_epoch_participation.size() != n || s.inactivity_scores.size() != n)
+    if (s.balances.size() != n || s.balance_fractions.size() != n || s.previous_epoch_participation.size() != n || s.current_epoch_participation.size() != n || s.inactivity_scores.size() != n)
       return false;
-    if (s.block_roots.size() != c.slots_per_historical_root || s.randao_mixes.size() != c.epochs_per_historical_vector || s.slashings.size() != c.epochs_per_slashings_vector)
+    const uint64_t d = c.fraction_denominator();
+    for (uint64_t f: s.balance_fractions)
+      if (f >= d)
+        return false;
+    if (s.block_roots.size() != c.slots_per_historical_root || s.randao_mixes.size() != c.epochs_per_historical_vector)
       return false;
+    for (size_t i = 0; i < s.slashings.size(); ++i)
+      if (s.slashings[i].index >= c.epochs_per_slashings_vector || s.slashings[i].amount == 0 || (i > 0 && s.slashings[i - 1].index >= s.slashings[i].index))
+        return false;
     if (s.proposer_lookahead.size() != (c.min_seed_lookahead + 1) * c.slots_per_epoch)
       return false;
     if (s.justification_bits >> JUSTIFICATION_BITS_LENGTH)
@@ -670,6 +719,23 @@ namespace pos
       v.withdrawable_epoch = v.exit_epoch + c.min_validator_withdrawability_delay;
     }
 
+    // slashings[index] += amount of the specification
+    void add_slashed_amount(state &s, uint64_t index, uint64_t amount)
+    {
+      if (amount == 0)
+        return;
+      const auto it = std::lower_bound(s.slashings.begin(), s.slashings.end(), index, [](const slashed_amount &a, uint64_t i) { return a.index < i; });
+      if (it != s.slashings.end() && it->index == index)
+      {
+        it->amount += amount;
+        return;
+      }
+      slashed_amount e;
+      e.index = index;
+      e.amount = amount;
+      s.slashings.insert(it, e);
+    }
+
     void slash_validator(state &s, uint64_t slashed_index, const config &c)
     {
       const uint64_t epoch = s.current_epoch(c);
@@ -677,7 +743,7 @@ namespace pos
       validator &v = s.validators_mut()[slashed_index];
       v.slashed = true;
       v.withdrawable_epoch = std::max(v.withdrawable_epoch, epoch + c.epochs_per_slashings_vector);
-      s.slashings[epoch % c.epochs_per_slashings_vector] += v.effective_balance;
+      add_slashed_amount(s, epoch % c.epochs_per_slashings_vector, v.effective_balance);
       const uint64_t slashing_penalty = v.effective_balance / c.min_slashing_penalty_quotient;
       decrease_balance(s, slashed_index, slashing_penalty);
 
@@ -782,13 +848,16 @@ namespace pos
       const std::vector<validator> &validators = s.validators();
       const size_t n = validators.size();
       // none of the payments below changes an effective balance, a flag or an epoch of a validator
-      std::vector<uint64_t> base_rewards(n, 0);
+      // (Rapd counts the parts exactly: Ethereum rounds each one down to a gwei, which would take
+      // a tenth of the reward of a full stake of 10 coins, whose base reward is about 20 atomic
+      // units an epoch.)
+      std::vector<u128> base_rewards(n, 0);
       std::vector<uint8_t> eligible(n, 0);
       for (size_t index = 0; index < n; ++index)
       {
         eligible[index] = is_eligible(validators[index], previous_epoch);
         if (eligible[index])
-          base_rewards[index] = get_base_reward(s, index, c);
+          base_rewards[index] = get_base_reward_units(s, index, c);
       }
       for (unsigned flag_index = 0; flag_index < PARTICIPATION_FLAG_COUNT; ++flag_index)
       {
@@ -797,11 +866,11 @@ namespace pos
         {
           if (!eligible[index])
             continue;
-          const uint64_t part = base_rewards[index] * weight / WEIGHT_DENOMINATOR;
+          const u128 part = base_rewards[index] * weight / WEIGHT_DENOMINATOR;
           if (is_unslashed_participating(validators[index], s.previous_epoch_participation[index], flag_index, previous_epoch))
-            pay_reward(s, index, part, c);
+            pay_exact_reward(s, index, part, c);
           else if (flag_index != TIMELY_HEAD_FLAG_INDEX)
-            decrease_balance(s, index, part);
+            decrease_balance_exact(s, index, part, c);
         }
       }
       // get_inactivity_penalty_deltas
@@ -811,10 +880,18 @@ namespace pos
           continue;
         if (is_unslashed_participating(validators[index], s.previous_epoch_participation[index], TIMELY_TARGET_FLAG_INDEX, previous_epoch))
           continue;
+        // (counted in units of 1 / fraction_denominator() as well, rounded down in those units)
         const u128 penalty_numerator = (u128)validators[index].effective_balance * s.inactivity_scores[index];
         const uint64_t penalty_denominator = c.inactivity_score_bias * c.inactivity_penalty_quotient;
-        const u128 penalty = penalty_numerator / penalty_denominator;
-        decrease_balance(s, index, penalty > (u128)UINT64_MAX ? UINT64_MAX : low64(penalty));
+        const u128 whole = penalty_numerator / penalty_denominator;
+        if (whole > (u128)s.balances[index])
+        {
+          decrease_balance(s, index, UINT64_MAX);
+          continue;
+        }
+        const uint64_t d = c.fraction_denominator();
+        const u128 rest = penalty_numerator % penalty_denominator;     // < 2^60
+        decrease_balance_exact(s, index, whole * d + rest * d / penalty_denominator, c);
       }
     }
 
@@ -849,8 +926,8 @@ namespace pos
       const uint64_t epoch = s.current_epoch(c);
       const uint64_t total_balance = get_total_active_balance(s, c);
       u128 slashings_sum = 0;
-      for (uint64_t v: s.slashings)
-        slashings_sum += v;
+      for (const slashed_amount &v: s.slashings)
+        slashings_sum += v.amount;
       const u128 adjusted = std::min<u128>(slashings_sum * c.proportional_slashing_multiplier, (u128)total_balance);
       const uint64_t adjusted_total_slashing_balance = low64(adjusted);
       const uint64_t increment = c.effective_balance_increment;  // Factored out from total balance to avoid uint64 overflow
@@ -877,6 +954,7 @@ namespace pos
       v.effective_balance = std::min(amount - amount % c.effective_balance_increment, v.max_effective_balance(c));
       s.validators_mut().push_back(v);
       s.balances.push_back(amount);
+      s.balance_fractions.push_back(0);
       s.previous_epoch_participation.push_back(0);
       s.current_epoch_participation.push_back(0);
       s.inactivity_scores.push_back(0);
@@ -1021,7 +1099,10 @@ namespace pos
     {
       const uint64_t next_epoch = s.current_epoch(c) + 1;
       // Reset slashings
-      s.slashings[next_epoch % c.epochs_per_slashings_vector] = 0;
+      const uint64_t index = next_epoch % c.epochs_per_slashings_vector;
+      const auto it = std::lower_bound(s.slashings.begin(), s.slashings.end(), index, [](const slashed_amount &a, uint64_t i) { return a.index < i; });
+      if (it != s.slashings.end() && it->index == index)
+        s.slashings.erase(it);
     }
 
     void process_randao_mixes_reset(state &s, const config &c)
@@ -1403,7 +1484,9 @@ namespace pos
 
     // Update epoch participation flags
     std::vector<uint8_t> &epoch_participation = a.data.target.epoch == s.current_epoch(c) ? s.current_epoch_participation : s.previous_epoch_participation;
-    uint64_t proposer_reward_numerator = 0;
+    // (exact, as the rewards of the attesters: the base reward in units of 1 / fraction_denominator()
+    // is a multiple of the proposer reward denominator)
+    u128 proposer_reward_numerator = 0;
     for (uint64_t index: attesting_indices)
     {
       for (unsigned flag_index = 0; flag_index < PARTICIPATION_FLAG_COUNT; ++flag_index)
@@ -1411,15 +1494,14 @@ namespace pos
         if (flags[flag_index] && !has_flag(epoch_participation[index], flag_index))
         {
           epoch_participation[index] |= (uint8_t)(1u << flag_index);
-          proposer_reward_numerator += get_base_reward(s, index, c) * PARTICIPATION_FLAG_WEIGHTS[flag_index];
+          proposer_reward_numerator += get_base_reward_units(s, index, c) * PARTICIPATION_FLAG_WEIGHTS[flag_index];
         }
       }
     }
 
     // Reward proposer
     const uint64_t proposer_reward_denominator = (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT) * WEIGHT_DENOMINATOR / PROPOSER_WEIGHT;
-    const uint64_t proposer_reward = proposer_reward_numerator / proposer_reward_denominator;
-    pay_reward(s, proposer_index, proposer_reward, c);
+    pay_exact_reward(s, proposer_index, proposer_reward_numerator / proposer_reward_denominator, c);
     return true;
   }
 
@@ -1606,7 +1688,7 @@ namespace pos
     s.latest_block_slot = GENESIS_SLOT;
     s.block_roots.assign(c.slots_per_historical_root, crypto::null_hash);
     s.randao_mixes.assign(c.epochs_per_historical_vector, genesis_root);
-    s.slashings.assign(c.epochs_per_slashings_vector, 0);
+    s.slashings.clear();
     apply_genesis_deposits(s, deposits, c);
     // initialize_proposer_lookahead
     s.proposer_lookahead.clear();

@@ -313,10 +313,44 @@ namespace
     return (boost::multiprecision::uint128_t(a) * b / divisor).convert_to<uint64_t>();
   }
 
-  // what the reward rule gives a validator with this effective balance for one epoch of full duty
+  // what the reward rule gives a validator with this effective balance for one epoch of full duty,
+  // rounded down to an atomic unit
   uint64_t base_reward(const pos::config &c, uint64_t effective_balance)
   {
     return share_of(effective_balance, c.reward_numerator * c.seconds_per_epoch(), c.reward_denominator * c.seconds_per_year);
+  }
+
+  typedef boost::multiprecision::uint128_t u128;
+
+  // the same exactly, in units of 1 / fraction_denominator(), as the rules count it
+  u128 base_units(const pos::config &c, uint64_t effective_balance)
+  {
+    return u128(effective_balance) * (c.reward_numerator * c.seconds_per_epoch()) * (pos::WEIGHT_DENOMINATOR * (pos::WEIGHT_DENOMINATOR - pos::PROPOSER_WEIGHT));
+  }
+
+  // a validator's balance with its fraction of an atomic unit, in units of 1 / fraction_denominator()
+  u128 held(const pos::state &s, uint64_t index, const pos::config &c)
+  {
+    return u128(s.balances[index]) * c.fraction_denominator() + s.balance_fractions[index];
+  }
+
+  // Every reward credited so far, in units of 1 / fraction_denominator(): the whole atomic units
+  // and the fractions that are still below one. (As long as no penalty has been taken.)
+  u128 exact_rewards(const pos::state &s, const pos::config &c)
+  {
+    u128 sum = u128(s.rewards_paid) * c.fraction_denominator();
+    for (uint64_t f: s.balance_fractions)
+      sum += f;
+    return sum;
+  }
+
+  // slashings[index] of the specification
+  uint64_t slashed_in(const pos::state &s, uint64_t index)
+  {
+    for (const pos::slashed_amount &e: s.slashings)
+      if (e.index == index)
+        return e.amount;
+    return 0;
   }
 }
 
@@ -329,9 +363,30 @@ TEST(pos_config, presets_are_consistent)
   const pos::config c = pos::mainnet_config();
   // off until a start height is set
   ASSERT_FALSE(c.enabled());
-  ASSERT_EQ(c.seconds_per_slot, 300);
-  ASSERT_EQ(c.seconds_per_epoch(), 300 * 32);
+  ASSERT_EQ(c.seconds_per_slot, 1);
+  ASSERT_EQ(c.seconds_per_epoch(), 32);
   ASSERT_EQ(c.epoch_at_slot(63), 1);
+  // the numbers that were asked for
+  ASSERT_EQ(c.min_activation_balance, 10 * COIN);
+  ASSERT_EQ(c.min_deposit_amount, 1 * COIN);
+  ASSERT_EQ(c.max_effective_balance, 100 * COIN);
+  ASSERT_EQ(c.ejection_balance, 5 * COIN);
+  ASSERT_EQ(c.min_genesis_active_validator_count, 5);
+  ASSERT_EQ(c.min_per_epoch_churn_limit, 1 * c.min_activation_balance);
+  ASSERT_EQ(c.max_per_epoch_activation_exit_churn_limit, 2 * c.min_activation_balance);
+  // a full stake is 32 increments, as in Ethereum, and so are the other amounts as many as there
+  ASSERT_EQ(c.min_activation_balance / c.effective_balance_increment, 32);
+  ASSERT_EQ(c.max_effective_balance / c.effective_balance_increment, 320);
+  ASSERT_EQ(c.ejection_balance / c.effective_balance_increment, 16);
+  // what Ethereum means as hours and days stays so: 27 hours 18 minutes, 36 days 10 hours
+  ASSERT_EQ(c.min_validator_withdrawability_delay * c.seconds_per_epoch(), 256 * 384);
+  ASSERT_EQ(c.shard_committee_period * c.seconds_per_epoch(), 256 * 384);
+  ASSERT_EQ(c.epochs_per_slashings_vector * c.seconds_per_epoch(), 8192 * 384);
+  // the same leak per day: the quotient grows with the square of the number of epochs in a day
+  ASSERT_EQ(c.inactivity_penalty_quotient, UINT64_C(16777216) * 144);
+  // a day's reward of a full stake is the smallest payout, and Ethereum's share of a slot is the clock difference that is allowed
+  ASSERT_EQ(c.min_partial_withdrawal, COIN / 20);
+  ASSERT_EQ(c.maximum_clock_disparity_ms, 41);
   ASSERT_EQ(c.start_slot_at_epoch(3), 96);
   ASSERT_EQ(c.activation_exit_epoch(10), 15);
   // the four parts of the reward add up to the whole
@@ -373,13 +428,20 @@ TEST(pos_config, yearly_reward_is_twice_the_stake)
 {
   for (const pos::config &c: {pos::mainnet_config(), pos::test_config()})
   {
-    const uint64_t stake = c.min_activation_balance;
-    const uint64_t per_epoch = base_reward(c, stake);
-    const double epochs_per_year = (double)c.seconds_per_year / (double)c.seconds_per_epoch();
-    const double yearly = (double)per_epoch * epochs_per_year;
-    ASSERT_NEAR(yearly / (double)stake, 2.0, 0.0001);
-    ASSERT_LE(yearly, 2.0 * (double)stake);
+    // a year is a whole number of epochs, and their base rewards add up to twice the stake, exactly
+    ASSERT_EQ(c.seconds_per_year % c.seconds_per_epoch(), 0);
+    const uint64_t epochs_per_year = c.seconds_per_year / c.seconds_per_epoch();
+    for (const uint64_t stake: {c.min_activation_balance, c.min_activation_balance + c.effective_balance_increment, c.max_effective_balance})
+      ASSERT_EQ(base_units(c, stake) * epochs_per_year, u128(stake) * c.reward_numerator * (c.fraction_denominator() / c.reward_denominator));
+    // and each of its parts is a whole number of the fraction's units
+    ASSERT_EQ(c.fraction_denominator() % c.reward_denominator, 0);
+    ASSERT_EQ(base_units(c, 1) % (pos::WEIGHT_DENOMINATOR * (pos::WEIGHT_DENOMINATOR - pos::PROPOSER_WEIGHT) / pos::PROPOSER_WEIGHT), 0);
   }
+  // Rounded down to atomic units every epoch, the reward of a full stake (20.28 units an epoch)
+  // would be less than 1.98 times the stake in a year.
+  const pos::config c = pos::mainnet_config();
+  ASSERT_EQ(base_reward(c, c.min_activation_balance), 20);
+  ASSERT_LT(20.0 * (double)(c.seconds_per_year / c.seconds_per_epoch()), 1.98 * (double)c.min_activation_balance);
 }
 
 //---------------------------------------------------------------------------
@@ -567,7 +629,9 @@ TEST(pos_shuffle, known_answers)
 
 TEST(pos_shuffle, proposers_known_answers)
 {
-  const pos::config c = pos::test_config();
+  // (the answers are the specification's, worked out with its largest stake of 2048 increments)
+  pos::config c = pos::test_config();
+  c.max_effective_balance = 2048 * c.effective_balance_increment;
   for (const pos_proposer_vector &v: pos_proposer_vectors)
   {
     pos::state s;
@@ -694,8 +758,8 @@ TEST(pos_state, full_participation_finalizes_and_pays_twice_the_stake_per_year)
   const pos::config &c = sim.c;
   sim.start(16, c.min_activation_balance);
   const uint64_t stake = c.min_activation_balance;
-  const uint64_t base = base_reward(c, stake);
-  ASSERT_EQ(pos::get_base_reward(sim.head, 0, c), base);
+  const uint64_t base = base_reward(c, stake) + 1;
+  ASSERT_EQ(pos::get_base_reward(sim.head, 0, c), base - 1);
 
   ASSERT_TRUE(sim.run_to_end_of_epoch(5)) << sim.err;
   ASSERT_EQ(sim.empty_slots, 0);
@@ -707,18 +771,18 @@ TEST(pos_state, full_participation_finalizes_and_pays_twice_the_stake_per_year)
   ASSERT_EQ(sim.head.current_justified_checkpoint.root, root);
 
   // one more epoch, measured
-  const uint64_t paid_before = sim.head.rewards_paid;
+  const u128 paid_before = exact_rewards(sim.head, c);
   ASSERT_TRUE(sim.run_to_end_of_epoch(6)) << sim.err;
   ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 4);
-  const uint64_t paid = sim.head.rewards_paid - paid_before;
-  // attesters: the three parts of the base reward, each rounded down; proposers: an eighth of
-  // what the votes in their blocks earn (two voters per slot)
-  const uint64_t attester = base * 14 / 64 + base * 28 / 64 + base * 14 / 64;
-  const uint64_t proposer = 2 * base * 56 / 448;
-  ASSERT_EQ(paid, 16 * attester + c.slots_per_epoch * proposer);
+  const u128 paid = exact_rewards(sim.head, c) - paid_before;
+  // attesters: the three parts of the base reward; proposers: an eighth of what the votes in their
+  // blocks earn (two voters per slot). Every vote is in a block in time, so the epoch pays each
+  // validator one base reward, to the fraction of an atomic unit.
+  const u128 exact_base = base_units(c, stake);
+  ASSERT_EQ(paid, 16 * exact_base * 56 / 64 + c.slots_per_epoch * 2 * exact_base * 8 / 64);
+  ASSERT_EQ(paid, 16 * exact_base);
   // which is the yearly rate that was asked for
-  const double epochs_per_year = (double)c.seconds_per_year / (double)c.seconds_per_epoch();
-  ASSERT_NEAR((double)paid * epochs_per_year / (16.0 * (double)stake), 2.0, 0.0001);
+  ASSERT_EQ(paid * (c.seconds_per_year / c.seconds_per_epoch()), u128(16) * stake * 2 * c.fraction_denominator());
 
   // no coin is lost or made on the way: balances and payouts are the deposits and the rewards
   ASSERT_EQ(sim.total_balance(sim.head) + sim.total_withdrawn(), 16 * stake + sim.head.rewards_paid);
@@ -744,84 +808,106 @@ TEST(pos_state, full_participation_finalizes_and_pays_twice_the_stake_per_year)
   ASSERT_EQ(sim.head.next_withdrawal_index, next_index);
 }
 
-// The same under the rules of the main network: 64 validators with the smallest full stake,
-// slots of 300 seconds, 32 of them per epoch.
+// The same under the rules of the main network: the 5 validators it starts with, each with a full
+// stake of 10 coins, slots of 1 second, 32 of them per epoch.
 TEST(pos_state, mainnet_rules_finalize_and_pay_twice_the_stake_per_year)
 {
-  simulation sim(64, true, pos::mainnet_config());
+  simulation sim(5, true, pos::mainnet_config());
   const pos::config &c = sim.c;
-  ASSERT_EQ(c.min_genesis_active_validator_count, 64);
+  ASSERT_EQ(c.min_genesis_active_validator_count, 5);
   ASSERT_EQ(c.slots_per_epoch, 32);
   const uint64_t stake = c.min_activation_balance;
-  ASSERT_EQ(stake, UINT64_C(2000000000000));                 // 2,000,000 coins
-  sim.start(64, stake);
-  // 2,000,000 coins x 2 x 9,600 s / 31,557,600 s, rounded down: 1,216.822572 coins per epoch
-  const uint64_t base = base_reward(c, stake);
-  ASSERT_EQ(base, UINT64_C(1216822572));
-  ASSERT_EQ(pos::get_base_reward(sim.head, 0, c), base);
+  ASSERT_EQ(stake, UINT64_C(10000000));                 // 10 coins
+  sim.start(5, stake);
+  ASSERT_EQ(pos::get_active_validator_indices(sim.head, 0).size(), 5);
+  // 10 coins x 2 x 32 s / 31,557,600 s: 20.28 atomic units per epoch, counted exactly
+  ASSERT_EQ(base_reward(c, stake), 20);
+  const u128 base = base_units(c, stake);
+  ASSERT_EQ(base, u128(stake) * 2 * 32 * 3584);
+  ASSERT_EQ(c.fraction_denominator(), UINT64_C(31557600) * 3584);
 
   ASSERT_TRUE(sim.run_to_end_of_epoch(5)) << sim.err;
   ASSERT_EQ(sim.empty_slots, 0);
   ASSERT_EQ(sim.head.current_justified_checkpoint.epoch, 4);
   ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 3);
 
-  // one more epoch, measured: two voters per slot here too
-  const uint64_t paid_before = sim.head.rewards_paid;
+  // one more epoch, measured: one vote per validator in five of the 32 slots, each in the next block
+  const u128 paid_before = exact_rewards(sim.head, c);
   ASSERT_TRUE(sim.run_to_end_of_epoch(6)) << sim.err;
   ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 4);
-  const uint64_t paid = sim.head.rewards_paid - paid_before;
-  const uint64_t attester = base * 14 / 64 + base * 28 / 64 + base * 14 / 64;
-  const uint64_t proposer = 2 * base * 56 / 448;
-  ASSERT_EQ(paid, 64 * attester + c.slots_per_epoch * proposer);
-  const double epochs_per_year = (double)c.seconds_per_year / (double)c.seconds_per_epoch();
-  ASSERT_NEAR((double)paid * epochs_per_year / (64.0 * (double)stake), 2.0, 0.0001);
-  // nothing has been paid out yet: seven epochs earn less than the smallest payout of 10,000 coins
-  ASSERT_EQ(c.min_partial_withdrawal, UINT64_C(10000000000));
+  const u128 paid = exact_rewards(sim.head, c) - paid_before;
+  ASSERT_EQ(paid, 5 * base);
+  ASSERT_EQ(paid * (c.seconds_per_year / c.seconds_per_epoch()), u128(5) * stake * 2 * c.fraction_denominator());
+  // nothing has been paid out yet: the smallest payout is 0.05 coins, about a day's reward
+  ASSERT_EQ(c.min_partial_withdrawal, UINT64_C(50000));
   ASSERT_EQ(sim.total_withdrawn(), 0);
-
-  // six epochs later every validator has had its first payout, and no coin is lost or made
-  ASSERT_TRUE(sim.run_to_end_of_epoch(12)) << sim.err;
-  ASSERT_EQ(sim.empty_slots, 0);
-  ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 10);
-  ASSERT_EQ(sim.total_balance(sim.head) + sim.total_withdrawn(), 64 * stake + sim.head.rewards_paid);
-  for (size_t i = 0; i < 64; ++i)
+  ASSERT_EQ(sim.total_balance(sim.head), 5 * stake + sim.head.rewards_paid);
+  for (size_t i = 0; i < 5; ++i)
   {
     ASSERT_EQ(sim.head.validators()[i].effective_balance, stake);
     ASSERT_EQ(sim.head.validators()[i].staked, stake);
     ASSERT_GE(sim.head.balances[i], stake);
-    ASSERT_GE(sim.withdrawn[i], c.min_partial_withdrawal);
     ASSERT_EQ(sim.head.inactivity_scores[i], 0);
   }
+}
+
+// The first payout under the rules of the main network comes after a day: no signatures here, the
+// run is a day of slots.
+TEST(pos_state, mainnet_rules_the_first_payout_comes_after_a_day)
+{
+  simulation sim(5, false, pos::mainnet_config());
+  const pos::config &c = sim.c;
+  const uint64_t stake = c.min_activation_balance;
+  sim.start(5, stake);
+  const u128 base = base_units(c, stake);
+  // 0.05 coins at 20.28 atomic units an epoch: 2,466 epochs, 21 hours 55 minutes
+  const uint64_t epochs = (c.min_partial_withdrawal * c.seconds_per_year + 2 * stake * c.seconds_per_epoch() - 1) / (2 * stake * c.seconds_per_epoch());
+  ASSERT_EQ(epochs, 2466);
+  uint64_t e = 0;
+  while (sim.total_withdrawn() == 0 && e < epochs + 40)
+    ASSERT_TRUE(sim.run_to_end_of_epoch(++e)) << sim.err;
+  ASSERT_EQ(sim.empty_slots, 0);
+  ASSERT_EQ(sim.head.finalized_checkpoint.epoch + 2, e);
+  // who proposes how often is a matter of chance: the first payout comes within a few epochs of it
+  ASSERT_GE(e, epochs - 60);
+  ASSERT_LE(e, epochs + 2);
+  // The rewards to the fraction of an atomic unit: by the end of epoch e the attesters have been
+  // paid for epochs 0 to e - 2, and the votes of every slot that had one but the last are in blocks.
+  ASSERT_EQ(exact_rewards(sim.head, c), u128(e - 1) * 5 * base * 56 / 64 + u128(5 * (e + 1) - 1) * base * 8 / 64);
+  ASSERT_EQ(sim.total_balance(sim.head) + sim.total_withdrawn(), 5 * stake + sim.head.rewards_paid);
   for (const sim_block &b: sim.blocks)
     for (const pos::withdrawal &w: b.withdrawals)
     {
       ASSERT_TRUE(w.address == sim.address(w.validator_index));
       ASSERT_GE(w.amount, c.min_partial_withdrawal);
+      ASSERT_LT(w.amount, c.min_partial_withdrawal + 2 * base_reward(c, stake));
     }
+  for (size_t i = 0; i < 5; ++i)
+  {
+    ASSERT_GE(sim.head.balances[i], stake);
+    ASSERT_LT(sim.head.balances[i], stake + c.min_partial_withdrawal);
+  }
 }
 
-// The rules of the main network with one validator at the largest stake (128,000,000 coins, 64
-// times the smallest) among 63 at the smallest: it holds half of all stake, and the amounts
-// stay exact.
+// The rules of the main network with one validator at the largest stake (100 coins, ten times a
+// full stake) among ten with a full stake: it holds half of all stake, and the amounts stay exact.
 TEST(pos_state, mainnet_rules_with_a_validator_at_the_largest_stake)
 {
-  simulation sim(64, true, pos::mainnet_config());
+  simulation sim(11, true, pos::mainnet_config());
   const pos::config &c = sim.c;
   const uint64_t small = c.min_activation_balance, large = c.max_effective_balance;
-  ASSERT_EQ(large, UINT64_C(128000000000000));
+  ASSERT_EQ(large, UINT64_C(100000000));
   const size_t big = 7;
   std::vector<pos::deposit> deposits;
-  for (size_t i = 0; i < 64; ++i)
+  for (size_t i = 0; i < 11; ++i)
     deposits.push_back(sim.make_deposit(i, i == big ? large : small));
   sim.start(deposits);
-  const uint64_t total_stake = 63 * small + large;
+  const uint64_t total_stake = 10 * small + large;
   ASSERT_EQ(sim.head.validators()[big].effective_balance, large);
   ASSERT_EQ(sim.head.validators()[big].staked, large);
-  // 77,876.644611 coins per epoch for the large one
-  const uint64_t base_small = base_reward(c, small), base_large = base_reward(c, large);
-  ASSERT_EQ(base_large, UINT64_C(77876644611));
-  ASSERT_EQ(pos::get_base_reward(sim.head, big, c), base_large);
-  ASSERT_EQ(pos::get_base_reward(sim.head, big == 0 ? 1 : 0, c), base_small);
+  // 202.80 atomic units per epoch for the large one, ten times the base reward of a full stake
+  ASSERT_EQ(base_reward(c, large), 202);
+  ASSERT_EQ(base_units(c, large), 10 * base_units(c, small));
 
   ASSERT_TRUE(sim.run_to_end_of_epoch(4)) << sim.err;
   ASSERT_EQ(sim.empty_slots, 0);
@@ -829,42 +915,40 @@ TEST(pos_state, mainnet_rules_with_a_validator_at_the_largest_stake)
   ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 2);
 
   // one more epoch, measured. Every validator votes once and every vote is in a block in time,
-  // so the epoch pays the sum of the base rewards, less what the divisions round down: at most 3
-  // units per voter and 1 per block.
-  const uint64_t paid_before = sim.head.rewards_paid;
+  // so the epoch pays the sum of the base rewards, exactly.
+  const u128 paid_before = exact_rewards(sim.head, c);
+  const u128 big_before = held(sim.head, big, c);
   ASSERT_TRUE(sim.run_to_end_of_epoch(5)) << sim.err;
   ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 3);
-  const uint64_t paid = sim.head.rewards_paid - paid_before;
-  const uint64_t sum_of_base = 63 * base_small + base_large;
-  ASSERT_LE(paid, sum_of_base);
-  ASSERT_GE(paid + 3 * 64 + c.slots_per_epoch, sum_of_base);
-  const double epochs_per_year = (double)c.seconds_per_year / (double)c.seconds_per_epoch();
-  ASSERT_NEAR((double)paid * epochs_per_year / (double)total_stake, 2.0, 0.0001);
-
-  // the large validator earns more than the smallest payout in every epoch, so it is paid out
-  // again and again and its balance stays near its stake; no coin is lost or made
-  ASSERT_EQ(sim.total_balance(sim.head) + sim.total_withdrawn(), total_stake + sim.head.rewards_paid);
-  ASSERT_EQ(sim.head.validators()[big].effective_balance, large);
-  ASSERT_GE(sim.head.balances[big], large);
-  ASSERT_LT(sim.head.balances[big] - large, 3 * base_large);
-  ASSERT_GE(sim.withdrawn[big], 3 * (base_large * 56 / 64 - 3));
-  uint64_t large_payouts = 0;
+  const u128 paid = exact_rewards(sim.head, c) - paid_before;
+  ASSERT_EQ(paid, 10 * base_units(c, small) + base_units(c, large));
+  ASSERT_EQ(paid * (c.seconds_per_year / c.seconds_per_epoch()), u128(total_stake) * 2 * c.fraction_denominator());
+  // the large validator: its own vote of epoch 3, and an eighth of what the votes earn that are in
+  // the blocks it proposed
+  u128 proposer_part = 0;
+  size_t blocks_of_big = 0;
   for (const sim_block &b: sim.blocks)
-    for (const pos::withdrawal &w: b.withdrawals)
+  {
+    if (b.info.slot < c.start_slot_at_epoch(5) || b.info.slot >= c.start_slot_at_epoch(6) || b.info.proposer_index != big)
+      continue;
+    ++blocks_of_big;
+    for (const pos::attestation &a: b.body->attestations)
     {
-      ASSERT_TRUE(w.address == sim.address(w.validator_index));
-      ASSERT_GE(w.amount, c.min_partial_withdrawal);
-      if (w.validator_index == big)
-        ++large_payouts;
+      std::vector<uint64_t> voters;
+      ASSERT_TRUE(pos::get_attesting_indices(sim.head, a, c, voters));
+      for (uint64_t v: voters)
+        proposer_part += base_units(c, v == big ? large : small) * 8 / 64;
     }
-  ASSERT_GE(large_payouts, 3);
-  for (size_t i = 0; i < 64; ++i)
+  }
+  ASSERT_GT(blocks_of_big, 0);
+  ASSERT_EQ(held(sim.head, big, c) - big_before, base_units(c, large) * 56 / 64 + proposer_part);
+  // no coin is lost or made, and nothing is paid out yet
+  ASSERT_EQ(sim.total_withdrawn(), 0);
+  ASSERT_EQ(sim.total_balance(sim.head), total_stake + sim.head.rewards_paid);
+  for (size_t i = 0; i < 11; ++i)
   {
     ASSERT_EQ(sim.head.inactivity_scores[i], 0);
-    if (i != big)
-    {
-      ASSERT_EQ(sim.head.validators()[i].effective_balance, small);
-    }
+    ASSERT_EQ(sim.head.validators()[i].effective_balance, i == big ? large : small);
   }
 }
 
@@ -876,42 +960,35 @@ TEST(pos_state, a_quarter_offline_still_finalizes_and_the_offline_lose)
   sim.start(16, c.min_activation_balance, online);
   ASSERT_TRUE(sim.run_to_end_of_epoch(6, online)) << sim.err;
   ASSERT_GT(sim.empty_slots, 0);
-  // with empty slots an epoch is often justified one epoch later than with every vote in time
-  ASSERT_GE(sim.head.finalized_checkpoint.epoch, 3);
+  // With empty slots an epoch is often justified one epoch later than with every vote in time.
+  // The state of the last slot of epoch 6 has the end of epoch 5 behind it: with every epoch
+  // justified late, epoch 2 is final then.
+  ASSERT_GE(sim.head.finalized_checkpoint.epoch, 2);
   const uint64_t stake = c.min_activation_balance;
-  const uint64_t base = base_reward(c, stake);
-  std::vector<uint64_t> before = sim.head.balances;
-  const uint64_t paid_before = sim.head.rewards_paid;
+  const u128 base = base_units(c, stake);
+  const u128 d = c.fraction_denominator();
+  const pos::state before = sim.head;
   const std::map<uint64_t, uint64_t> withdrawn_before = sim.withdrawn;
   ASSERT_TRUE(sim.run_to_end_of_epoch(7, online)) << sim.err;
-  uint64_t burned = 0;
   for (size_t i = 0; i < 16; ++i)
   {
+    const uint64_t out = sim.withdrawn[i] - (withdrawn_before.count(i) ? withdrawn_before.at(i) : 0);
     if (online(i))
     {
-      ASSERT_GE(sim.head.balances[i] + sim.withdrawn[i], before[i] + (withdrawn_before.count(i) ? withdrawn_before.at(i) : 0));
+      // Earned in parts of an eighth of the base reward (448ths of it for the proposer's parts),
+      // less the source part where a vote had to wait for a block longer than allowed.
+      const u128 now = held(sim.head, i, c) + u128(out) * d, then = held(before, i, c);
+      ASSERT_GE(now, then);
+      ASSERT_EQ((now - then) % (base / 448), 0);
       continue;
     }
     // a missed source vote and a missed target vote cost what they would have earned; a missed head vote costs nothing
-    const uint64_t penalty = base * 14 / 64 + base * 28 / 64;
-    ASSERT_EQ(sim.head.balances[i], before[i] - penalty);
-    ASSERT_EQ(sim.withdrawn.count(i), 0);
+    ASSERT_EQ(held(sim.head, i, c), held(before, i, c) - base * 14 / 64 - base * 28 / 64);
+    ASSERT_EQ(out, 0);
     // outside a leak the score that drives the inactivity penalty does not build up
     ASSERT_EQ(sim.head.inactivity_scores[i], 0);
-    burned += penalty;
   }
-  uint64_t balance_before = 0;
-  for (uint64_t b: before)
-    balance_before += b;
-  uint64_t withdrawn_delta = sim.total_withdrawn();
-  for (const auto &w: withdrawn_before)
-    withdrawn_delta -= w.second;
-  // what else is missing are source parts of online validators whose votes had to wait for a block
-  const uint64_t expected = balance_before + (sim.head.rewards_paid - paid_before) - burned;
-  const uint64_t actual = sim.total_balance(sim.head) + withdrawn_delta;
-  ASSERT_GE(expected, actual);
-  ASSERT_EQ((expected - actual) % (base * 14 / 64), 0);
-  ASSERT_GE(sim.head.finalized_checkpoint.epoch, 4);
+  ASSERT_GE(sim.head.finalized_checkpoint.epoch, 3);
 }
 
 TEST(pos_state, half_offline_leaks_until_the_chain_finalizes_again)
@@ -928,14 +1005,15 @@ TEST(pos_state, half_offline_leaks_until_the_chain_finalizes_again)
   ASSERT_GT(sim.head.inactivity_scores[1], 0);
   ASSERT_EQ(sim.head.inactivity_scores[0], 0);
   const uint64_t score = sim.head.inactivity_scores[1];
-  const uint64_t balance_offline = sim.head.balances[1];
+  const u128 held_offline = held(sim.head, 1, c);
   const uint64_t paid = sim.head.rewards_paid;
   ASSERT_TRUE(sim.run_to_end_of_epoch(9, online)) << sim.err;
   ASSERT_EQ(sim.head.inactivity_scores[1], score + c.inactivity_score_bias);
   const uint64_t stake = c.min_activation_balance;
-  const uint64_t base = base_reward(c, stake);
-  const uint64_t leak_penalty = share_of(stake, score + c.inactivity_score_bias, c.inactivity_score_bias * c.inactivity_penalty_quotient);
-  ASSERT_EQ(sim.head.balances[1], balance_offline - (base * 14 / 64 + base * 28 / 64) - leak_penalty);
+  const u128 base = base_units(c, stake);
+  // the leak's part, in units of the fraction too, rounded down in them
+  const u128 leak_penalty = u128(stake) * (score + c.inactivity_score_bias) * c.fraction_denominator() / (c.inactivity_score_bias * c.inactivity_penalty_quotient);
+  ASSERT_EQ(held(sim.head, 1, c), held_offline - base * 14 / 64 - base * 28 / 64 - leak_penalty);
   // Rapd's rule: those who do their duty are paid in a leak too
   ASSERT_GT(sim.head.rewards_paid, paid);
 
@@ -1085,21 +1163,22 @@ TEST(pos_state, votes_earn_by_how_soon_and_how_right_they_are)
   std::vector<uint64_t> voters;
   ASSERT_TRUE(pos::get_attesting_indices(sim.head, vote, c, voters));
   ASSERT_EQ(voters.size(), 2);
-  const auto flags_after = [&](uint64_t include_at, const pos::attestation &a, uint8_t &flags, uint64_t &proposer_reward) {
+  const auto flags_after = [&](uint64_t include_at, const pos::attestation &a, uint8_t &flags, u128 &proposer_reward) {
     pos::state s = sim.head;
     std::string err;
     if (!pos::process_slots(s, include_at, c, err))
       return false;
-    const uint64_t before = s.rewards_paid;
+    const uint64_t proposer = pos::get_beacon_proposer_index(s, c);
+    const u128 before = held(s, proposer, c);
     if (!pos::process_attestation(s, a, c, true, err))
       return false;
     flags = s.current_epoch_participation[voters[0]];
-    proposer_reward = s.rewards_paid - before;
+    proposer_reward = held(s, proposer, c) - before;
     return s.current_epoch_participation[voters[1]] == flags;
   };
-  const uint64_t base = base_reward(c, c.min_activation_balance);
+  const u128 base = base_units(c, c.min_activation_balance);
   uint8_t flags;
-  uint64_t reward;
+  u128 reward;
   // in the next slot: source, target and head
   ASSERT_TRUE(flags_after(18, vote, flags, reward));
   ASSERT_EQ(flags, 7);
@@ -1131,7 +1210,7 @@ TEST(pos_state, supply_limit_stops_the_rewards)
 {
   simulation sim(16);
   pos::config &c = sim.c;
-  const uint64_t room = 3 * base_reward(c, c.min_activation_balance) * 16 + 12345;
+  const uint64_t room = 3 * base_reward(c, c.min_activation_balance) * 16 + 7;
   c.max_supply = GENESIS_SUPPLY + room;
   sim.start(16, c.min_activation_balance);
   ASSERT_TRUE(sim.run_to_end_of_epoch(3)) << sim.err;
@@ -1182,6 +1261,8 @@ TEST(pos_state, a_proposer_that_signs_two_blocks_for_one_slot_is_slashed)
   while (pos::get_beacon_proposer_index([&] { pos::state s = sim.head; std::string e; pos::process_slots(s, sim.slot + 1, c, e); return s; }(), c) == offender)
     ASSERT_TRUE(sim.step(others)) << sim.err;
   const uint64_t offender_before = sim.head.balances[offender];
+  // (what its balance held above its stake before, it was paid like everybody else)
+  const uint64_t offender_paid_before = sim.withdrawn[offender];
   const uint64_t paid_before = sim.head.rewards_paid;
   pos::block_body body;
   body.proposer_slashings.push_back(proof);
@@ -1192,7 +1273,8 @@ TEST(pos_state, a_proposer_that_signs_two_blocks_for_one_slot_is_slashed)
   ASSERT_TRUE(v.slashed);
   ASSERT_EQ(v.exit_epoch, c.activation_exit_epoch(slashed_epoch));
   ASSERT_EQ(v.withdrawable_epoch, slashed_epoch + c.epochs_per_slashings_vector);
-  ASSERT_EQ(sim.head.slashings[slashed_epoch % c.epochs_per_slashings_vector], stake);
+  ASSERT_EQ(slashed_in(sim.head, slashed_epoch % c.epochs_per_slashings_vector), stake);
+  ASSERT_EQ(sim.head.slashings.size(), 1);
   // the first penalty, and the reward of the proposer whose block carries the proof
   ASSERT_EQ(sim.head.balances[offender], offender_before - stake / c.min_slashing_penalty_quotient);
   ASSERT_GE(sim.head.rewards_paid - paid_before, stake / c.whistleblower_reward_quotient);
@@ -1224,19 +1306,19 @@ TEST(pos_state, a_proposer_that_signs_two_blocks_for_one_slot_is_slashed)
   // (it is charged when the epoch that lies halfway ends)
   const uint64_t penalty_epoch = v.withdrawable_epoch - c.epochs_per_slashings_vector / 2;
   ASSERT_TRUE(sim.run_to_end_of_epoch(penalty_epoch, others)) << sim.err;
-  const uint64_t before_penalty = sim.head.balances[offender];
+  const u128 before_penalty = held(sim.head, offender, c);
   ASSERT_TRUE(sim.run_to_end_of_epoch(penalty_epoch + 1, others)) << sim.err;
-  const uint64_t base = base_reward(c, stake);
+  const u128 base = base_units(c, stake);
   // (a slashed validator is also charged like one that does not vote, as long as it is not withdrawable)
-  ASSERT_EQ(sim.head.balances[offender], before_penalty - stake * 3 / 15 - (base * 14 / 64 + base * 28 / 64));
+  ASSERT_EQ(held(sim.head, offender, c), before_penalty - u128(stake * 3 / 15) * c.fraction_denominator() - base * 14 / 64 - base * 28 / 64);
   ASSERT_FALSE(sim.head.validators()[offender].is_active(sim.epoch()));
 
-  // then the rest is paid out and the balance is empty
-  ASSERT_EQ(sim.withdrawn.count(offender) ? sim.withdrawn[offender] : 0, 0);
+  // nothing was paid out since the slashing; then the rest is, and the balance is empty
+  ASSERT_EQ(sim.withdrawn[offender], offender_paid_before);
   ASSERT_TRUE(sim.run_to_end_of_epoch(sim.head.validators()[offender].withdrawable_epoch, others)) << sim.err;
   ASSERT_EQ(sim.head.balances[offender], 0);
-  ASSERT_GT(sim.withdrawn[offender], stake / 2);
-  ASSERT_LT(sim.withdrawn[offender], stake - stake * 3 / 15);
+  ASSERT_GT(sim.withdrawn[offender] - offender_paid_before, stake / 2);
+  ASSERT_LT(sim.withdrawn[offender] - offender_paid_before, stake - stake * 3 / 15);
   // the chain kept finalizing all the time
   ASSERT_EQ(sim.head.finalized_checkpoint.epoch + 2, sim.epoch());
 }
@@ -1302,10 +1384,11 @@ TEST(pos_state, validators_that_vote_twice_are_slashed)
     ASSERT_TRUE(sim.head.validators()[offender].slashed);
     ASSERT_EQ(sim.head.validators()[offender].withdrawable_epoch, sim.epoch() + c.epochs_per_slashings_vector);
   }
-  ASSERT_EQ(sim.head.slashings[sim.epoch() % c.epochs_per_slashings_vector], 2 * c.min_activation_balance);
-  // the exits of the two take their turn in the exit queue: one epoch lets four smallest stakes leave
+  ASSERT_EQ(slashed_in(sim.head, sim.epoch() % c.epochs_per_slashings_vector), 2 * c.min_activation_balance);
+  // the exits of the two take their turn in the exit queue: one epoch lets one full stake leave
+  ASSERT_EQ(c.min_per_epoch_churn_limit, c.min_activation_balance);
   ASSERT_EQ(sim.head.validators()[offenders[0]].exit_epoch, c.activation_exit_epoch(sim.epoch()));
-  ASSERT_EQ(sim.head.validators()[offenders[1]].exit_epoch, c.activation_exit_epoch(sim.epoch()));
+  ASSERT_EQ(sim.head.validators()[offenders[1]].exit_epoch, c.activation_exit_epoch(sim.epoch()) + 1);
   // one proof per block is the most
   body.attester_slashings.push_back(proof);
   sim_block bad;
@@ -1347,12 +1430,14 @@ TEST(pos_state, deposits_become_validators_and_add_to_stakes)
   ASSERT_TRUE(sim.run_to_end_of_epoch(3)) << sim.err;
   ASSERT_EQ(sim.head.pending_deposits.size(), 4);
   ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 0);
-  // the first slot of epoch 4 has made epoch 2 final and taken the deposits in
+  // The first slot of epoch 4 has made epoch 2 final. From then on every epoch takes in the
+  // deposits of one full stake (in the order of the queue): the new validator first,
+  ASSERT_EQ(pos::get_activation_exit_churn_limit(sim.head, c), stake);
   ASSERT_TRUE(sim.step()) << sim.err;
   ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 2);
-  ASSERT_TRUE(sim.head.pending_deposits.empty());
-  ASSERT_EQ(sim.head.validators().size(), 18);
-  // the new validator: in the registry with its coins, not active yet
+  ASSERT_EQ(sim.head.pending_deposits.size(), 3);
+  ASSERT_EQ(sim.head.validators().size(), 17);
+  // in the registry with its coins, not active yet
   const pos::validator &added = sim.head.validators()[16];
   ASSERT_EQ(added.pubkey, sim.pks[16]);
   ASSERT_TRUE(added.withdrawal == sim.address(16));
@@ -1361,21 +1446,34 @@ TEST(pos_state, deposits_become_validators_and_add_to_stakes)
   ASSERT_EQ(sim.head.balances[16], stake);
   ASSERT_EQ(added.activation_eligibility_epoch, pos::FAR_FUTURE_EPOCH);
   ASSERT_EQ(added.activation_epoch, pos::FAR_FUTURE_EPOCH);
-  // more stake for an existing validator counts at once
+  ASSERT_EQ(sim.head.validators()[3].staked, stake);
+  // then the stake of validator 3, which counts at once,
+  ASSERT_TRUE(sim.run_to_slot(c.start_slot_at_epoch(5))) << sim.err;
+  ASSERT_EQ(sim.head.pending_deposits.size(), 2);
   ASSERT_EQ(sim.head.validators()[3].staked, 2 * stake);
   ASSERT_EQ(sim.head.validators()[3].effective_balance, 2 * stake);
   ASSERT_GE(sim.head.balances[3], 2 * stake);
   ASSERT_EQ(pos::get_base_reward(sim.head, 3, c), base_reward(c, 2 * stake));
-  // the small one is in the registry and waits for more coins; the forged one is gone
-  ASSERT_EQ(sim.head.validators()[17].pubkey, sim.pks[19]);
-  ASSERT_EQ(sim.head.validators()[17].effective_balance, c.min_deposit_amount);
-  ASSERT_EQ(sim.head.balances[17], c.min_deposit_amount);
-
-  // one epoch later it is in the queue, and once that epoch is final it gets its first epoch
-  ASSERT_TRUE(sim.run_to_slot(c.start_slot_at_epoch(5))) << sim.err;
+  // (and the new validator is in the queue for its turn, see below)
   ASSERT_EQ(sim.head.validators()[16].activation_eligibility_epoch, 5);
   ASSERT_EQ(sim.head.validators()[16].activation_epoch, pos::FAR_FUTURE_EPOCH);
+  // then the forged one, which takes its turn as well and adds nobody,
+  ASSERT_TRUE(sim.run_to_slot(c.start_slot_at_epoch(6))) << sim.err;
+  ASSERT_EQ(sim.head.pending_deposits.size(), 1);
+  ASSERT_EQ(sim.head.validators().size(), 17);
+  // and the small one, which is in the registry then and waits for more coins.
   ASSERT_TRUE(sim.run_to_slot(c.start_slot_at_epoch(7))) << sim.err;
+  ASSERT_TRUE(sim.head.pending_deposits.empty());
+  ASSERT_EQ(sim.head.validators().size(), 18);
+  ASSERT_EQ(sim.head.validators()[17].pubkey, sim.pks[19]);
+  ASSERT_EQ(sim.head.validators()[17].staked, c.min_deposit_amount);
+  // (1 coin is 3.2 balance increments: its effective balance is 3 of them, and the rest stays)
+  ASSERT_EQ(sim.head.validators()[17].effective_balance, c.min_deposit_amount - c.min_deposit_amount % c.effective_balance_increment);
+  ASSERT_NE(c.min_deposit_amount % c.effective_balance_increment, 0);
+  ASSERT_EQ(sim.head.balances[17], c.min_deposit_amount);
+
+  // The new validator was in the queue one epoch after it came; once that epoch was final it got
+  // its first epoch.
   ASSERT_EQ(sim.head.validators()[16].activation_epoch, c.activation_exit_epoch(6));
   ASSERT_EQ(sim.head.validators()[17].activation_eligibility_epoch, pos::FAR_FUTURE_EPOCH);
   const uint64_t first_epoch = sim.head.validators()[16].activation_epoch;
@@ -1394,14 +1492,18 @@ TEST(pos_state, deposits_become_validators_and_add_to_stakes)
   ASSERT_GT(gain3 / gain4, 1.6);
   ASSERT_LT(gain3 / gain4, 2.6);
 
-  // the small validator gets the coins it lacks
+  // the small validator gets the coins it lacks (none of its coins were paid out: they are its stake)
+  ASSERT_EQ(sim.withdrawn.count(17), 0);
   pos::block_body more;
   more.deposits.push_back(sim.make_deposit(19, stake - c.min_deposit_amount));
   ASSERT_TRUE(sim.step(everyone, more)) << sim.err;
   const uint64_t deposit_epoch = sim.epoch();
   ASSERT_TRUE(sim.run_to_end_of_epoch(deposit_epoch + 12)) << sim.err;
   ASSERT_EQ(sim.head.validators()[17].staked, stake);
+  ASSERT_EQ(sim.head.validators()[17].effective_balance, stake);
   ASSERT_TRUE(sim.head.validators()[17].is_active(sim.epoch()));
+  // (what it is paid is what it earned)
+  ASSERT_GE(sim.head.balances[17], stake);
   ASSERT_EQ(pos::get_active_validator_indices(sim.head, sim.epoch()).size(), 18);
 }
 
@@ -1423,17 +1525,19 @@ TEST(pos_state, a_stake_above_the_largest_is_paid_back)
   // a later deposit for the same validator cannot lift its stake either
   ASSERT_TRUE(sim.run_to_slot(5)) << sim.err;
   pos::block_body body;
-  body.deposits.push_back(sim.make_deposit(15, 3 * c.effective_balance_increment));
+  body.deposits.push_back(sim.make_deposit(15, c.min_deposit_amount));
   ASSERT_TRUE(sim.step(everyone, body)) << sim.err;
   ASSERT_TRUE(sim.run_to_end_of_epoch(5)) << sim.err;
   ASSERT_EQ(sim.head.validators()[15].staked, c.max_effective_balance);
   ASSERT_EQ(sim.head.validators()[15].effective_balance, c.max_effective_balance);
-  ASSERT_GE(sim.withdrawn[15], extra + 3 * c.effective_balance_increment);
-  // the validator with the large stake proposes most blocks
-  size_t large = 0;
+  ASSERT_GE(sim.withdrawn[15], extra + c.min_deposit_amount);
+  // the validator with the large stake (ten full stakes) proposes far more blocks than any other
+  std::map<uint64_t, size_t> proposed;
   for (const sim_block &b: sim.blocks)
-    large += b.info.proposer_index == 15;
-  ASSERT_GT(large, sim.blocks.size() / 2);
+    ++proposed[b.info.proposer_index];
+  for (const auto &e: proposed)
+    if (e.first != 15)
+      ASSERT_GT(proposed[15], 3 * e.second) << e.first;
 }
 
 TEST(pos_state, a_validator_leaves_and_gets_its_coins_back)
@@ -1507,57 +1611,57 @@ TEST(pos_state, a_validator_leaves_and_gets_its_coins_back)
   ASSERT_EQ(sim.head.balances[leaver], 0);
 }
 
-// The waiting times of the main network: a validator can leave after ten epochs, keeps its duties
-// for five more, and has its coins ten epochs after that.
-TEST(pos_state, mainnet_rules_a_validator_leaves_after_ten_epochs)
+// The waiting times of the main network: a validator can leave after 3,072 epochs (27 hours 18
+// minutes), keeps its duties for five more, and has its coins 3,072 epochs after that. No
+// signatures here: the run is more than two days of slots.
+TEST(pos_state, mainnet_rules_a_validator_leaves_after_27_hours)
 {
-  simulation sim(64, true, pos::mainnet_config());
+  simulation sim(5, false, pos::mainnet_config());
   const pos::config &c = sim.c;
-  ASSERT_EQ(c.shard_committee_period, 10);
-  ASSERT_EQ(c.min_validator_withdrawability_delay, 10);
+  ASSERT_EQ(c.shard_committee_period, 3072);
+  ASSERT_EQ(c.min_validator_withdrawability_delay, 3072);
   const uint64_t stake = c.min_activation_balance;
-  sim.start(64, stake);
-  const uint64_t leaver = 40;
+  sim.start(5, stake);
+  const uint64_t leaver = 3;
   std::string err;
   const auto exit_for_epoch = [&](uint64_t epoch) {
     pos::signed_voluntary_exit e;
     e.message.epoch = epoch;
     e.message.validator_index = leaver;
-    if (!pos::bls::sign(sim.sks[leaver], pos::voluntary_exit_signing_root(e.message, c, sim.head.genesis_root), e.signature))
-      throw std::runtime_error("signing failed");
+    memset(e.signature.data, 0, sizeof(e.signature.data));
     return e;
   };
-  // in the last slot of epoch 9 it is too early
-  ASSERT_TRUE(sim.run_to_end_of_epoch(9)) << sim.err;
+  // in the last slot of epoch 3071 it is too early
+  ASSERT_TRUE(sim.run_to_end_of_epoch(3071)) << sim.err;
   {
     pos::state s = sim.head;
-    ASSERT_FALSE(pos::process_voluntary_exit(s, exit_for_epoch(9), c, true, err));
+    ASSERT_FALSE(pos::process_voluntary_exit(s, exit_for_epoch(3071), c, false, err));
   }
-  // in the first slot of epoch 10 the exit is taken
-  const pos::signed_voluntary_exit exit = exit_for_epoch(10);
+  // in the first slot of epoch 3072 the exit is taken
   pos::block_body body;
-  body.voluntary_exits.push_back(exit);
+  body.voluntary_exits.push_back(exit_for_epoch(3072));
   ASSERT_TRUE(sim.step(everyone, body)) << sim.err;
-  ASSERT_EQ(sim.epoch(), 10);
-  ASSERT_EQ(sim.head.validators()[leaver].exit_epoch, 15);
-  ASSERT_EQ(sim.head.validators()[leaver].withdrawable_epoch, 25);
-  // duties until the end of epoch 14
-  ASSERT_TRUE(sim.run_to_end_of_epoch(14)) << sim.err;
+  ASSERT_EQ(sim.epoch(), 3072);
+  ASSERT_EQ(sim.head.validators()[leaver].exit_epoch, 3077);
+  ASSERT_EQ(sim.head.validators()[leaver].withdrawable_epoch, 3077 + 3072);
+  // duties until the end of epoch 3076
+  ASSERT_TRUE(sim.run_to_end_of_epoch(3076)) << sim.err;
   ASSERT_TRUE(sim.head.validators()[leaver].is_active(sim.epoch()));
-  ASSERT_TRUE(sim.run_to_end_of_epoch(15)) << sim.err;
+  ASSERT_TRUE(sim.run_to_end_of_epoch(3077)) << sim.err;
   ASSERT_FALSE(sim.head.validators()[leaver].is_active(sim.epoch()));
-  ASSERT_EQ(pos::get_active_validator_indices(sim.head, sim.epoch()).size(), 63);
-  // the coins stay until epoch 25 and are paid out then, all of them
-  ASSERT_TRUE(sim.run_to_end_of_epoch(24)) << sim.err;
+  ASSERT_EQ(pos::get_active_validator_indices(sim.head, sim.epoch()).size(), 4);
+  // it had its payouts of rewards while it served; the coins stay until epoch 6149 and are paid out then, all of them
+  ASSERT_GE(sim.withdrawn[leaver], c.min_partial_withdrawal);
+  ASSERT_TRUE(sim.run_to_end_of_epoch(6148)) << sim.err;
   ASSERT_GE(sim.head.balances[leaver], stake);
   const uint64_t paid_out_before = sim.withdrawn[leaver];
-  ASSERT_TRUE(sim.run_to_end_of_epoch(25)) << sim.err;
+  ASSERT_TRUE(sim.run_to_end_of_epoch(6149)) << sim.err;
   ASSERT_EQ(sim.head.balances[leaver], 0);
   ASSERT_GE(sim.withdrawn[leaver] - paid_out_before, stake);
-  ASSERT_EQ(sim.total_balance(sim.head) + sim.total_withdrawn(), 64 * stake + sim.head.rewards_paid);
-  // the other 63 went on without an empty slot and finalize
+  ASSERT_EQ(sim.total_balance(sim.head) + sim.total_withdrawn(), 5 * stake + sim.head.rewards_paid);
+  // the other four went on without an empty slot and finalize
   ASSERT_EQ(sim.empty_slots, 0);
-  ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 23);
+  ASSERT_EQ(sim.head.finalized_checkpoint.epoch, 6147);
 }
 
 TEST(pos_state, many_validators_leave_through_a_queue)
@@ -1566,7 +1670,7 @@ TEST(pos_state, many_validators_leave_through_a_queue)
   const pos::config &c = sim.c;
   sim.start(32, c.min_activation_balance);
   ASSERT_TRUE(sim.run_to_slot(c.start_slot_at_epoch(c.shard_committee_period))) << sim.err;
-  // ten validators ask to leave in one block; an epoch lets four of the smallest stakes go
+  // ten validators ask to leave in one block; an epoch lets one full stake go
   pos::block_body body;
   for (uint64_t i = 0; i < 10; ++i)
   {
@@ -1578,10 +1682,10 @@ TEST(pos_state, many_validators_leave_through_a_queue)
   }
   ASSERT_TRUE(sim.step(everyone, body)) << sim.err;
   const uint64_t first = c.activation_exit_epoch(sim.epoch());
-  ASSERT_EQ(pos::get_activation_exit_churn_limit(sim.head, c), 4 * c.min_activation_balance);
+  ASSERT_EQ(pos::get_activation_exit_churn_limit(sim.head, c), c.min_activation_balance);
   for (uint64_t i = 0; i < 10; ++i)
-    ASSERT_EQ(sim.head.validators()[i].exit_epoch, first + i / 4) << i;
-  ASSERT_EQ(sim.head.earliest_exit_epoch, first + 2);
+    ASSERT_EQ(sim.head.validators()[i].exit_epoch, first + i) << i;
+  ASSERT_EQ(sim.head.earliest_exit_epoch, first + 9);
   // more than a block may carry
   body.voluntary_exits.clear();
   for (uint64_t i = 10; i < 10 + c.max_voluntary_exits + 1; ++i)
@@ -1594,7 +1698,7 @@ TEST(pos_state, many_validators_leave_through_a_queue)
   }
   sim_block bad;
   ASSERT_FALSE(sim.make_block(sim.head, sim.slot + 1, body, bad));
-  ASSERT_TRUE(sim.run_to_end_of_epoch(first + 2 + c.min_validator_withdrawability_delay)) << sim.err;
+  ASSERT_TRUE(sim.run_to_end_of_epoch(first + 9 + c.min_validator_withdrawability_delay)) << sim.err;
   for (uint64_t i = 0; i < 10; ++i)
     ASSERT_EQ(sim.head.balances[i], 0) << i;
   ASSERT_EQ(pos::get_active_validator_indices(sim.head, sim.epoch()).size(), 22);
@@ -2380,7 +2484,10 @@ TEST(pos_state, copies_of_a_state_share_the_deposits_that_wait)
   const size_t left = sim.head.pending_deposits.size();
   ASSERT_LT(left, 3 * per_block);
   ASSERT_GT(left, 0u);
-  ASSERT_EQ((3 * per_block - left) % c.max_pending_deposits_per_epoch, 0u);
+  // (an epoch takes in at most max_pending_deposits_per_epoch, and deposits of one full stake)
+  const uint64_t per_epoch = std::min<uint64_t>(c.max_pending_deposits_per_epoch, pos::get_activation_exit_churn_limit(sim.head, c) / c.min_deposit_amount);
+  ASSERT_EQ(per_epoch, 10u);
+  ASSERT_EQ((3 * per_block - left) % per_epoch, 0u);
   ASSERT_EQ(kept.pending_deposits.size(), 3 * per_block);
   ASSERT_EQ(kept.root(), root_before);
   // what is left is the end of the old queue, the same entries

@@ -41,11 +41,14 @@
 // What is different from Ethereum on purpose:
 //  - the reward. A validator that does its duties earns reward_numerator / reward_denominator
 //    (twice) of its staked amount per year. Ethereum's base reward, which falls with the square
-//    root of all stake, and its scaling by the share of validators that took part are not used;
-//  - a slot lasts as long as a Rapd block (300 seconds, Ethereum: 12), an epoch still has 32 slots.
-//    Ethereum's waiting times that are meant as hours or days are kept in hours and days, which
-//    makes them fewer epochs;
-//  - the coin amounts: 2,000,000 coins stand where Ethereum has 32 ETH;
+//    root of all stake, and its scaling by the share of validators that took part are not used.
+//    Rewards and the penalties of the same size are counted to fractions of an atomic unit, so
+//    that a small stake earns exactly that much;
+//  - a slot lasts one second (Ethereum: 12), an epoch still has 32 slots. Ethereum's waiting times
+//    that are meant as hours or days are kept in hours and days, which makes them 12 times as
+//    many epochs;
+//  - the coin amounts: a full stake is 10 coins where Ethereum has 32 ETH, the smallest deposit
+//    1 coin, the largest stake 100 coins, and a validator is made to leave at 5 coins;
 //  - one committee per slot. Ethereum splits the validators of a slot into up to 64 committees to
 //    spread the load of its gossip network, which Rapd does not have.
 
@@ -159,13 +162,16 @@ namespace pos
     uint64_t maximum_clock_disparity_ms;
 
     uint64_t seconds_per_epoch() const { return seconds_per_slot * slots_per_epoch; }
+    // The unit of state::balance_fractions: the base reward of an epoch is a whole number of these,
+    // and so is each share of it (WEIGHT_DENOMINATOR) and each share of the proposer's part of it.
+    uint64_t fraction_denominator() const { return reward_denominator * seconds_per_year * WEIGHT_DENOMINATOR * (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT); }
     uint64_t epoch_at_slot(uint64_t slot) const { return slot / slots_per_epoch; }
     uint64_t start_slot_at_epoch(uint64_t epoch) const { return epoch * slots_per_epoch; }
     uint64_t activation_exit_epoch(uint64_t epoch) const { return epoch + 1 + max_seed_lookahead; }
     bool enabled() const { return deposit_start_height != 0; }
   };
 
-  // Ethereum's values with a 300 second slot.
+  // Ethereum's values for a 1 second slot and Rapd's stakes (a full stake of 10 coins).
   config mainnet_config();
   // Small numbers and short times for test chains (regtest), after the "minimal" preset of the specification.
   config test_config();

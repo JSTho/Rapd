@@ -33,6 +33,9 @@
 
 #include <algorithm>
 #include <chrono>
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -1139,6 +1142,29 @@ TEST_F(tx_pool, a_payment_that_can_hold_elsewhere_is_no_offence)
   const tx_verification_context tvc = add(spoilt(make_signed_tx(height - 1)), true);
   EXPECT_TRUE(tvc.m_added_to_pool);
   EXPECT_FALSE(tvc.m_no_drop_offense);
+}
+
+// Whether a payment holds is remembered until the next block. Somebody can send made-up ones without end, and does not lose
+// the connection for those that may hold elsewhere.
+TEST_F(tx_pool, made_up_payments_do_not_fill_the_memory)
+{
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 33)
+  const auto send = [this](size_t number) {
+    for (size_t i = 0; i < number; ++i)
+    {
+      transaction tx = make_tx(i);
+      boost::get<txin_to_key>(tx.vin[0]).key_offsets[0] = 1000000;      // (an output that this chain does not have)
+      const tx_verification_context tvc = add(tx);
+      ASSERT_TRUE(tvc.m_verifivation_failed && tvc.m_invalid_input && tvc.m_no_drop_offense);
+    }
+  };
+  send(10000);
+  const size_t before = mallinfo2().uordblks;
+  send(20000);
+  EXPECT_LT(mallinfo2().uordblks, before + 500000);
+#endif
+#endif
 }
 
 // Each signature of a transaction of the old kind is for a ring of its own size. (Those of the new kind are all for rings of one size.)

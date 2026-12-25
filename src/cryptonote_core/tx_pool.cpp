@@ -94,6 +94,10 @@ namespace cryptonote
       return !meta.kept_by_block || meta.max_used_block_id != null_hash;
     }
 
+    // For how many transactions it is remembered until the next block whether their inputs hold. Somebody can
+    // send made-up ones without end, and a peer keeps its connection if they may hold on another chain.
+    const size_t MAX_INPUT_CACHE_SIZE = 10000;
+
     // How much time is spent at one go on transactions that did not hold when they came. One of them may
     // hold now that the chain has changed. But its signatures have to be checked for that, which is most of
     // the work, and whoever makes blocks can have made up very many of them.
@@ -1550,7 +1554,11 @@ namespace cryptonote
     }
     bool ret = m_blockchain.check_tx_inputs(get_tx(), max_used_block_height, max_used_block_id, tvc, kept_by_block);
     if (!kept_by_block)
+    {
+      if (m_input_cache.size() >= MAX_INPUT_CACHE_SIZE)
+        m_input_cache.clear();
       m_input_cache.insert(std::make_pair(txid, std::make_tuple(ret, tvc, max_used_block_height, max_used_block_id)));
+    }
     return ret;
   }
   //---------------------------------------------------------------------------------

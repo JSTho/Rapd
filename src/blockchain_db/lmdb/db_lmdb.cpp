@@ -1353,6 +1353,8 @@ void BlockchainLMDB::open(const std::string& filename, const int db_flags)
   // set up lmdb environment
   if ((result = mdb_env_create(&m_env)))
     throw0(DB_ERROR(lmdb_error("Failed to create lmdb environment: ", result).c_str()));
+  static std::atomic<uint64_t> openings{0};
+  m_opening = ++openings;
   if ((result = mdb_env_set_maxdbs(m_env, 32)))
     throw0(DB_ERROR(lmdb_error("Failed to set max number of dbs: ", result).c_str()));
 
@@ -3318,15 +3320,16 @@ bool BlockchainLMDB::block_rtxn_start(MDB_txn **mtxn, mdb_txn_cursors **mcur) co
     *mcur = (mdb_txn_cursors *)&m_wcursors;
     return ret;
   }
-  /* Check for existing info and force reset if env doesn't match -
+  /* Check for existing info and force reset if it is of another opening of a database -
    * only happens if env was opened/closed multiple times in same process
+   * (the address of the env does not tell: a new one can get that of one that was closed)
+   * or if the transaction could not be created the last time
    */
-  if (!(tinfo = m_tinfo.get()) || mdb_txn_env(tinfo->m_ti_rtxn) != m_env)
+  if (!(tinfo = m_tinfo.get()) || !tinfo->m_ti_rtxn || tinfo->m_ti_opening != m_opening)
   {
     tinfo = new mdb_threadinfo;
     m_tinfo.reset(tinfo);
-    memset(&tinfo->m_ti_rcursors, 0, sizeof(tinfo->m_ti_rcursors));
-    memset(&tinfo->m_ti_rflags, 0, sizeof(tinfo->m_ti_rflags));
+    tinfo->m_ti_opening = m_opening;
     if (auto mdb_res = lmdb_txn_begin(m_env, NULL, MDB_RDONLY, &tinfo->m_ti_rtxn))
       throw0(DB_ERROR_TXN_START(lmdb_error("Failed to create a read transaction for the db: ", mdb_res).c_str()));
     ret = true;

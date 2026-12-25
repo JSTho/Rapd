@@ -29,7 +29,9 @@
 #include <boost/filesystem.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <cstdio>
+#include <deque>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <chrono>
 #include <thread>
@@ -391,8 +393,97 @@ TYPED_TEST(BlockchainDBTest, AViewEndsWithItsGuard)
   ASSERT_EQ(2, this->m_db->height());
 }
 
-// How much room a batch takes is an estimate, or is not known before, as when the chain goes over to another branch. A write that
-// finds no room fails. If the next batch began with the same file it would fail as well
+// A program can open one database after the other, as this one does. Its threads go on, and each remembers its last view
+TYPED_TEST(BlockchainDBTest, AThreadLooksAtTheDatabaseThatIsOpenNow)
+{
+  const boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+  this->set_prefix(tempPath.string());
+
+  constexpr size_t OPENINGS = 12;
+  std::promise<void> opened[OPENINGS];
+  std::promise<uint64_t> seen[OPENINGS][OPENINGS];     // by the database and the thread
+  std::vector<std::shared_future<void>> is_open;
+  for (std::promise<void> &o: opened)
+    is_open.push_back(o.get_future().share());
+
+  std::vector<std::thread> threads;
+  for (size_t i = 0; i < OPENINGS; ++i)
+  {
+    const size_t blocks = i % 3;
+    EXPECT_NO_THROW(this->m_db->open((tempPath / std::to_string(i)).string()));
+    this->init_hard_fork();
+    for (size_t b = 0; b < blocks; ++b)
+      EXPECT_NO_THROW(this->m_db->add_block(this->m_blocks[b], t_sizes[b], t_diffs[b], t_coins[b], this->m_txs[b]));
+    // one thread more, that looks at this one and at all that follow
+    threads.emplace_back([&, i]()
+    {
+      for (size_t j = i; j < OPENINGS; ++j)
+      {
+        is_open[j].wait();
+        try { seen[j][i].set_value(this->m_db->height()); }
+        catch (...) { seen[j][i].set_exception(std::current_exception()); }
+      }
+    });
+    opened[i].set_value();
+    for (size_t t = 0; t <= i; ++t)
+    {
+      SCOPED_TRACE(testing::Message() << "database " << i << ", thread " << t);
+      uint64_t height = 0;
+      EXPECT_NO_THROW(height = seen[i][t].get_future().get());
+      EXPECT_EQ(blocks, height);
+    }
+    EXPECT_NO_THROW(this->m_db->close());
+  }
+  for (std::thread &t: threads)
+    t.join();
+}
+
+// So many threads can look at the database at once. One that has found no room can try again
+TYPED_TEST(BlockchainDBTest, AThreadThatCouldNotLookTriesAgain)
+{
+  const boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+  this->set_prefix(tempPath.string());
+  ASSERT_NO_THROW(this->m_db->open(tempPath.string()));
+
+  std::deque<std::promise<bool>> looks;
+  std::promise<void> all_look, others_have_ended;
+  const std::shared_future<void> end = all_look.get_future().share(), try_again = others_have_ended.get_future().share();
+  const auto look = [this, end, try_again](std::promise<bool> &looks)
+  {
+    // (what the memory that it gets held before must not matter)
+    std::vector<char>(sizeof(mdb_threadinfo), 1);
+    try
+    {
+      const db_rtxn_guard guard(*this->m_db);
+      looks.set_value(true);
+      end.wait();
+      return;
+    }
+    catch (const DB_EXCEPTION&) {}
+    EXPECT_THROW(this->m_db->height(), DB_EXCEPTION);
+    looks.set_value(false);
+    try_again.wait();
+    EXPECT_NO_THROW(EXPECT_EQ(0, this->m_db->height()));
+  };
+
+  std::deque<std::thread> threads;
+  bool room = true;
+  while (room && threads.size() < 100000)
+  {
+    looks.emplace_back();
+    threads.emplace_back(look, std::ref(looks.back()));
+    room = looks.back().get_future().get();
+  }
+  EXPECT_FALSE(room);
+  EXPECT_GT(threads.size(), 100);
+  all_look.set_value();
+  for (size_t i = 0; i + 1 < threads.size(); ++i)
+    threads[i].join();
+  others_have_ended.set_value();
+  threads.back().join();
+}
+
+// A damaged database is opened as it was before the last write
 TYPED_TEST(BlockchainDBTest, TheStateBeforeTheLastWriteCanBeOpened)
 {
   const boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
@@ -453,6 +544,8 @@ TYPED_TEST(BlockchainDBTest, TheStateBeforeTheLastWriteCanBeOpened)
   }
 }
 
+// How much room a batch takes is an estimate, or is not known before, as when the chain goes over to another branch. A write that
+// finds no room fails. If the next batch began with the same file it would fail as well
 TYPED_TEST(BlockchainDBTest, TheFileMayGrowAfterAWriteThatFoundNoRoom)
 {
   constexpr size_t FIRST_SIZE = 1 << 30;       // what a new file may grow to, and what is added to that when it is too small

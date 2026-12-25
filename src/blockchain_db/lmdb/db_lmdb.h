@@ -102,9 +102,10 @@ typedef struct mdb_rflags
 
 typedef struct mdb_threadinfo
 {
-  MDB_txn *m_ti_rtxn;	// per-thread read txn
-  mdb_txn_cursors m_ti_rcursors;	// per-thread read cursors
-  mdb_rflags m_ti_rflags;	// per-thread read state
+  MDB_txn *m_ti_rtxn = nullptr;	// per-thread read txn
+  mdb_txn_cursors m_ti_rcursors = {};	// per-thread read cursors
+  mdb_rflags m_ti_rflags = {};	// per-thread read state
+  uint64_t m_ti_opening = 0;	// the opening of a database that they belong to, see BlockchainLMDB::m_opening
 
   ~mdb_threadinfo();
 } mdb_threadinfo;
@@ -434,6 +435,7 @@ private:
 
   mdb_txn_cursors m_wcursors;
   mutable boost::thread_specific_ptr<mdb_threadinfo> m_tinfo;
+  uint64_t m_opening = 0; // counts the databases that this process has opened. A thread's m_tinfo can still be that of an earlier one
 
 #if defined(__arm__)
   // force a value so it can compile with 32-bit ARM

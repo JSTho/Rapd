@@ -68,7 +68,7 @@ public:
   void set_target_blockchain_height(uint64_t) {}
   bool init(const boost::program_options::variables_map& vm) {return true ;}
   bool deinit(){return true;}
-  bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height) const
+  bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height, const crypto::hash& = crypto::null_hash) const
   {
     // The handler stores current_height as m_expect_height when it posts a
     // chain request, and only accepts a reply to the expected span.

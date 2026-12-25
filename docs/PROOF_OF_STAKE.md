@@ -50,6 +50,12 @@ another place in the new branch, one that had come into the chain just before. T
 such a payment as pending, and its coins stay locked, until the blocks are final. Then it shows it
 as failed, and the payment has to be made again.
 
+As long as less than two thirds of the stake vote, no block becomes final, and a longer and
+longer part of the chain can still change, for example when two halves of the network find
+together again. A wallet follows a change of up to 100 blocks by itself. If more blocks than that
+have changed it stops with a message, and `set max-reorg-depth <blocks>` in the command line
+wallet lets it go on.
+
 A node's clock has to be right to within a second: a block or a vote is taken up to two seconds
 before its slot starts by the clock of the node that receives it, so two nodes may differ by
 two seconds at most.

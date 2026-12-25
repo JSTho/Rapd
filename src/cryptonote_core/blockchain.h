@@ -413,10 +413,11 @@ namespace cryptonote
      *
      * @param ids return-by-reference list to put the resulting hashes in
      * @param current_height the current blockchain height, return-by-reference
+     * @param also a block that is named as well, at its place, if it is on the chain
      *
      * @return true
      */
-    bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height) const;
+    bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height, const crypto::hash& also = crypto::null_hash) const;
 
     /**
      * @brief get recent block hashes for a foreign chain

@@ -79,7 +79,7 @@ public:
   void set_target_blockchain_height(uint64_t) {}
   bool init(const boost::program_options::variables_map& vm) {return true ;}
   bool deinit(){return true;}
-  bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height) const { return true; }
+  bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height, const crypto::hash& = crypto::null_hash) const { return true; }
   bool have_block(const crypto::hash& id, int *where = NULL) const {return true;}
   void get_blockchain_top(uint64_t& height, crypto::hash& top_id)const{height=0;top_id=crypto::null_hash;}
   void get_blockchain_top(uint64_t& height, crypto::hash& top_id, cryptonote::difficulty_type& cumulative_difficulty)const{height=0;top_id=crypto::null_hash;cumulative_difficulty=0;}
@@ -1764,6 +1764,7 @@ namespace
     std::set<crypto::hash> has;     // the blocks that were taken
     std::map<uint64_t, crypto::hash> at_height;
     std::set<crypto::hash> beside;  // those of them that are on another chain than the node's own
+    bool names_its_top = false;     // when it asks for a chain, and not only the block that it had to begin with
     mutable std::function<void(const crypto::hash&)> looks_for;   // called each time a block is looked for
     std::function<void()> in_between;   // called once, while a block is looked at
     std::function<void()> each_time;    // and this one for every block
@@ -1920,14 +1921,21 @@ namespace
       ++pos_messages;
       return true;
     }
-    bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height) const
+    bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height, const crypto::hash& also = crypto::null_hash) const
     {
       read(unreadable::its_chain);
-      ids.push_back(known);
       current_height = 8;
+      if (names_its_top)
+      {
+        current_height = get_current_blockchain_height();
+        ids.push_back(at_height.rbegin()->second);
+        if (has.count(also) && !beside.count(also) && also != ids.back())
+          ids.push_back(also);
+      }
+      ids.push_back(known);
       return true;
     }
-    uint64_t get_current_blockchain_height() const { return remembers ? 8 + has.size() : 8; }
+    uint64_t get_current_blockchain_height() const { return remembers ? 8 + has.size() - beside.size() : 8; }
     crypto::hash get_block_id_by_height(uint64_t height) const
     {
       const auto at = at_height.find(height);
@@ -2173,6 +2181,8 @@ namespace
     chain.total_height = 7 + ids.size() + more;
     chain.cumulative_difficulty = 1;
     chain.m_block_ids.assign(first, ids.end());
+    if (chain.m_block_ids.size() > BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT)
+      chain.m_block_ids.resize(BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT);
   }
 
   // The peer names its chain. 'asked_for': the blocks that the node asks it for then.
@@ -4925,6 +4935,226 @@ TEST(cryptonote_protocol_handler, a_list_of_blocks_is_looked_at_while_the_chain_
   // and one that leaves the node's chain before the final checkpoint
   r = look(list, [&](surplus_blocks_test_core& core) { core.cannot_take = ids[0]; }, nothing_changes);
   EXPECT_TRUE(!r.fail_score && !r.dropped && r.apart && !r.asked_for_blocks);
+}
+
+// When a split is over, all blocks of the other half can be here before this peer has named them, because another one was faster.
+// Its chain can be longer than the node's own and have lost. Then there is nothing to get from it, and it has done nothing wrong.
+TEST(cryptonote_protocol_handler, a_peer_whose_longer_chain_has_lost_stays_connected)
+{
+  crypto::hash known{}, ids[3];
+  known.data[0] = 1;
+  for (size_t i = 0; i < 3; ++i)
+    make_test_block(8 + i, i ? ids[i - 1] : known, 7 + i, ids[i]);
+
+  // Before proof of stake the longer chain is the better one. And a peer that has more blocks has to name some of them
+  for (const bool started : {true, false})
+    for (const size_t more : {0, 1})
+    {
+      SCOPED_TRACE(testing::Message() << "proof of stake: " << started << ", blocks that it does not name: " << more);
+      surplus_blocks_test_core core;
+      surplus_blocks_test_p2p p2p;
+      surplus_blocks_test_handler handler{core, &p2p};
+      ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+      core.known = known;
+      core.remembers = true;
+      core.started = started;
+      cryptonote::cryptonote_connection_context peer;
+      set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+      p2p.connections = {&peer};
+      cryptonote::CORE_SYNC_DATA data{};
+      data.current_height = 11 + more;
+      data.top_id = ids[2];
+      ASSERT_TRUE(handler.process_payload_sync_data(data, peer, false));
+      ASSERT_TRUE(handler.on_callback(peer));
+      ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+      core.has = core.beside = {ids[0], ids[1], ids[2]};
+      ASSERT_EQ(core.get_current_blockchain_height(), 8u);
+
+      cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request chain{};
+      ASSERT_NO_FATAL_FAILURE(answer_with_chain(p2p, {known, ids[0], ids[1], ids[2]}, chain, more));
+      p2p.asked.clear();
+      ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, peer, chain));
+      const bool stays = started && !more;
+      EXPECT_EQ(p2p.dropped.size(), stays ? 0u : 1u);
+      EXPECT_EQ(p2p.fail_score, 0u);
+      EXPECT_EQ(peer.m_state == cryptonote::cryptonote_connection_context::state_normal, stays);
+      EXPECT_EQ(handler.is_synchronized(), stays);
+      EXPECT_EQ(std::count(p2p.asked.begin(), p2p.asked.end(), int(cryptonote::NOTIFY_REQUEST_CHAIN::ID)), 0);
+      EXPECT_EQ(std::count(p2p.asked.begin(), p2p.asked.end(), int(cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID)), 0);
+    }
+}
+
+// A peer's chain can grow while the node downloads it. If others have brought all that the peer had named, it is asked for the new block.
+TEST(cryptonote_protocol_handler, a_peer_that_has_got_a_block_meanwhile_is_asked_for_it)
+{
+  crypto::hash known{}, ids[4];
+  known.data[0] = 1;
+  cryptonote::block_complete_entry first{};
+  for (size_t i = 0; i < 4; ++i)
+  {
+    const cryptonote::blobdata blob = make_test_block(8 + i, i ? ids[i - 1] : known, 7 + i, ids[i]);
+    if (i == 0)
+      first.block = blob;
+  }
+  surplus_blocks_test_core core;
+  surplus_blocks_test_p2p p2p;
+  surplus_blocks_test_handler handler{core, &p2p, true};
+  ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+  core.known = known;
+  core.remembers = true;
+  core.blocks_in_a_span = 1;
+  cryptonote::cryptonote_connection_context peer;
+  set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+  p2p.connections = {&peer};
+  std::vector<crypto::hash> asked_for;
+  ASSERT_NO_FATAL_FAILURE(name_top_and_chain(handler, p2p, peer, {known, ids[0], ids[1], ids[2]}, asked_for));
+  ASSERT_EQ(asked_for, std::vector<crypto::hash>{ids[0]});
+  for (size_t i = 1; i < 3; ++i)
+  {
+    core.has.insert(ids[i]);
+    core.at_height[8 + i] = ids[i];
+  }
+  p2p.asked.clear();
+  ASSERT_NO_FATAL_FAILURE(send_blocks(handler, peer, 12, {first}));
+  EXPECT_TRUE(p2p.dropped.empty());
+  ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+  ASSERT_NO_FATAL_FAILURE(name_chain(handler, p2p, peer, {known, ids[0], ids[1], ids[2], ids[3]}, asked_for));
+  EXPECT_EQ(asked_for, std::vector<crypto::hash>{ids[3]});
+}
+
+// A node names the blocks of its chain in larger and larger steps, and a peer goes on from the first one of them that it has, with
+// only so many blocks. If the two chains have split long ago, all of these can be blocks that both have. That is not all that the
+// peer has: the node has to ask for the next ones, until it finds those that it lacks.
+TEST(cryptonote_protocol_handler, a_split_is_found_however_long_ago_it_was)
+{
+  crypto::hash known{};
+  known.data[0] = 1;
+  const auto extend = [](std::vector<crypto::hash>& chain, size_t count) {
+    for (; count > 0; --count)
+    {
+      crypto::hash id;
+      make_test_block(7 + chain.size(), chain.back(), 6 + chain.size(), id);
+      chain.push_back(id);
+    }
+  };
+  // 'shared': blocks that both have after the first one, some of which end where an answer does
+  // 'beside': blocks of the peer after the split that are here as well, from another peer
+  struct split { size_t shared, own, peers, beside; };
+  constexpr size_t ANSWER = BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT;
+  std::vector<split> splits;
+  for (const size_t shared : {size_t(0), ANSWER - 2, ANSWER - 1, ANSWER, 2 * ANSWER - 3, 2 * ANSWER - 2, 2 * ANSWER - 1, 4 * ANSWER + 7})
+    for (const size_t peers : {size_t(5), ANSWER + 60})
+    {
+      splits.push_back({shared, 50, peers, 0});
+      splits.push_back({shared, 50, peers, peers - 4});
+      splits.push_back({shared, 50, peers, peers});
+    }
+  for (const split& s : splits)
+  {
+    SCOPED_TRACE(testing::Message() << s.shared << " shared blocks, then " << s.own << " here and " << s.peers << " there, of which " << s.beside << " are here as well");
+    surplus_blocks_test_core core;
+    surplus_blocks_test_p2p p2p;
+    surplus_blocks_test_handler handler{core, &p2p, true};
+    ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+    std::vector<crypto::hash> shared{known};
+    extend(shared, s.shared);
+    std::vector<crypto::hash> ours = shared, theirs = shared;
+    extend(ours, s.own);
+    extend(theirs, s.peers);
+    const size_t first_unknown = shared.size() + s.beside;
+    core.known = known;
+    core.remembers = core.names_its_top = true;
+    core.has.insert(ours.begin() + 1, ours.end());
+    for (size_t i = 1; i < ours.size(); ++i)
+      core.at_height[7 + i] = ours[i];
+    core.beside.insert(theirs.begin() + shared.size(), theirs.begin() + first_unknown);
+    core.has.insert(core.beside.begin(), core.beside.end());
+    ASSERT_EQ(core.get_current_blockchain_height(), 7 + ours.size());
+
+    cryptonote::cryptonote_connection_context peer;
+    set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+    p2p.connections = {&peer};
+    cryptonote::CORE_SYNC_DATA data{};
+    data.current_height = 7 + theirs.size();
+    data.top_id = theirs.back();
+    ASSERT_TRUE(handler.process_payload_sync_data(data, peer, false));
+    ASSERT_TRUE(handler.on_callback(peer));
+    size_t questions = 0;
+    while (p2p.asked == std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID} && questions <= theirs.size() / (ANSWER - 1) + 1)
+    {
+      ++questions;
+      cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request chain{};
+      ASSERT_NO_FATAL_FAILURE(answer_with_chain(p2p, theirs, chain));
+      p2p.asked.clear();
+      ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, peer, chain));
+    }
+    EXPECT_TRUE(p2p.dropped.empty());
+    EXPECT_EQ(p2p.fail_score, 0u);
+    EXPECT_EQ(questions, (std::min(first_unknown, theirs.size() - 1) - 1) / (ANSWER - 1) + 1);
+    if (first_unknown == theirs.size())
+    {
+      // there is nothing to get from it
+      EXPECT_EQ(std::count(p2p.asked.begin(), p2p.asked.end(), int(cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID)), 0);
+      EXPECT_EQ(peer.m_state, cryptonote::cryptonote_connection_context::state_normal);
+      continue;
+    }
+    ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID});
+    cryptonote::NOTIFY_REQUEST_GET_OBJECTS::request request{};
+    ASSERT_TRUE(read_sent<cryptonote::NOTIFY_REQUEST_GET_OBJECTS>(p2p.message.clone(), request));
+    ASSERT_FALSE(request.blocks.empty());
+    EXPECT_EQ(request.blocks.front(), theirs[first_unknown]);
+  }
+}
+
+// What the node names when it goes on after an entry of which it has got all blocks from others: first of all its top block, which this
+// peer has as well most of the time. With proof of stake also the last block of that entry, as the history alone may lead back to before it.
+TEST(cryptonote_protocol_handler, a_node_names_its_top_block_before_the_last_one_of_the_peer)
+{
+  std::vector<crypto::hash> chain(1, crypto::null_hash);
+  chain[0].data[0] = 1;
+  for (size_t i = 1; i <= 250; ++i)
+  {
+    crypto::hash id;
+    make_test_block(7 + i, chain.back(), 6 + i, id);
+    chain.push_back(id);
+  }
+  constexpr size_t LAST_NAMED = BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT - 1, TOP = 150;
+  for (const bool started : {true, false})
+  {
+    SCOPED_TRACE(testing::Message() << "proof of stake: " << started);
+    surplus_blocks_test_core core;
+    surplus_blocks_test_p2p p2p;
+    surplus_blocks_test_handler handler{core, &p2p, true};
+    ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+    core.known = chain[0];
+    core.remembers = true;
+    core.started = started;
+    cryptonote::cryptonote_connection_context peer;
+    set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+    p2p.connections = {&peer};
+    cryptonote::CORE_SYNC_DATA data{};
+    data.current_height = 7 + chain.size();
+    data.top_id = chain.back();
+    ASSERT_TRUE(handler.process_payload_sync_data(data, peer, false));
+    ASSERT_TRUE(handler.on_callback(peer));
+    cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::request entry{};
+    ASSERT_NO_FATAL_FAILURE(answer_with_chain(p2p, chain, entry));
+    ASSERT_EQ(entry.m_block_ids.back(), chain[LAST_NAMED]);
+    // the others bring more than that before the answer comes
+    for (size_t i = 1; i <= TOP; ++i)
+    {
+      core.has.insert(chain[i]);
+      core.at_height[7 + i] = chain[i];
+    }
+    core.names_its_top = true;
+    p2p.asked.clear();
+    ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, peer, entry));
+    EXPECT_TRUE(p2p.dropped.empty());
+    ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_CHAIN::ID});
+    cryptonote::NOTIFY_REQUEST_CHAIN::request request{};
+    ASSERT_TRUE(read_sent<cryptonote::NOTIFY_REQUEST_CHAIN>(p2p.message.clone(), request));
+    EXPECT_EQ(request.block_ids, started ? (std::list<crypto::hash>{chain[TOP], chain[LAST_NAMED], chain[0]}) : (std::list<crypto::hash>{chain[TOP], chain[0]}));
+  }
 }
 
 // The validators of another chain are none here, or have other numbers. What a peer on such a chain passes on from them says

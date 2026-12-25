@@ -899,7 +899,7 @@ crypto::hash Blockchain::get_tail_id() const
  *   powers of 2 less recent from there, so 13, 17, 25, etc...
  *
  */
-bool Blockchain::get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height) const
+bool Blockchain::get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height, const crypto::hash& also) const
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
@@ -911,10 +911,19 @@ bool Blockchain::get_short_chain_history(std::list<crypto::hash>& ids, uint64_t&
     return true;
 
   const db_rtxn_guard rtxn_guard(*m_db);
+  uint64_t also_height = 0; // (it is not on the chain, or it is in the list)
+  if (also != crypto::null_hash)
+    m_db->block_exists(also, &also_height);
   bool genesis_included = false;
   uint64_t current_back_offset = 1;
   while(current_back_offset < sz)
   {
+    if (also_height >= sz - current_back_offset)
+    {
+      if (also_height > sz - current_back_offset)
+        ids.push_back(also);
+      also_height = 0;
+    }
     ids.push_back(m_db->get_block_hash_from_height(sz - current_back_offset));
 
     if(sz-current_back_offset == 0)
@@ -933,6 +942,8 @@ bool Blockchain::get_short_chain_history(std::list<crypto::hash>& ids, uint64_t&
     ++i;
   }
 
+  if (also_height > 0)
+    ids.push_back(also);
   if (!genesis_included)
   {
     ids.push_back(m_db->get_block_hash_from_height(0));

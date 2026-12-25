@@ -2155,14 +2155,18 @@ skip:
         context.m_last_known_hash = crypto::null_hash;
       }
 
-      NOTIFY_REQUEST_CHAIN::request r = {};
-      m_core.get_short_chain_history(r.block_ids, context.m_expect_height);
-      CHECK_AND_ASSERT_MES(!r.block_ids.empty(), false, "Short chain history is empty");
-
       // Continue from this peer's last known block, which may still be queued.
       // One in our main chain is already covered by the chain history.
       int where;
-      if (context.m_last_known_hash != crypto::null_hash && m_core.have_block(context.m_last_known_hash, &where) && where == HAVE_BLOCK_MAIN_CHAIN)
+      const bool in_main_chain = context.m_last_known_hash != crypto::null_hash && m_core.have_block(context.m_last_known_hash, &where) && where == HAVE_BLOCK_MAIN_CHAIN;
+      // (Under the validators' proof of stake that is not enough. The steps of the history get larger and larger. If the
+      // chains have split long ago, all blocks that the peer may name in one answer can be older than the split. So the
+      // history names the last one of them as well, and the peer goes on from there.)
+      const bool name_it = in_main_chain && !from_current_chain && m_core.pos_may_have_started();
+      NOTIFY_REQUEST_CHAIN::request r = {};
+      m_core.get_short_chain_history(r.block_ids, context.m_expect_height, name_it ? context.m_last_known_hash : crypto::null_hash);
+      CHECK_AND_ASSERT_MES(!r.block_ids.empty(), false, "Short chain history is empty");
+      if (in_main_chain)
         context.m_last_known_hash = crypto::null_hash;
       if (!from_current_chain && context.m_last_known_hash != crypto::null_hash && r.block_ids.front() != context.m_last_known_hash)
       {
@@ -2373,22 +2377,35 @@ skip:
         if (skip > 0 && context.m_needed_objects.empty() && context.m_num_requested == 0)
         {
           // the peer gave us only hashes we already have, and we did not get anything from it since its last chain entry
-          boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
-          if (context.m_remote_blockchain_height > m_block_queue.get_next_needed_height(m_core.get_current_blockchain_height()))
+          const bool pos = m_core.pos_may_have_started();
+          bool has_more, ask_for_it;
+          if (pos)
           {
-            if (chain_entry_known())
+            // Under the validators' proof of stake the heights do not say whether the peer has blocks that are not here:
+            // its chain can be longer and have lost, or be shorter and have won. Its chain entry does. It goes up to the
+            // peer's top block, unless it is as long as an entry can be. (And the peer can have got a block since then.)
+            has_more = context.m_last_response_height + 1 < context.m_remote_blockchain_height;
+            ask_for_it = context.m_chain_entry_is_whole;
+          }
+          else
+          {
+            const boost::unique_lock<boost::mutex> check_span_lock{m_check_span_queue_mutex};
+            has_more = context.m_remote_blockchain_height > m_block_queue.get_next_needed_height(m_core.get_current_blockchain_height());
+            ask_for_it = has_more && chain_entry_known();
+          }
+          if (has_more)
+          {
+            if (ask_for_it)
             {
               MDEBUG(context << " all hashes up to " << context.m_last_response_height << " are known, asking for the next chain entry");
-              check_span_lock.unlock();
               return request_chain(false, false);
             }
             MERROR(context << " nothing we can request from this peer, and we did not request anything previously");
             return false;
           }
-          check_span_lock.unlock();
           MDEBUG(context << " nothing to get from this peer, and it is not ahead of us, all done");
           context.set_state_normal();
-          if (m_core.pos_may_have_started() ? no_peer_ahead() : m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
+          if (pos ? no_peer_ahead() : m_core.get_current_blockchain_height() >= m_core.get_target_blockchain_height())
             on_connection_synchronized();
           return true;
         }
@@ -2731,6 +2748,8 @@ skip:
       && (context.m_last_known_hash == crypto::null_hash
         ? arg.start_height + 1 == context.m_expect_height
         : arg.m_block_ids.front() == context.m_last_known_hash);
+    context.m_chain_entry_is_whole = arg.m_block_ids.size() >= BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT
+      || arg.start_height + arg.m_block_ids.size() == arg.total_height;
 
     context.m_expected_heights.clear();
     context.m_expected_heights.reserve(arg.m_block_ids.size());

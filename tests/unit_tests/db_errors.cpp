@@ -1327,13 +1327,15 @@ TEST_F(db_errors, while_questions_are_answered)
   ASSERT_TRUE(m_core.get_short_chain_history(known, height));
   known.pop_front();
   known.pop_front();
+  const crypto::hash between = m_chain.get_block_id_by_height(5);
+  ASSERT_FALSE(std::count(known.begin(), known.end(), between));
   std::ostringstream answer;
   enum : bool { MAY_SAY_NO = true, MUST_NOT_SAY_NO = false };
   const std::vector<std::pair<bool, std::function<bool()>>> questions{
     {MUST_NOT_SAY_NO, [&]() {
       std::list<crypto::hash> ids;
       uint64_t current_height;
-      if (!m_core.get_short_chain_history(ids, current_height))
+      if (!m_core.get_short_chain_history(ids, current_height, between))
         return false;
       answer << current_height;
       for (const crypto::hash &id: ids)
@@ -1728,4 +1730,40 @@ TEST_F(answers, about_blocks_beside_the_chain)
   ASSERT_EQ(m_core.get_tail_id(), id_of(others[0]));
   EXPECT_EQ(details_of(ours[0]).depth, 0);
   EXPECT_EQ(details_of(ours[1]).depth, 0);
+}
+
+// When the node asks a peer for its chain it can name one block more, for example the last one that this peer has named. It has
+// its place among the others by its height. A block that is beside the chain, or is not known, is not named
+TEST_F(answers, the_history_names_one_block_more)
+{
+  const entries ours = all_of(m_ours), others = all_of(m_others);
+  ASSERT_EQ(give(ours), "");
+  ASSERT_EQ(give(others), "");
+  ASSERT_EQ(m_core.get_tail_id(), id_of(others[2]));
+  const uint64_t height = m_core.get_current_blockchain_height();
+  const auto history = [&](const crypto::hash &also) {
+    std::list<crypto::hash> ids;
+    uint64_t current_height = 0;
+    EXPECT_TRUE(m_core.get_short_chain_history(ids, current_height, also));
+    EXPECT_EQ(current_height, height);
+    std::vector<uint64_t> heights;
+    for (const crypto::hash &id: ids)
+      heights.push_back(m_db->get_block_height(id));
+    return heights;
+  };
+  const std::vector<uint64_t> as_usual = history(crypto::null_hash);
+  EXPECT_EQ(as_usual.front(), height - 1);
+  EXPECT_EQ(as_usual.back(), 0u);
+  EXPECT_LT(as_usual.size(), height / 2);
+  for (uint64_t h = 0; h < height; ++h)
+  {
+    SCOPED_TRACE(testing::Message() << "with block " << h << " of " << height);
+    std::vector<uint64_t> expected = as_usual;
+    const auto at = std::lower_bound(expected.begin(), expected.end(), h, std::greater<uint64_t>());
+    if (*at != h)
+      expected.insert(at, h);
+    EXPECT_EQ(history(m_db->get_block_hash_from_height(h)), expected);
+  }
+  for (const crypto::hash &id: {id_of(ours[0]), id_of(ours[1]), crypto::cn_fast_hash("", 0)})
+    EXPECT_EQ(history(id), as_usual);
 }

@@ -141,6 +141,7 @@ namespace cryptonote
     crypto::hash m_last_known_hash;
     bool m_refresh_for_next_span = false;
     bool m_chain_entry_from_requested_hash = false;
+    bool m_chain_entry_is_whole = false;    // it went up to the peer's top block, or was as long as one can be
     // the peer's chain does not build on this node's final checkpoint (proof of stake): its validators may be other ones,
     // and what it passes on from them is of no use here. (The thread of another connection can find that out)
     copyable_atomic m_pos_apart = 0;

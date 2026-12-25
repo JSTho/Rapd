@@ -2821,7 +2821,8 @@ bool Blockchain::may_hold_elsewhere(const transaction_prefix &tx) const
     {
       if (output.height >= unsettled)
         return true;
-      const uint64_t soon = UNSETTLED_BLOCKS * (output.unlock_time < CRYPTONOTE_MAX_BLOCK_NUMBER ? 1 : DIFFICULTY_TARGET_V13);
+      // (the unsettled blocks in seconds, for an unlock time that is a time)
+      const uint64_t soon = (height - unsettled) * (output.unlock_time < CRYPTONOTE_MAX_BLOCK_NUMBER ? 1 : get_difficulty_target());
       if (!is_tx_spendtime_unlocked(output.unlock_time) && is_tx_spendtime_unlocked(output.unlock_time - std::min(output.unlock_time, soon)))
         return true;
     }
@@ -5222,7 +5223,11 @@ bool Blockchain::get_hard_fork_voting_info(uint8_t version, uint32_t &window, ui
 
 uint64_t Blockchain::get_difficulty_target() const
 {
-  return get_current_hard_fork_version() < HF_VERSION_TWO_MINUTE_BLOCK_TIME ? DIFFICULTY_TARGET_V1 : get_current_hard_fork_version() < HF_VERSION_PROOF_OF_STAKE ? DIFFICULTY_TARGET_V12 : DIFFICULTY_TARGET_V13;
+  const uint8_t version = get_current_hard_fork_version();
+  // a proof of stake block takes a slot
+  if (version >= HF_VERSION_ETH_POS)
+    return m_pos.config().seconds_per_slot;
+  return version < HF_VERSION_TWO_MINUTE_BLOCK_TIME ? DIFFICULTY_TARGET_V1 : version < HF_VERSION_PROOF_OF_STAKE ? DIFFICULTY_TARGET_V12 : DIFFICULTY_TARGET_V13;
 }
 
 std::map<uint64_t, std::tuple<uint64_t, uint64_t, uint64_t>> Blockchain:: get_output_histogram(const std::vector<uint64_t> &amounts, bool unlocked, uint64_t recent_cutoff, uint64_t min_count) const

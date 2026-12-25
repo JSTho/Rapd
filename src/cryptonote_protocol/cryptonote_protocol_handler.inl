@@ -1717,9 +1717,11 @@ skip:
             {
               if (!end_of_bad_span())
                 return leave_after_failure(started);
+              // (whoever has gone since then has sent it all the same)
+              m_p2p->add_host_fail(span_origin);
               if (!m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
                 LOG_PRINT_CCONTEXT_L1("Block verification failed, dropping connection");
-                drop_connection(context, true, true);
+                drop_connection(context, false, true);
                 return 1;
               }))
               {
@@ -1759,9 +1761,10 @@ skip:
             {
               if (!end_of_bad_span())
                 return leave_after_failure(started);
+              m_p2p->add_host_fail(span_origin);
               if (!m_p2p->for_connection(span_connection_id, [&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t f)->bool{
                 LOG_PRINT_CCONTEXT_L1("Block received at sync phase was marked as orphaned, dropping connection");
-                drop_connection(context, true, true);
+                drop_connection(context, false, true);
                 return 1;
               }))
               {

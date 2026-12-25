@@ -3334,7 +3334,7 @@ TEST(cryptonote_protocol_handler, nothing_stays_in_the_queue_after_a_download_ha
     ASSERT_NO_FATAL_FAILURE(send_blocks(handler, peer, 11, {block}));
   };
 
-  for (const outcome becomes : {outcome::too_early, outcome::before_final, outcome::node_failed, outcome::failed})
+  for (const outcome becomes : {outcome::too_early, outcome::before_final, outcome::node_failed, outcome::failed, outcome::on_unknown_block})
     for (const char* who : {"itself", "another one", "another one, and it has gone"})   // whose thread comes to the block
       for (const bool can_write : {true, false})
       {
@@ -3385,7 +3385,8 @@ TEST(cryptonote_protocol_handler, nothing_stays_in_the_queue_after_a_download_ha
         EXPECT_EQ(handler.get_block_queue().get_num_filled_spans(), can_write ? 0u : itself ? 1u : 2u);
         const bool ends = can_write && !goes_on && !gone;
         EXPECT_EQ(p2p.dropped, ends ? std::vector<boost::uuids::uuid>{second.m_connection_id} : std::vector<boost::uuids::uuid>{});
-        EXPECT_EQ(p2p.fail_score, ends && becomes == outcome::failed ? 1u : 0u);
+        // (a bad block is held against the address that it came from, also if the peer has hung up before anybody has looked at it)
+        EXPECT_EQ(p2p.fail_score, can_write && (becomes == outcome::failed || becomes == outcome::on_unknown_block) ? 1u : 0u);
         // nobody is asked for more blocks at once
         EXPECT_EQ(std::count(p2p.asked.begin(), p2p.asked.end(), int(cryptonote::NOTIFY_REQUEST_CHAIN::ID)), 0);
         EXPECT_EQ(std::count(p2p.asked.begin(), p2p.asked.end(), int(cryptonote::NOTIFY_REQUEST_GET_OBJECTS::ID)), 0);

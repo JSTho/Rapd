@@ -125,6 +125,30 @@ namespace rct {
     rctSig genRctSimple(const key & message, const ctkeyV & inSk, const keyV & destinations, const std::vector<xmr_amount> & inamounts, const std::vector<xmr_amount> & outamounts, xmr_amount txnFee, const ctkeyM & mixRing, const keyV &amount_keys, const std::vector<multisig_kLRki> *kLRki, multisig_out *msout, const std::vector<unsigned int> & index, ctkeyV &outSk, RangeProofType range_proof_type, hw::device &hwdev);
     bool verRct(const rctSig & rv, bool semantics);
     static inline bool verRct(const rctSig & rv) { return verRct(rv, true) && verRct(rv, false); }
+    // ---- the network tax (RCTTypeTax) ----
+    // The tax factor of an output: floor(2^64 (1 - r)^age), a number from 0 to 2^64, where 2^64 means
+    // untaxed. The rules that give each output its factor are the chain's (see cryptonote::tax_factor).
+    typedef unsigned __int128 tax_factor;
+    static const tax_factor TAX_FACTOR_ONE = (tax_factor)1 << 64;
+    key tax_factor_key(tax_factor p);
+    // What the inputs are worth after the tax: floor(sum_i p_i a_i / 2^64). False if a factor is above
+    // 2^64 or the sum does not fit in 64 bits.
+    bool tax_decayed_total(const std::vector<xmr_amount> &amounts, const std::vector<tax_factor> &factors, xmr_amount &total);
+    // A tax signature. The last destination is the tax output (to the mother wallet). inamounts are the
+    // amounts of the real inputs, taxFactors[i][j] the factor of ring member j of input i, index[i] the
+    // real member. The outputs before the last must sum to tax_decayed_total of the inputs with their
+    // real members' factors, the last is the rest of the inputs' sum. outMasks are the masks of the
+    // outputs: the key of an output of the mother wallet is made from its commitment, so its mask is
+    // known before the signature is made.
+    //
+    // Per input, a commitment S_i to p a (p the real member's factor, a its amount) and a ring signature
+    // with three rows per member j: its key P_j; C_j - C' (C' the input's pseudo output: the amounts
+    // are the same); p_j C' - S_i (S_i commits to p_j times that amount). The real member's row of
+    // secrets proves all three. For the transaction a commitment E to the remainder:
+    //   sum_i S_i = 2^64 (sum of the outputs before the last) + E,
+    // and E is proved to be below 2^64 with the outputs' range proof. So the outputs before the last sum
+    // to floor(sum_i p_i a_i / 2^64), and as all outputs sum to the inputs, the last one is the tax.
+    rctSig genRctTax(const key &message, const ctkeyV &inSk, const keyV &destinations, const std::vector<xmr_amount> &inamounts, const std::vector<xmr_amount> &outamounts, const keyV &outMasks, const ctkeyM &mixRing, const std::vector<keyV> &taxFactors, uint64_t taxSlot, const keyV &amount_keys, const std::vector<unsigned int> &index, ctkeyV &outSk, hw::device &hwdev);
     bool verRctSemanticsSimple(const rctSig & rv);
     bool verRctSemanticsSimple(const std::vector<const rctSig*> & rv);
     bool verRctNonSemanticsSimple(const rctSig & rv);

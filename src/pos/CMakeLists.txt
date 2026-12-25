@@ -33,7 +33,8 @@ set(pos_sources
   bls.cpp
   fork_choice.cpp
   pos_config.cpp
-  pos_state.cpp)
+  pos_state.cpp
+  pos_tax.cpp)
 
 set(pos_headers)
 

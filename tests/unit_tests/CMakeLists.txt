@@ -97,6 +97,7 @@ set(unit_tests_sources
   util.cpp
   varint.cpp
   ringct.cpp
+  tax.cpp
   output_selection.cpp
   vercmp.cpp
   ringdb.cpp

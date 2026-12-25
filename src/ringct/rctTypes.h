@@ -237,6 +237,10 @@ namespace rct {
       RCTTypeFull = 1,
       RCTTypeSimple = 2,
       RCTTypeBulletproof = 3,
+      // The payments of proof of stake blocks: no fee, and the network tax of every input goes to the
+      // mother wallet in the last output. Each ring signature has a third row that proves the tax of
+      // the real input; see genRctTax.
+      RCTTypeTax = 4,
     };
     enum RangeProofType { RangeProofBorromean, RangeProofBulletproof, RangeProofMultiOutputBulletproof, RangeProofPaddedBulletproof };
     struct rctSigBase {
@@ -248,9 +252,13 @@ namespace rct {
         std::vector<ecdhTuple> ecdhInfo;
         ctkeyV outPk;
         xmr_amount txnFee; // contains b
+        uint64_t taxSlot; // RCTTypeTax: the slot to which the age of the inputs is counted
+        // RCTTypeTax: the tax factor of every ring member, by input (not serialized: the verifier works
+        // it out from the chain, as the ring members themselves), see genRctTax
+        std::vector<keyV> taxFactors;
 
         rctSigBase() :
-          type(RCTTypeNull), message{}, mixRing{}, pseudoOuts{}, ecdhInfo{}, outPk{}, txnFee(0)
+          type(RCTTypeNull), message{}, mixRing{}, pseudoOuts{}, ecdhInfo{}, outPk{}, txnFee(0), taxSlot(0)
         {}
 
         template<bool W, template <bool> class Archive>
@@ -259,9 +267,11 @@ namespace rct {
           FIELD(type)
           if (type == RCTTypeNull)
             return ar.good();
-          if (type != RCTTypeFull && type != RCTTypeSimple && type != RCTTypeBulletproof)
+          if (type != RCTTypeFull && type != RCTTypeSimple && type != RCTTypeBulletproof && type != RCTTypeTax)
             return false;
           VARINT_FIELD(txnFee)
+          if (type == RCTTypeTax)
+            VARINT_FIELD(taxSlot)
           // inputs/outputs not saved, only here for serialization help
           // FIELD(message) - not serialized, it can be reconstructed
           // FIELD(mixRing) - not serialized, it can be reconstructed
@@ -317,6 +327,8 @@ namespace rct {
           FIELD(ecdhInfo)
           FIELD(outPk)
           VARINT_FIELD(txnFee)
+          if (type == RCTTypeTax)
+            VARINT_FIELD(taxSlot)
         END_SERIALIZE()
     };
     struct rctSigPrunable {
@@ -324,6 +336,11 @@ namespace rct {
         std::vector<Bulletproof> bulletproofs;
         std::vector<mgSig> MGs; // simple rct has N, full has 1
         keyV pseudoOuts; //C - for simple rct
+        // RCTTypeTax: for each input, a commitment to its amount times its tax factor, and for the
+        // transaction one to the remainder of their sum below 2^64 (see genRctTax). Both times 1/8, as
+        // the commitments of a bulletproof: the verifier takes 8 times the point.
+        keyV scaledOuts;
+        key taxRemainder;
 
         template<bool W, template <bool> class Archive>
         bool serialize_rctsig_prunable(Archive<W> &ar, uint8_t type, size_t inputs, size_t outputs, size_t mixin)
@@ -336,9 +353,9 @@ namespace rct {
             return false;
           if (type == RCTTypeNull)
             return ar.good();
-          if (type != RCTTypeFull && type != RCTTypeSimple && type != RCTTypeBulletproof)
+          if (type != RCTTypeFull && type != RCTTypeSimple && type != RCTTypeBulletproof && type != RCTTypeTax)
             return false;
-          if (type == RCTTypeBulletproof)
+          if (type == RCTTypeBulletproof || type == RCTTypeTax)
           {
             uint32_t nbp = bulletproofs.size();
             FIELD(nbp)
@@ -353,7 +370,8 @@ namespace rct {
               if (nbp - i > 1)
                 ar.delimit_array();
             }
-            if (n_bulletproof_max_amounts(bulletproofs) < outputs)
+            // (a tax transaction proves one more amount: the remainder)
+            if (n_bulletproof_max_amounts(bulletproofs) < outputs + (type == RCTTypeTax ? 1 : 0))
               return false;
             ar.end_array();
           }
@@ -377,7 +395,7 @@ namespace rct {
           ar.begin_array();
           // we keep a byte for size of MGs, because we don't know whether this is
           // a simple or full rct signature, and it's starting to annoy the hell out of me
-          size_t mg_elements = (type == RCTTypeSimple || type == RCTTypeBulletproof) ? inputs : 1;
+          size_t mg_elements = (type == RCTTypeSimple || type == RCTTypeBulletproof || type == RCTTypeTax) ? inputs : 1;
 
           // Each MGs has `cc` (`key`) AND at least 1 MGs[i].ss which has at least 1 `key`
           PREPARE_CUSTOM_VECTOR_SERIALIZATION(mg_elements, MGs, sizeof(key) * 2);
@@ -399,7 +417,8 @@ namespace rct {
             for (size_t j = 0; j < mixin + 1; ++j)
             {
               ar.begin_array();
-              size_t mg_ss2_elements = ((type == RCTTypeSimple || type == RCTTypeBulletproof) ? 1 : inputs) + 1;
+              // (the third row of a tax signature proves the tax)
+              size_t mg_ss2_elements = type == RCTTypeTax ? 3 : ((type == RCTTypeSimple || type == RCTTypeBulletproof) ? 1 : inputs) + 1;
               PREPARE_CUSTOM_VECTOR_SERIALIZATION(mg_ss2_elements, MGs[i].ss[j], sizeof(key));
               if (MGs[i].ss[j].size() != mg_ss2_elements)
                 return false;
@@ -425,7 +444,7 @@ namespace rct {
                ar.delimit_array();
           }
           ar.end_array();
-          if (type == RCTTypeBulletproof)
+          if (type == RCTTypeBulletproof || type == RCTTypeTax)
           {
             ar.tag("pseudoOuts");
             ar.begin_array();
@@ -439,6 +458,22 @@ namespace rct {
                 ar.delimit_array();
             }
             ar.end_array();
+          }
+          if (type == RCTTypeTax)
+          {
+            ar.tag("scaledOuts");
+            ar.begin_array();
+            PREPARE_CUSTOM_VECTOR_SERIALIZATION(inputs, scaledOuts, sizeof(key));
+            if (scaledOuts.size() != inputs)
+              return false;
+            for (size_t i = 0; i < inputs; ++i)
+            {
+              FIELDS(scaledOuts[i])
+              if (inputs - i > 1)
+                ar.delimit_array();
+            }
+            ar.end_array();
+            FIELD(taxRemainder)
           }
           return ar.good();
         }
@@ -455,12 +490,12 @@ namespace rct {
 
         keyV& get_pseudo_outs()
         {
-          return type == RCTTypeBulletproof ? p.pseudoOuts : pseudoOuts;
+          return type == RCTTypeBulletproof || type == RCTTypeTax ? p.pseudoOuts : pseudoOuts;
         }
 
         keyV const& get_pseudo_outs() const
         {
-          return type == RCTTypeBulletproof ? p.pseudoOuts : pseudoOuts;
+          return type == RCTTypeBulletproof || type == RCTTypeTax ? p.pseudoOuts : pseudoOuts;
         }
 
         BEGIN_SERIALIZE_OBJECT()

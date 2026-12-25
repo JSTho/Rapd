@@ -170,6 +170,7 @@ namespace rct {
         {
             case RCTTypeSimple:
             case RCTTypeBulletproof:
+            case RCTTypeTax:
                 return true;
             default:
                 return false;
@@ -181,6 +182,7 @@ namespace rct {
         switch (type)
         {
             case RCTTypeBulletproof:
+            case RCTTypeTax:
                 return true;
             default:
                 return false;

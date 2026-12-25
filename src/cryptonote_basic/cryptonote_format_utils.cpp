@@ -116,17 +116,21 @@ namespace cryptonote
             LOG_PRINT_L1("Failed to parse transaction from blob, bad bulletproofs L size in tx " << get_transaction_hash(tx));
             return false;
           }
+          // (the range proof of a tax signature also proves the remainder, see rct::genRctTax)
+          const bool tax = rv.type == rct::RCTTypeTax;
           const size_t max_outputs = 1 << (rv.p.bulletproofs[0].L.size() - 6);
-          if (max_outputs < tx.vout.size())
+          if (max_outputs < tx.vout.size() + (tax ? 1 : 0))
           {
             LOG_PRINT_L1("Failed to parse transaction from blob, bad bulletproofs max outputs in tx " << get_transaction_hash(tx));
             return false;
           }
           const size_t n_amounts = tx.vout.size();
           CHECK_AND_ASSERT_MES(n_amounts == rv.outPk.size(), false, "Internal error filling out V");
-          rv.p.bulletproofs[0].V.resize(n_amounts);
+          rv.p.bulletproofs[0].V.resize(n_amounts + (tax ? 1 : 0));
           for (size_t i = 0; i < n_amounts; ++i)
             rv.p.bulletproofs[0].V[i] = rct::scalarmultKey(rv.outPk[i].mask, rct::INV_EIGHT);
+          if (tax)
+            rv.p.bulletproofs[0].V[n_amounts] = rv.p.taxRemainder;
         }
       }
     }
@@ -291,7 +295,7 @@ namespace cryptonote
       // read RingCT type
       std::uint8_t rct_type = std::numeric_limits<std::uint8_t>::max();
       READ_BYTE(rct_type);
-      if (rct_type > rct::RCTTypeBulletproof)
+      if (rct_type > rct::RCTTypeTax)
         return false;
 
       // skip unprunable RingCT fields
@@ -299,6 +303,12 @@ namespace cryptonote
       {
         // skip txnFee
         READ_VARINT(dummy);
+
+        // and the tax slot of a tax signature
+        if (rct_type == rct::RCTTypeTax)
+        {
+          READ_VARINT(dummy);
+        }
 
         // if RCTTypeSimple, skip pseudoOutputs
         if (rct_type == rct::RCTTypeSimple)

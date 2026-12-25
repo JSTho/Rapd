@@ -1079,6 +1079,10 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::rctSig& 
     INSERT_INTO_JSON_OBJECT(dest, encrypted, sig.ecdhInfo);
     INSERT_INTO_JSON_OBJECT(dest, commitments, transform(sig.outPk, just_mask));
     INSERT_INTO_JSON_OBJECT(dest, fee, sig.txnFee);
+    if (sig.type == rct::RCTTypeTax)
+    {
+      INSERT_INTO_JSON_OBJECT(dest, tax_slot, sig.taxSlot);
+    }
   }
 
   // prunable
@@ -1090,6 +1094,11 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::rctSig& 
     INSERT_INTO_JSON_OBJECT(dest, bulletproofs, sig.p.bulletproofs);
     INSERT_INTO_JSON_OBJECT(dest, mlsags, sig.p.MGs);
     INSERT_INTO_JSON_OBJECT(dest, pseudo_outs, sig.get_pseudo_outs());
+    if (sig.type == rct::RCTTypeTax)
+    {
+      INSERT_INTO_JSON_OBJECT(dest, scaled_outs, sig.p.scaledOuts);
+      INSERT_INTO_JSON_OBJECT(dest, tax_remainder, sig.p.taxRemainder);
+    }
 
     dest.EndObject();
   }
@@ -1114,6 +1123,10 @@ void fromJsonValue(const rapidjson::Value& val, rct::rctSig& sig)
   GET_FROM_JSON_OBJECT(val, sig.ecdhInfo, encrypted);
   GET_FROM_JSON_OBJECT(val, commitments, commitments);
   GET_FROM_JSON_OBJECT(val, sig.txnFee, fee);
+  if (sig.type == rct::RCTTypeTax)
+  {
+    GET_FROM_JSON_OBJECT(val, sig.taxSlot, tax_slot);
+  }
   }
 
   // prunable
@@ -1127,6 +1140,11 @@ void fromJsonValue(const rapidjson::Value& val, rct::rctSig& sig)
     GET_FROM_JSON_OBJECT(prunable, sig.p.bulletproofs, bulletproofs);
     GET_FROM_JSON_OBJECT(prunable, sig.p.MGs, mlsags);
     GET_FROM_JSON_OBJECT(prunable, pseudo_outs, pseudo_outs);
+    if (sig.type == rct::RCTTypeTax)
+    {
+      GET_FROM_JSON_OBJECT(prunable, sig.p.scaledOuts, scaled_outs);
+      GET_FROM_JSON_OBJECT(prunable, sig.p.taxRemainder, tax_remainder);
+    }
 
     sig.get_pseudo_outs() = std::move(pseudo_outs);
   }

@@ -429,7 +429,7 @@ namespace rct {
       hashes.push_back(hash2rct(h));
 
       keyV kv;
-      if (rv.type == RCTTypeBulletproof)
+      if (rv.type == RCTTypeBulletproof || rv.type == RCTTypeTax)
       {
         kv.reserve((6*2+9) * rv.p.bulletproofs.size());
         for (const auto &p: rv.p.bulletproofs)
@@ -449,6 +449,13 @@ namespace rct {
           kv.push_back(p.a);
           kv.push_back(p.b);
           kv.push_back(p.t);
+        }
+        // (also bound by the ring signatures and the range proof, but hashed so that the message names them)
+        if (rv.type == RCTTypeTax)
+        {
+          for (const key &k: rv.p.scaledOuts)
+            kv.push_back(k);
+          kv.push_back(rv.p.taxRemainder);
         }
       }
       else
@@ -908,6 +915,239 @@ namespace rct {
         return genRctSimple(message, inSk, destinations, inamounts, outamounts, txnFee, mixRing, amount_keys, kLRki, msout, index, outSk, RangeProofBorromean, hwdev);
     }
 
+    //---------------------------------------------------------------------------
+    // The network tax: see rctSigs.h.
+    key tax_factor_key(tax_factor p)
+    {
+        key k = zero();
+        for (size_t i = 0; i < 16; ++i)
+            k.bytes[i] = (uint8_t)(p >> (8 * i));
+        return k;
+    }
+
+    namespace
+    {
+        // the factor that a key holds, if it is one (at most 2^64)
+        bool tax_factor_from_key(const key &k, tax_factor &p)
+        {
+            for (size_t i = 9; i < 32; ++i)
+                if (k.bytes[i])
+                    return false;
+            p = 0;
+            for (size_t i = 0; i < 9; ++i)
+                p |= (tax_factor)k.bytes[i] << (8 * i);
+            return p <= TAX_FACTOR_ONE;
+        }
+
+        // floor(sum p_i a_i / 2^64) and the remainder (below 2^64)
+        bool tax_decayed_total(const std::vector<xmr_amount> &amounts, const std::vector<tax_factor> &factors, xmr_amount &total, xmr_amount &remainder)
+        {
+            if (amounts.size() != factors.size())
+                return false;
+            tax_factor high = 0, low = 0;
+            for (size_t i = 0; i < amounts.size(); ++i)
+            {
+                if (factors[i] > TAX_FACTOR_ONE)
+                    return false;
+                // (below 2^128: the factor is at most 2^64 and the amount below)
+                const tax_factor product = factors[i] * amounts[i];
+                high += product >> 64;
+                low += (uint64_t)product;
+                if (high >> 64 || low >> 120)
+                    return false;
+            }
+            const tax_factor sum = high + (low >> 64);
+            if (sum >> 64)
+                return false;
+            total = (xmr_amount)sum;
+            remainder = (xmr_amount)low;
+            return true;
+        }
+
+        // the commitment to p a, the input's amount times its tax factor, below 2^128
+        key scaled_amount_key(tax_factor p, xmr_amount a)
+        {
+            return tax_factor_key(p * a);
+        }
+
+        // The rows of a tax ring signature: per member j, P_j; C_j - C'; p_j C' - S.
+        bool tax_ring_matrix(const ctkeyV &pubs, const key &Cpseudo, const key &Cscaled, const keyV &factors, keyM &M)
+        {
+            const size_t cols = pubs.size();
+            if (cols < 1 || factors.size() != cols)
+                return false;
+            M.assign(cols, keyV(3));
+            for (size_t i = 0; i < cols; ++i)
+            {
+                tax_factor p;
+                if (!tax_factor_from_key(factors[i], p))
+                    return false;
+                M[i][0] = pubs[i].dest;
+                subKeys(M[i][1], pubs[i].mask, Cpseudo);
+                subKeys(M[i][2], scalarmultKey(Cpseudo, factors[i]), Cscaled);
+            }
+            return true;
+        }
+
+        mgSig proveRctMGTax(const key &message, const ctkeyV &pubs, const ctkey &inSk, const key &a, const key &Cpseudo, const key &y, const key &Cscaled, const keyV &factors, unsigned int index, hw::device &hwdev)
+        {
+            keyM M;
+            CHECK_AND_ASSERT_THROW_MES(tax_ring_matrix(pubs, Cpseudo, Cscaled, factors, M), "Bad ring or tax factors");
+            CHECK_AND_ASSERT_THROW_MES(index < pubs.size(), "Bad index into the ring");
+            keyV sk(3);
+            sk[0] = copy(inSk.dest);
+            sc_sub(sk[1].bytes, inSk.mask.bytes, a.bytes);
+            // p a' - y: the secret of p C' - S, where C' = a' G + v H and S = y G + p v H
+            sc_mul(sk[2].bytes, factors[index].bytes, a.bytes);
+            sc_sub(sk[2].bytes, sk[2].bytes, y.bytes);
+            mgSig result = MLSAG_Gen(message, M, sk, NULL, NULL, index, 1, hwdev);
+            memwipe(sk.data(), sk.size() * sizeof(key));
+            return result;
+        }
+
+        bool verRctMGTax(const key &message, const mgSig &mg, const ctkeyV &pubs, const key &Cpseudo, const key &Cscaled, const keyV &factors)
+        {
+            try
+            {
+                PERF_TIMER(verRctMGTax);
+                keyM M;
+                if (!tax_ring_matrix(pubs, Cpseudo, Cscaled, factors, M))
+                    return false;
+                return MLSAG_Ver(message, M, mg, 1);
+            }
+            catch (...) { return false; }
+        }
+
+        // sum_i 8 S_i = 2^64 (sum of the outputs before the last) + 8 E
+        bool tax_sum_holds(const rctSig &rv)
+        {
+            if (rv.outPk.empty())
+                return false;
+            keyV scaled(rv.p.scaledOuts.size());
+            for (size_t i = 0; i < rv.p.scaledOuts.size(); ++i)
+                scaled[i] = scalarmult8(rv.p.scaledOuts[i]);
+            keyV untaxed(rv.outPk.size() - 1);
+            for (size_t i = 0; i + 1 < rv.outPk.size(); ++i)
+                untaxed[i] = rv.outPk[i].mask;
+            const key left = addKeys(scaled);
+            key right = scalarmultKey(addKeys(untaxed), tax_factor_key(TAX_FACTOR_ONE));
+            addKeys(right, right, scalarmult8(rv.p.taxRemainder));
+            return equalKeys(left, right);
+        }
+    }
+
+    bool tax_decayed_total(const std::vector<xmr_amount> &amounts, const std::vector<tax_factor> &factors, xmr_amount &total)
+    {
+        xmr_amount remainder;
+        return tax_decayed_total(amounts, factors, total, remainder);
+    }
+
+    rctSig genRctTax(const key &message, const ctkeyV &inSk, const keyV &destinations, const std::vector<xmr_amount> &inamounts, const std::vector<xmr_amount> &outamounts, const keyV &outMasks, const ctkeyM &mixRing, const std::vector<keyV> &taxFactors, uint64_t taxSlot, const keyV &amount_keys, const std::vector<unsigned int> &index, ctkeyV &outSk, hw::device &hwdev)
+    {
+        const size_t m = inamounts.size(), n = outamounts.size();
+        CHECK_AND_ASSERT_THROW_MES(m > 0, "Empty inamounts");
+        CHECK_AND_ASSERT_THROW_MES(n > 0, "No tax output");
+        CHECK_AND_ASSERT_THROW_MES(n + 1 <= BULLETPROOF_MAX_OUTPUTS, "Too many outputs");
+        CHECK_AND_ASSERT_THROW_MES(inSk.size() == m && index.size() == m && mixRing.size() == m && taxFactors.size() == m, "Mismatched input sizes");
+        CHECK_AND_ASSERT_THROW_MES(destinations.size() == n && amount_keys.size() == n && outMasks.size() == n, "Mismatched output sizes");
+        std::vector<tax_factor> real(m);
+        for (size_t i = 0; i < m; ++i)
+        {
+            CHECK_AND_ASSERT_THROW_MES(index[i] < mixRing[i].size(), "Bad index into mixRing");
+            CHECK_AND_ASSERT_THROW_MES(taxFactors[i].size() == mixRing[i].size(), "Mismatched tax factors and ring");
+            CHECK_AND_ASSERT_THROW_MES(tax_factor_from_key(taxFactors[i][index[i]], real[i]), "Bad tax factor");
+        }
+        xmr_amount decayed, remainder;
+        CHECK_AND_ASSERT_THROW_MES(tax_decayed_total(inamounts, real, decayed, remainder), "The inputs are too large");
+        xmr_amount untaxed_out = 0, in = 0;
+        for (size_t j = 0; j + 1 < n; ++j)
+        {
+            CHECK_AND_ASSERT_THROW_MES(untaxed_out + outamounts[j] >= untaxed_out, "The outputs are too large");
+            untaxed_out += outamounts[j];
+        }
+        for (size_t i = 0; i < m; ++i)
+        {
+            CHECK_AND_ASSERT_THROW_MES(in + inamounts[i] >= in, "The inputs are too large");
+            in += inamounts[i];
+        }
+        CHECK_AND_ASSERT_THROW_MES(untaxed_out == decayed, "The outputs are not what the inputs are worth after the tax");
+        CHECK_AND_ASSERT_THROW_MES(outamounts[n - 1] == in - decayed, "The last output is not the tax");
+
+        rctSig rv;
+        rv.type = RCTTypeTax;
+        rv.message = message;
+        rv.txnFee = 0;
+        rv.taxSlot = taxSlot;
+        rv.mixRing = mixRing;
+        rv.taxFactors = taxFactors;
+        rv.outPk.resize(n);
+        rv.ecdhInfo.resize(n);
+        outSk.resize(n);
+
+        // S_i = y_i G + p_i a_i H, kept as S_i / 8
+        keyV y(m), Cscaled(m);
+        rv.p.scaledOuts.resize(m);
+        key sum_y = zero();
+        for (size_t i = 0; i < m; ++i)
+        {
+            skGen(y[i]);
+            addKeys2(Cscaled[i], y[i], scaled_amount_key(real[i], inamounts[i]), H);
+            rv.p.scaledOuts[i] = scalarmultKey(Cscaled[i], INV_EIGHT);
+            sc_add(sum_y.bytes, sum_y.bytes, y[i].bytes);
+        }
+        // the mask of E: sum y_i - 2^64 (sum of the masks of the outputs before the last)
+        key sum_untaxed_masks = zero();
+        for (size_t j = 0; j + 1 < n; ++j)
+            sc_add(sum_untaxed_masks.bytes, sum_untaxed_masks.bytes, outMasks[j].bytes);
+        key remainder_mask;
+        sc_mul(remainder_mask.bytes, tax_factor_key(TAX_FACTOR_ONE).bytes, sum_untaxed_masks.bytes);
+        sc_sub(remainder_mask.bytes, sum_y.bytes, remainder_mask.bytes);
+
+        // one range proof for the outputs and the remainder
+        std::vector<uint64_t> proved(outamounts);
+        proved.push_back(remainder);
+        keyV masks(outMasks);
+        masks.push_back(remainder_mask);
+        rv.p.bulletproofs.push_back(bulletproof_PROVE(proved, masks));
+        CHECK_AND_ASSERT_THROW_MES(rv.p.bulletproofs.back().V.size() == n + 1, "V does not have the expected size");
+        #ifdef DBG
+        CHECK_AND_ASSERT_THROW_MES(verBulletproof(rv.p.bulletproofs.back()), "verBulletproof failed on newly created proof");
+        #endif
+        key sumout = zero();
+        for (size_t j = 0; j < n; ++j)
+        {
+            rv.outPk[j].dest = copy(destinations[j]);
+            rv.outPk[j].mask = scalarmult8(rv.p.bulletproofs.back().V[j]);
+            outSk[j].mask = masks[j];
+            sc_add(sumout.bytes, outSk[j].mask.bytes, sumout.bytes);
+            rv.ecdhInfo[j].mask = copy(outSk[j].mask);
+            rv.ecdhInfo[j].amount = d2h(outamounts[j]);
+            hwdev.ecdhEncode(rv.ecdhInfo[j], amount_keys[j]);
+        }
+        rv.p.taxRemainder = rv.p.bulletproofs.back().V[n];
+
+        // pseudo outputs whose masks sum to the outputs' masks
+        rv.p.pseudoOuts.resize(m);
+        keyV a(m);
+        key sumpouts = zero();
+        for (size_t i = 0; i + 1 < m; ++i)
+        {
+            skGen(a[i]);
+            sc_add(sumpouts.bytes, a[i].bytes, sumpouts.bytes);
+            genC(rv.p.pseudoOuts[i], a[i], inamounts[i]);
+        }
+        sc_sub(a[m - 1].bytes, sumout.bytes, sumpouts.bytes);
+        genC(rv.p.pseudoOuts[m - 1], a[m - 1], inamounts[m - 1]);
+
+        const key full_message = get_pre_mlsag_hash(rv, hwdev);
+        rv.p.MGs.resize(m);
+        for (size_t i = 0; i < m; ++i)
+            rv.p.MGs[i] = proveRctMGTax(full_message, rv.mixRing[i], inSk[i], a[i], rv.p.pseudoOuts[i], y[i], Cscaled[i], taxFactors[i], index[i], hwdev);
+        memwipe(y.data(), y.size() * sizeof(key));
+        memwipe(a.data(), a.size() * sizeof(key));
+        return rv;
+    }
+
     //RingCT protocol
     //genRct: 
     //   creates an rctSig with all data necessary to verify the rangeProofs and that the signer owns one of the
@@ -999,11 +1239,25 @@ namespace rct {
         {
           CHECK_AND_ASSERT_MES(rvp, false, "rctSig pointer is NULL");
           const rctSig &rv = *rvp;
-          CHECK_AND_ASSERT_MES(rv.type == RCTTypeSimple || rv.type == RCTTypeBulletproof, false, "verRctSemanticsSimple called on non simple rctSig");
+          CHECK_AND_ASSERT_MES(rv.type == RCTTypeSimple || rv.type == RCTTypeBulletproof || rv.type == RCTTypeTax, false, "verRctSemanticsSimple called on non simple rctSig");
           const bool bulletproof = is_rct_bulletproof(rv.type);
+          if (rv.type == RCTTypeTax)
+          {
+            // one range proof for the outputs and the remainder, whose commitments are the ones of the
+            // signature; no fee; a commitment to the scaled amount for each input
+            CHECK_AND_ASSERT_MES(!rv.outPk.empty(), false, "No tax output");
+            CHECK_AND_ASSERT_MES(rv.p.bulletproofs.size() == 1, false, "Not one range proof");
+            const Bulletproof &proof = rv.p.bulletproofs[0];
+            CHECK_AND_ASSERT_MES(proof.V.size() == rv.outPk.size() + 1, false, "Mismatched sizes of outPk and the range proof");
+            for (size_t i = 0; i < rv.outPk.size(); ++i)
+              CHECK_AND_ASSERT_MES(equalKeys(scalarmult8(proof.V[i]), rv.outPk[i].mask), false, "The range proof is not for the outputs");
+            CHECK_AND_ASSERT_MES(equalKeys(proof.V.back(), rv.p.taxRemainder), false, "The range proof is not for the remainder");
+            CHECK_AND_ASSERT_MES(rv.txnFee == 0, false, "A tax transaction pays a fee");
+            CHECK_AND_ASSERT_MES(rv.p.scaledOuts.size() == rv.p.MGs.size(), false, "Mismatched sizes of rv.p.scaledOuts and rv.p.MGs");
+          }
           if (bulletproof)
           {
-            CHECK_AND_ASSERT_MES(rv.outPk.size() == n_bulletproof_amounts(rv.p.bulletproofs), false, "Mismatched sizes of outPk and bulletproofs");
+            CHECK_AND_ASSERT_MES(rv.outPk.size() + (rv.type == RCTTypeTax ? 1 : 0) == n_bulletproof_amounts(rv.p.bulletproofs), false, "Mismatched sizes of outPk and bulletproofs");
             CHECK_AND_ASSERT_MES(rv.p.pseudoOuts.size() == rv.p.MGs.size(), false, "Mismatched sizes of rv.p.pseudoOuts and rv.p.MGs");
             CHECK_AND_ASSERT_MES(rv.pseudoOuts.empty(), false, "rv.pseudoOuts is not empty");
           }
@@ -1042,6 +1296,12 @@ namespace rct {
           //check pseudoOuts vs Outs..
           if (!equalKeys(sumPseudoOuts, sumOutpks)) {
             LOG_PRINT_L1("Sum check failed");
+            return false;
+          }
+
+          // the outputs before the last are what the inputs are worth after the tax
+          if (rv.type == RCTTypeTax && !tax_sum_holds(rv)) {
+            LOG_PRINT_L1("Tax sum check failed");
             return false;
           }
 
@@ -1099,7 +1359,14 @@ namespace rct {
       {
         PERF_TIMER(verRctNonSemanticsSimple);
 
-        CHECK_AND_ASSERT_MES(rv.type == RCTTypeSimple || rv.type == RCTTypeBulletproof, false, "verRctNonSemanticsSimple called on non simple rctSig");
+        CHECK_AND_ASSERT_MES(rv.type == RCTTypeSimple || rv.type == RCTTypeBulletproof || rv.type == RCTTypeTax, false, "verRctNonSemanticsSimple called on non simple rctSig");
+        if (rv.type == RCTTypeTax)
+        {
+          CHECK_AND_ASSERT_MES(rv.p.scaledOuts.size() == rv.mixRing.size(), false, "Mismatched sizes of rv.p.scaledOuts and mixRing");
+          CHECK_AND_ASSERT_MES(rv.taxFactors.size() == rv.mixRing.size(), false, "Mismatched sizes of the tax factors and mixRing");
+          for (size_t i = 0; i < rv.mixRing.size(); ++i)
+            CHECK_AND_ASSERT_MES(rv.taxFactors[i].size() == rv.mixRing[i].size(), false, "Mismatched sizes of the tax factors and a ring");
+        }
         const bool bulletproof = is_rct_bulletproof(rv.type);
         // semantics check is early, and mixRing/MGs aren't resolved yet
         if (bulletproof)
@@ -1120,9 +1387,14 @@ namespace rct {
         results.clear();
         results.resize(rv.mixRing.size());
         for (size_t i = 0 ; i < rv.mixRing.size() ; i++) {
-          tpool.submit(&waiter, [&, i] {
-              results[i] = verRctMGSimple(message, rv.p.MGs[i], rv.mixRing[i], pseudoOuts[i]);
-          });
+          if (rv.type == RCTTypeTax)
+            tpool.submit(&waiter, [&, i] {
+                results[i] = verRctMGTax(message, rv.p.MGs[i], rv.mixRing[i], pseudoOuts[i], scalarmult8(rv.p.scaledOuts[i]), rv.taxFactors[i]);
+            });
+          else
+            tpool.submit(&waiter, [&, i] {
+                results[i] = verRctMGSimple(message, rv.p.MGs[i], rv.mixRing[i], pseudoOuts[i]);
+            });
         }
         if (!waiter.wait())
           return false;
@@ -1150,7 +1422,7 @@ namespace rct {
     }
 
     xmr_amount decodeRct(const rctSig & rv, const key & sk, unsigned int i, key & mask, hw::device &hwdev) {
-        CHECK_AND_ASSERT_MES(rv.type != RCTTypeNull && rv.type <= RCTTypeBulletproof,
+        CHECK_AND_ASSERT_MES(rv.type != RCTTypeNull && rv.type <= RCTTypeTax,
           false, "decodeRct called on unrecognized rctSig type");
         CHECK_AND_ASSERT_THROW_MES(i < rv.ecdhInfo.size(), "Bad index");
         CHECK_AND_ASSERT_THROW_MES(rv.outPk.size() == rv.ecdhInfo.size(), "Mismatched sizes of rv.outPk and rv.ecdhInfo");

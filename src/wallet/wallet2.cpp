@@ -164,6 +164,25 @@ static const std::string MULTISIG_SIGNATURE_MAGIC = "SigMultisigPkV1";
 
 static const std::string ASCII_OUTPUT_MAGIC = "RapidlyAsciiDataV1";
 
+// Files and texts made before Monero and XCash became Rapidly: their marks begin with "X-CASH " where they now begin
+// with "Rapidly ", and the text form is named MoneroAsciiDataV1. The wallet still reads them.
+static const std::string ASCII_OUTPUT_MAGIC_BEFORE_RENAME = "MoneroAsciiDataV1";
+
+// data with the mark it has since the rename: a mark that begins with "X-CASH " in place of "Rapidly " is put under
+// the new name. The last byte of a mark (the version of the format) is not looked at here, so that the readers can
+// still tell an older version from a bad mark.
+static std::string under_current_mark(const std::string &data, const char *mark)
+{
+  static const std::string before = "X-CASH ", now = "Rapidly ";
+  const std::string text(mark, strlen(mark) - 1);
+  if (text.compare(0, now.size(), now) != 0)
+    return data;
+  const std::string old_text = before + text.substr(now.size());
+  if (data.compare(0, old_text.size(), old_text) != 0)
+    return data;
+  return now + data.substr(before.size());
+}
+
 static const std::string BACKGROUND_WALLET_SUFFIX = ".background";
 
 boost::mutex tools::wallet2::default_daemon_address_lock;
@@ -8440,7 +8459,7 @@ bool wallet2::load_unsigned_tx(const std::string &unsigned_filename, unsigned_tx
 //----------------------------------------------------------------------------------------------------
 bool wallet2::parse_unsigned_tx_from_str(const std::string &unsigned_tx_st, unsigned_tx_set &exported_txs) const
 {
-  std::string s = unsigned_tx_st;
+  std::string s = under_current_mark(unsigned_tx_st, UNSIGNED_TX_PREFIX);
   const size_t magiclen = strlen(UNSIGNED_TX_PREFIX) - 1;
   if (s.size() < magiclen + 1 || strncmp(s.c_str(), UNSIGNED_TX_PREFIX, magiclen))
   {
@@ -8817,7 +8836,7 @@ bool wallet2::parse_tx_from_str(const std::string &signed_tx_st, std::vector<too
     return false;
   }
 
-  std::string s = signed_tx_st;
+  std::string s = under_current_mark(signed_tx_st, SIGNED_TX_PREFIX);
   signed_tx_set signed_txs;
 
   const size_t magiclen = strlen(SIGNED_TX_PREFIX) - 1;
@@ -9069,6 +9088,7 @@ bool wallet2::save_multisig_tx(const std::vector<pending_tx>& ptx_vector, const 
 //----------------------------------------------------------------------------------------------------
 bool wallet2::parse_multisig_tx_from_str(std::string multisig_tx_st, multisig_tx_set &exported_txs) const
 {
+  multisig_tx_st = under_current_mark(multisig_tx_st, MULTISIG_UNSIGNED_TX_PREFIX);
   const size_t magiclen = strlen(MULTISIG_UNSIGNED_TX_PREFIX);
   if (strncmp(multisig_tx_st.c_str(), MULTISIG_UNSIGNED_TX_PREFIX, magiclen))
   {
@@ -14561,6 +14581,7 @@ uint64_t wallet2::import_key_images(const std::string &filename, uint64_t &spent
 
   THROW_WALLET_EXCEPTION_IF(!r, error::wallet_internal_error, std::string(tr("failed to read file ")) + filename);
 
+  data = under_current_mark(data, KEY_IMAGE_EXPORT_FILE_MAGIC);
   const size_t magiclen = strlen(KEY_IMAGE_EXPORT_FILE_MAGIC);
   if (data.size() < magiclen || memcmp(data.data(), KEY_IMAGE_EXPORT_FILE_MAGIC, magiclen))
   {
@@ -15650,13 +15671,16 @@ size_t wallet2::import_outputs(const std::tuple<uint64_t, uint64_t, std::vector<
 bool wallet2::has_output_export_magic(epee::span<const uint8_t> data)
 {
   constexpr size_t magiclen = sizeof(OUTPUT_EXPORT_FILE_MAGIC) - 1;
-  return data.size() >= magiclen && memcmp(data.data(), OUTPUT_EXPORT_FILE_MAGIC, magiclen) == 0;
+  if (data.size() >= magiclen && memcmp(data.data(), OUTPUT_EXPORT_FILE_MAGIC, magiclen) == 0)
+    return true;
+  const std::string head = under_current_mark(std::string(reinterpret_cast<const char*>(data.data()), std::min<size_t>(data.size(), 64)), OUTPUT_EXPORT_FILE_MAGIC);
+  return head.size() >= magiclen && memcmp(head.data(), OUTPUT_EXPORT_FILE_MAGIC, magiclen) == 0;
 }
 //----------------------------------------------------------------------------------------------------
 size_t wallet2::import_outputs_from_str(const std::string &outputs_st)
 {
   PERF_TIMER(import_outputs_from_str);
-  std::string data = outputs_st;
+  std::string data = under_current_mark(outputs_st, OUTPUT_EXPORT_FILE_MAGIC);
   constexpr size_t magiclen = sizeof(OUTPUT_EXPORT_FILE_MAGIC) - 1;
   if (!has_output_export_magic(epee::strspan<uint8_t>(data)))
   {
@@ -16034,6 +16058,7 @@ size_t wallet2::import_multisig(std::vector<cryptonote::blobdata> blobs, bool re
 
   for (cryptonote::blobdata &data: blobs)
   {
+    data = under_current_mark(data, MULTISIG_EXPORT_FILE_MAGIC);
     const size_t magiclen = strlen(MULTISIG_EXPORT_FILE_MAGIC);
     THROW_WALLET_EXCEPTION_IF(data.size() < magiclen || memcmp(data.data(), MULTISIG_EXPORT_FILE_MAGIC, magiclen),
         error::wallet_internal_error, "Bad multisig info file magic in ");
@@ -16653,7 +16678,8 @@ bool wallet2::load_from_file(const std::string& path_to_file, std::string& targe
     return false;
   }
 
-  if (!boost::algorithm::contains(boost::make_iterator_range(data.begin(), data.end()), ASCII_OUTPUT_MAGIC))
+  if (!boost::algorithm::contains(boost::make_iterator_range(data.begin(), data.end()), ASCII_OUTPUT_MAGIC) &&
+      !boost::algorithm::contains(boost::make_iterator_range(data.begin(), data.end()), ASCII_OUTPUT_MAGIC_BEFORE_RENAME))
   {
     // It's NOT our ascii dump.
     target_str = std::move(data);

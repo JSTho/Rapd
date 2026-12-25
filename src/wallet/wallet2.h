@@ -1172,8 +1172,35 @@ private:
       a & m_background_sync_data;
     }
 
+    // The mark at the start of the cache. Caches written before Monero and XCash became Rapidly begin with
+    // "X-CASH wallet cache", one byte shorter: they are still read.
+    template <bool W, template <bool> class Archive>
+    static bool serialize_cache_mark(Archive<W> &ar)
+    {
+      static const std::string mark = "Rapidly wallet cache", mark_before_rename = "X-CASH wallet cache";
+      ar.tag("magic");
+      if (W)
+      {
+        std::string m = mark;
+        ar.serialize_blob((void*)m.data(), m.size());
+        return ar.good();
+      }
+      std::string m(mark_before_rename.size(), '\0');
+      ar.serialize_blob((void*)m.data(), m.size());
+      if (!ar.good())
+        return false;
+      if (m == mark_before_rename)
+        return true;
+      if (m != mark.substr(0, m.size()))
+        return false;
+      char last = 0;
+      ar.serialize_blob(&last, 1);
+      return ar.good() && last == mark.back();
+    }
+
     BEGIN_SERIALIZE_OBJECT()
-      MAGIC_FIELD("Rapidly wallet cache")
+      if (!serialize_cache_mark(ar))
+        return false;
       // version 2 adds the background sync data; with background sync off the cache is still written as
       // version 1, so that builds without background sync can open it. Version 3 adds the times of the blocks that
       // hold the wallet's outputs (for the network tax): it is only written once there are any.

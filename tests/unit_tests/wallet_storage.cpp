@@ -43,6 +43,10 @@
 #include "wallet/wallet2.h"
 #include "common/util.h"
 #include "scope_guard.h"
+#include "storages/portable_storage_template_helper.h"
+#include "wallet/message_transporter.h"
+#include <boost/algorithm/string/replace.hpp>
+#include "wallet/wallet2_basic/wallet2_serialization.h"
 
 using namespace boost::filesystem;
 using namespace epee::file_io_utils;
@@ -82,6 +86,11 @@ TEST(wallet_restore_date, validates_calendar_date)
 class wallet_accessor_test
 {
 public:
+    static bool has_output_export_magic(epee::span<const uint8_t> data)
+    {
+        return tools::wallet2::has_output_export_magic(data);
+    }
+
     static bool has_custom_background_key(const tools::wallet2 &wallet)
     {
         return !!wallet.m_custom_background_key;
@@ -1397,4 +1406,145 @@ TEST(wallet_storage, change_export_format)
     }
 
     EXPECT_EQ(primary_address_1, primary_address_2);
+}
+
+// Files, texts and messages that wallets wrote before Monero and XCash became Rapidly carry the old names in their
+// marks: "X-CASH " where they now have "Rapidly ", MoneroAsciiDataV1 for the text form, and source_monero_address and
+// destination_monero_address in multisig messages. The wallet still reads them.
+namespace
+{
+    struct temp_dir
+    {
+        boost::filesystem::path path;
+        temp_dir(): path(boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("rapd-old-names-%%%%-%%%%")) { boost::filesystem::create_directories(path); }
+        ~temp_dir() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
+    };
+
+    std::string under_old_name(const std::string &data)
+    {
+        EXPECT_EQ(0, data.compare(0, 8, "Rapidly "));
+        return "X-CASH " + data.substr(8);
+    }
+}
+
+TEST(wallet_old_names, a_cache_written_before_the_rename_is_read)
+{
+    epee::wipeable_string password("test");
+    tools::wallet2 w(cryptonote::TESTNET, 1, true);
+    w.set_offline(true);
+    w.generate("", password);
+    w.set_attribute("test.old_names", "kept");
+    std::string blob;
+    ASSERT_TRUE(serialization::dump_binary(w, blob));
+    ASSERT_EQ(0, blob.compare(0, 20, "Rapidly wallet cache"));
+
+    const std::string body = blob.substr(20);
+    const auto reads = [](const std::string &cache) {
+        tools::wallet2 r(cryptonote::TESTNET, 1, true);
+        std::string value;
+        return serialization::parse_binary(cache, r) && r.get_attribute("test.old_names", value) && value == "kept";
+    };
+    EXPECT_TRUE(reads(blob));
+    EXPECT_TRUE(reads("X-CASH wallet cache" + body));
+    EXPECT_FALSE(reads("X-CASH wallet cachf" + body));
+    EXPECT_FALSE(reads("Rapidly wallet cachf" + body));
+    EXPECT_FALSE(reads("Rapidly wallet cach" + body));
+}
+
+TEST(wallet_old_names, exported_files_made_before_the_rename_are_read)
+{
+    epee::wipeable_string password("test");
+    tools::wallet2 w(cryptonote::TESTNET, 1, true);
+    w.set_offline(true);
+    w.generate("", password);
+    tools::wallet_keys_unlocker unlocker(w, &password);
+    wallet_accessor_test::receive_one_output(w);
+    temp_dir dir;
+
+    // outputs
+    const std::string outputs = w.export_outputs_to_str(true);
+    const std::string old_outputs = under_old_name(outputs);
+    EXPECT_TRUE(wallet_accessor_test::has_output_export_magic(epee::strspan<uint8_t>(old_outputs)));
+    EXPECT_FALSE(wallet_accessor_test::has_output_export_magic(epee::strspan<uint8_t>("X-CASH-" + outputs.substr(8))));
+    EXPECT_EQ(1u, w.import_outputs_from_str(old_outputs));
+    EXPECT_EQ(1u, w.import_outputs_from_str(outputs));
+    EXPECT_THROW(w.import_outputs_from_str("X-CASH-" + outputs.substr(8)), std::exception);
+
+    // key images: the mark is checked before anything else
+    const std::string key_images_file = (dir.path / "key_images").string();
+    ASSERT_TRUE(w.export_key_images(key_images_file, true));
+    std::string key_images;
+    ASSERT_TRUE(load_file_to_string(key_images_file, key_images));
+    const auto key_image_import_error = [&](const std::string &contents) {
+        EXPECT_TRUE(save_string_to_file(key_images_file, contents));
+        try
+        {
+            uint64_t spent = 0, unspent = 0;
+            w.import_key_images(key_images_file, spent, unspent);
+            return std::string();
+        }
+        catch (const std::exception &e) { return std::string(e.what()); }
+    };
+    EXPECT_EQ(std::string::npos, key_image_import_error(key_images).find("magic"));
+    EXPECT_EQ(std::string::npos, key_image_import_error(under_old_name(key_images)).find("magic"));
+    EXPECT_NE(std::string::npos, key_image_import_error("X-CASH-" + key_images.substr(8)).find("magic"));
+
+    // unsigned and signed transaction sets (with no transaction: the outputs and key images of the wallet)
+    const std::string unsigned_set = w.dump_tx_to_str({});
+    tools::wallet2::unsigned_tx_set unsigned_txs;
+    EXPECT_TRUE(w.parse_unsigned_tx_from_str(unsigned_set, unsigned_txs));
+    EXPECT_TRUE(w.parse_unsigned_tx_from_str(under_old_name(unsigned_set), unsigned_txs));
+    EXPECT_FALSE(w.parse_unsigned_tx_from_str("X-CASH-" + unsigned_set.substr(8), unsigned_txs));
+
+    std::vector<tools::wallet2::pending_tx> ptx;
+    tools::wallet2::signed_tx_set signed_txs;
+    const std::string signed_set = w.sign_tx_dump_to_str(unsigned_txs, ptx, signed_txs);
+    ASSERT_FALSE(signed_set.empty());
+    EXPECT_TRUE(w.parse_tx_from_str(signed_set, ptx, NULL));
+    EXPECT_TRUE(w.parse_tx_from_str(under_old_name(signed_set), ptx, NULL));
+    EXPECT_FALSE(w.parse_tx_from_str("X-CASH-" + signed_set.substr(8), ptx, NULL));
+
+    // the text form
+    w.set_export_format(tools::wallet2::Ascii);
+    const std::string text_file = (dir.path / "text").string();
+    ASSERT_TRUE(w.save_to_file(text_file, std::string("\x01\x02 some data", 12)));
+    std::string text;
+    ASSERT_TRUE(load_file_to_string(text_file, text));
+    ASSERT_NE(std::string::npos, text.find("-----BEGIN RapidlyAsciiDataV1-----"));
+    boost::replace_all(text, "RapidlyAsciiDataV1", "MoneroAsciiDataV1");
+    ASSERT_TRUE(save_string_to_file(text_file, text));
+    std::string back;
+    ASSERT_TRUE(tools::wallet2::load_from_file(text_file, back));
+    EXPECT_EQ(std::string("\x01\x02 some data", 12), back);
+}
+
+TEST(wallet_old_names, multisig_messages_made_before_the_rename_are_read)
+{
+    mms::transport_message_t m{};
+    cryptonote::account_base source, destination;
+    source.generate();
+    destination.generate();
+    m.source_rapd_address = source.get_keys().m_account_address;
+    m.destination_rapd_address = destination.get_keys().m_account_address;
+    m.source_transport_address = "BM-source";
+    m.destination_transport_address = "BM-destination";
+    m.subject = "subject";
+    std::string json = epee::serialization::store_t_to_json(m);
+    ASSERT_NE(std::string::npos, json.find("\"source_rapd_address\""));
+    ASSERT_NE(std::string::npos, json.find("\"destination_rapd_address\""));
+    ASSERT_EQ(std::string::npos, json.find("monero"));
+
+    const auto check = [&](const std::string &text) {
+        mms::transport_message_t r{};
+        ASSERT_TRUE(epee::serialization::load_t_from_json(r, text));
+        EXPECT_EQ(m.source_rapd_address, r.source_rapd_address);
+        EXPECT_EQ(m.destination_rapd_address, r.destination_rapd_address);
+        EXPECT_EQ("BM-source", r.source_transport_address);
+        EXPECT_EQ("BM-destination", r.destination_transport_address);
+        EXPECT_EQ("subject", r.subject);
+    };
+    check(json);
+    boost::replace_all(json, "\"source_rapd_address\"", "\"source_monero_address\"");
+    boost::replace_all(json, "\"destination_rapd_address\"", "\"destination_monero_address\"");
+    check(json);
 }

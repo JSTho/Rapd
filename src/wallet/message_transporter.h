@@ -60,9 +60,13 @@ struct transport_message_t
   std::string transport_id;
 
   BEGIN_KV_SERIALIZE_MAP()
-    KV_SERIALIZE(source_rapd_address)
+    // messages of wallets made before Monero and XCash became Rapidly name the two addresses source_monero_address
+    // and destination_monero_address: they are read under those names as well
+    if (!epee::serialization::selector<is_store>::serialize(this_ref.source_rapd_address, stg, hparent_section, "source_rapd_address") && !is_store)
+      epee::serialization::selector<is_store>::serialize(this_ref.source_rapd_address, stg, hparent_section, "source_monero_address");
     KV_SERIALIZE(source_transport_address)
-    KV_SERIALIZE(destination_rapd_address)
+    if (!epee::serialization::selector<is_store>::serialize(this_ref.destination_rapd_address, stg, hparent_section, "destination_rapd_address") && !is_store)
+      epee::serialization::selector<is_store>::serialize(this_ref.destination_rapd_address, stg, hparent_section, "destination_monero_address");
     KV_SERIALIZE(destination_transport_address)
     KV_SERIALIZE_VAL_POD_AS_BLOB(iv)
     KV_SERIALIZE_VAL_POD_AS_BLOB(encryption_public_key)

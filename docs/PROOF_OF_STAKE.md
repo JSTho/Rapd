@@ -24,8 +24,8 @@ must not be below the height of the last fork in the fork table. The other rules
 ## How the change of consensus happens
 
 1. From `deposit_start_height` on, deposits are counted. Blocks are still made the old way.
-2. The first block after which at least 64 validators have a full stake (2,000,000 coins each)
-   is the last block of the old kind. Its timestamp is the start of time for proof of stake, and
+2. The first block after which at least 5 validators have a full stake (10 coins each) is the
+   last block of the old kind. Its timestamp is the start of time for proof of stake, and
    the chain's count of the coins issued up to it is the figure that rewards add to (see
    "Rewards and payouts" for what that count holds).
 3. Every later block is a proof of stake block (block version 14). The old block producers stop.
@@ -37,9 +37,13 @@ they stay locked.
 
 | | Mainnet |
 |---|---|
-| Slot (one block at most) | 300 seconds |
-| Epoch | 32 slots, 2 hours 40 minutes |
-| A block is final | after about two epochs, 5 hours 20 minutes, when at least two thirds of the stake vote |
+| Slot (one block at most) | 1 second |
+| Epoch | 32 slots, 32 seconds |
+| A block is final | after about two epochs, about a minute, when at least two thirds of the stake vote |
+
+A block has a third of a second to reach the validators of its slot: they vote for the newest
+block that they have then. Where a block takes longer to get across the network, its slot's
+votes go to its parent, and blocks are lost to other branches more often.
 
 A final block can never leave the chain. `get_pos_info` gives the height of the newest final
 block as `finalized_height`.
@@ -52,13 +56,13 @@ as failed, and the payment has to be made again.
 
 As long as less than two thirds of the stake vote, no block becomes final, and a longer and
 longer part of the chain can still change, for example when two halves of the network find
-together again. A wallet follows a change of up to 100 blocks by itself. If more blocks than that
-have changed it stops with a message, and `set max-reorg-depth <blocks>` in the command line
-wallet lets it go on.
+together again. A wallet follows a change of up to 100 blocks (100 seconds of blocks) by itself.
+If more blocks than that have changed it stops with a message, and `set max-reorg-depth <blocks>`
+in the command line wallet lets it go on.
 
-A node's clock has to be right to within a second: a block or a vote is taken up to two seconds
-before its slot starts by the clock of the node that receives it, so two nodes may differ by
-two seconds at most.
+A node's clock has to be right to within 20 milliseconds, so it needs a clock that is set by NTP
+or the like: a block or a vote is taken up to 41 milliseconds before its slot starts by the clock
+of the node that receives it, so two nodes may differ by 41 milliseconds at most.
 
 ## Becoming a validator
 
@@ -70,24 +74,25 @@ trusted daemon.
    file's path must not hold one.) Whoever reads it can get the validator slashed, but cannot take the
    stake: the stake is only ever paid out to the wallet that made the first deposit. Keep a copy of
    the file where no node uses it. Without its key a validator does no duties, cannot be told to
-   leave and gets no more stake. It loses its balance bit by bit, and only when 1,000,000 coins are
-   left is it made to leave and paid out: a stake of 2,000,000 coins gets there in half a year, one
-   of 128,000,000 coins in less than four years. A stake that is too small for the validator to
-   start (see 2.) stays where it is for good.
+   leave and gets no more stake. It loses its balance bit by bit, and only when 5 coins are left
+   is it made to leave and paid out: a stake of 10 coins gets there in half a year, one of 100
+   coins in less than two and a half years. A stake that is too small for the validator to start
+   (see 2.) stays where it is for good.
 2. Stake: `stake <amount> <key_file>`. This sends a private transaction to the stake address
    with the validator's public key, the wallet's main address as the payout address, and
    a signature of the validator key. The wallet shows the fee and asks before it sends.
-   - The smallest deposit is 62,500 coins. A validator becomes active once 2,000,000 coins are
-     staked. More deposits add to the stake, up to 128,000,000 coins per validator. Stake counts
-     in steps of 62,500 coins. A further deposit starts to count when the balance is more than
-     78,125 coins (one and a quarter steps) above the stake that counts so far: a deposit of a
-     single step waits until rewards have filled the difference, and nothing is paid out to the
-     payout address meanwhile.
+   - The smallest deposit is 1 coin. A validator becomes active once 10 coins are staked. More
+     deposits add to the stake, up to 100 coins per validator. Stake counts in whole steps of
+     0.3125 coins (a 32nd of a full stake): of a stake of 11 coins, 10.9375 count, of one of
+     11.25 coins all of it. What does not fill a step stays in the balance, and is paid out
+     when the validator leaves. A further deposit starts to count when the balance is more than
+     0.390625 coins (one and a quarter steps) above the stake that counts so far.
    - The payout address is fixed by the first deposit and cannot be changed.
    - Coins sent to the stake address in any other way are lost.
 3. Wait. A deposit counts once its block is final; the validator then waits for its turn to
-   become active (a limited amount of stake may join per epoch) and starts five epochs later.
-   With no queue this takes about ten epochs. `validator_status [<key_file>]` shows where it
+   become active (one full stake may join per epoch; more once all stake together is above
+   655,360 coins, up to two from 1,310,720 coins on) and starts five epochs later. With no queue this takes about ten epochs,
+   five minutes. `validator_status [<key_file>]` shows where it
    stands: `deposited`, `pending`, `active`, `exiting`, `exited`, `withdrawn`, with `slashed`
    added where it applies.
 
@@ -125,6 +130,15 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   failed try took. If it cannot read its own state from the database again either, it tries that
   every ten seconds, or less often if one try takes longer. Until then it takes no block, and its
   validators do nothing. No other node is blamed for any of this.
+
+## Restarts
+
+About every five minutes a node stores the validators' state at a final checkpoint in
+`X-CASH_pos_state.bin`, beside its database. At a start it reads only the proof of stake blocks
+after that state. The state has to be the one after a block that the database holds, by the
+block's own state root. Where it is not (another chain, blocks popped from below it, other rules,
+a damaged file) the node says why in its log and reads all proof of stake blocks again, which
+takes about an hour for every year of the chain.
 
 ## What a node takes from other nodes
 
@@ -179,12 +193,16 @@ validator is active, the node proposes the blocks of its slots and votes once pe
 
 ## Rewards and payouts
 
-- Per epoch a validator can earn `stake x 2 x (seconds per epoch) / 31,557,600`. Of 64 parts,
-  14 are for a timely vote with the right source, 28 for the right target, 14 for the right
-  head, and 8 go to the proposers of the blocks that carry the votes. A validator that does all
-  its duties, including its proposals, earns twice its stake per year of 365.25 days.
+- Per epoch a validator can earn `stake x 2 x (seconds per epoch) / 31,557,600`, about 20
+  atomic units for a stake of 10 coins. Of 64 parts, 14 are for a timely vote with the right
+  source, 28 for the right target, 14 for the right head, and 8 go to the proposers of the
+  blocks that carry the votes. A validator that does all its duties, including its proposals,
+  earns twice its stake per year of 365.25 days.
+- Rewards are counted exactly: a balance keeps the part of an atomic unit that the rewards of an
+  epoch leave over, so that no stake loses part of its reward to rounding.
 - Rewards are added to the validator's balance. Whatever the balance holds above the stake is
-  paid out to the payout address once it is at least 10,000 coins, so rewards do not compound.
+  paid out to the payout address once it is at least 0.05 coins, about a day's reward of a
+  full stake, so rewards do not compound.
   Payouts are outputs of a block's miner transaction and unlock like any miner output.
 - Proof of stake blocks carry no block subsidy. The proposer of a block gets its transaction
   fees, less the penalty that a block above the median size has always paid.
@@ -209,14 +227,14 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   around it. If a third of all stake is slashed together, all of it is lost. The stake is paid
   out after 36 days. The proposer of the block that carries the proof earns 1/4096 of the
   slashed validator's stake.
-- A validator whose balance falls to 1,000,000 coins is made to leave.
+- A validator whose balance falls to 5 coins is made to leave.
 
 ## Leaving
 
 `validator_exit <key_file>` signs and hands in the validator's exit. A validator can leave once
-it has been active for ten epochs. It keeps its duties until its exit epoch (five epochs later
-or more, as only a limited amount of stake may leave per epoch), and its balance is paid out to
-the payout address ten epochs after that.
+it has been active for 3,072 epochs (27 hours). It keeps its duties until its exit epoch (five
+epochs later or more, as one full stake may leave per epoch, up to two as all stake together
+grows), and its balance is paid out to the payout address 3,072 epochs (27 hours) after that.
 
 If every validator leaves, no block can be made any more. Where the deposit of a new validator
 is in a block already, the chain stands still until that validator becomes active and goes on
@@ -261,8 +279,10 @@ which has no such option. `xcash-blockchain-import` takes `--regtest-pos` like t
 
 - Ethereum's sync committees, execution payloads, blobs, builders, consolidations and requests
   from an execution layer are left out. There is one committee per slot.
-- The validators' state is not stored: a node works it out again from the proof of stake blocks
-  at every start, and keeps one copy of it in memory per block that is not final.
+- A node keeps one copy of the validators' state in memory for each block that is not final.
+  With a block a second that is 3,600 copies an hour while no block becomes final, each about
+  7 kB plus 26 bytes per validator: with 5 validators 0.6 GB a day, with 1,000 about 3 GB a day.
+  After an inactivity leak of many days a node can run out of memory.
 - A chain cannot be reorganised to before the block that proof of stake started with.
 - An offence in blocks that branch off before a node's final checkpoint is not looked for,
   because such blocks are never taken.

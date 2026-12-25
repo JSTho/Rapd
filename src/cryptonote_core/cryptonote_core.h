@@ -1010,9 +1010,10 @@ namespace cryptonote
       * @param tx_weight the weight of the transaction
       * @param relayed whether or not the transaction was relayed to us
       * @param do_not_relay whether to prevent the transaction from being relayed
+      * @param version the version whose rules the transaction has to keep
       *
       */
-     bool add_new_tx(transaction& tx, const crypto::hash& tx_hash, const cryptonote::blobdata &blob, size_t tx_weight, tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay);
+     bool add_new_tx(transaction& tx, const crypto::hash& tx_hash, const cryptonote::blobdata &blob, size_t tx_weight, tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, uint8_t version);
 
      /**
       * @brief add a new transaction to the transaction pool
@@ -1097,8 +1098,8 @@ namespace cryptonote
      struct tx_verification_batch_info { const cryptonote::transaction *tx; crypto::hash tx_hash; tx_verification_context &tvc; bool &result; };
      bool handle_incoming_tx_accumulated_batch(std::vector<tx_verification_batch_info> &tx_info, bool keeped_by_block);
 
-     // `named`: the transactions are those of a block that names these. `brought`: takes the hashes of those that get into the pool. (Both can be null.)
-     bool handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const std::vector<crypto::hash> *named, std::vector<crypto::hash> *brought);
+     // `b`: the transactions are those of this block. `brought`: takes the hashes of those that get into the pool. (Both can be null.)
+     bool handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const block *b, std::vector<crypto::hash> *brought);
 
      /**
       * @copydoc miner::on_block_chain_update

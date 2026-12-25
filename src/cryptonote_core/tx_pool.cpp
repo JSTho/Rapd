@@ -720,6 +720,7 @@ namespace cryptonote
     }
     {
       std::chrono::steady_clock::duration time_left = SECOND_LOOK_TIME;
+      const size_t weight_limit = get_transaction_weight_limit(m_blockchain.get_current_hard_fork_version());
       // (one write for all of them)
       LockedTXN lock(m_blockchain.get_db());
       try
@@ -732,7 +733,7 @@ namespace cryptonote
           const cryptonote::blobdata txblob = m_blockchain.get_txpool_tx_blob(id);
           transaction tx;
           // (as in add_tx())
-          if (m_timed_out_transactions.count(id) == 0 && m_blockchain.check_fee(meta.weight, meta.fee)
+          if (m_timed_out_transactions.count(id) == 0 && meta.weight <= weight_limit && m_blockchain.check_fee(meta.weight, meta.fee)
               && (can_spend(meta) ? holds_now(id, meta, txblob) : inputs_hold(id, meta, txblob, time_left))
               && parse_and_validate_tx_base_from_blob(txblob, tx) && !have_tx_keyimges_as_spent(tx, id) && remove_rivals(tx, id))
           {
@@ -844,7 +845,8 @@ namespace cryptonote
 
     // transactions that nobody else is to be told of are skipped (include_unrelayed_txes = false), and those that
     // this node would not take itself: some come with a block, and the peer drops whoever hands them out
-    m_blockchain.for_all_txpool_txes([this, &hashes, &txes](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
+    const size_t weight_limit = get_transaction_weight_limit(m_blockchain.get_current_hard_fork_version());
+    m_blockchain.for_all_txpool_txes([this, &hashes, &txes, weight_limit](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
       // Do binary search for our pool TXID in given list, skip to next if already present
       const auto hash_it = std::lower_bound(hashes.cbegin(), hashes.cend(), txid);
       if (hash_it != hashes.cend() && *hash_it == txid)
@@ -859,7 +861,7 @@ namespace cryptonote
             MERROR("Failed to get blob for txpool transaction " << txid);
             return true;
           }
-          if (inputs_still_hold(meta, bd))
+          if (meta.weight <= weight_limit && inputs_still_hold(meta, bd))
             txes.emplace_back(std::move(bd));
         }
         catch (const std::exception &e)
@@ -1896,6 +1898,14 @@ namespace cryptonote
       if (meta.is_sensitive() && !(include_sensitive && meta.do_not_relay))
       {
         LOG_PRINT_L2("  the public network does not have it yet");
+        continue;
+      }
+
+      // One that was in a block of an earlier version can be too heavy for one of this version. Nodes that
+      // do not have it already would not take the block
+      if (version >= HF_VERSION_PER_BYTE_FEE && meta.weight > get_transaction_weight_limit(version))
+      {
+        LOG_PRINT_L2("  heavier than a transaction may be");
         continue;
       }
 

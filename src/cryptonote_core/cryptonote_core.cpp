@@ -998,7 +998,7 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
   bool core::handle_block_txs(const block &b, const std::vector<blobdata> &tx_blobs, std::vector<tx_verification_context> &tvc, std::vector<crypto::hash> &brought)
   {
-    return handle_incoming_txs(tx_blobs, tvc, true, true, false, &b.tx_hashes, &brought);
+    return handle_incoming_txs(tx_blobs, tvc, true, true, false, &b, &brought);
   }
   //-----------------------------------------------------------------------------------------------
   void core::settle_block_txs(const crypto::hash &id, const std::vector<crypto::hash> &brought)
@@ -1044,15 +1044,17 @@ namespace cryptonote
     CATCH_ENTRY_L0("core::check_block_maker()", false);
   }
   //-----------------------------------------------------------------------------------------------
-  bool core::handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const std::vector<crypto::hash> *named, std::vector<crypto::hash> *brought)
+  bool core::handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const block *b, std::vector<crypto::hash> *brought)
   {
     TRY_ENTRY();
     CRITICAL_REGION_LOCAL(m_incoming_tx_lock);
 
-    // those that a block names and that have not come yet
+    // those that the block names and that have not come yet
     std::unordered_set<crypto::hash> expected;
-    if (named)
-      expected.insert(named->begin(), named->end());
+    if (b)
+      expected.insert(b->tx_hashes.begin(), b->tx_hashes.end());
+    // (a block beside the chain can be one of another version than the next one of the chain)
+    const uint8_t version = b ? b->major_version : m_blockchain_storage.get_current_hard_fork_version();
 
     std::vector<txpool_event> results(tx_blobs.size());
 
@@ -1081,7 +1083,7 @@ namespace cryptonote
     for (size_t i = 0; i < tx_blobs.size(); i++, ++it) {
       if (!results[i].res)
         continue;
-      if (named && !expected.erase(results[i].hash))
+      if (b && !expected.erase(results[i].hash))
       {
         MERROR_VER("tx " << results[i].hash << " came with a block that does not name it, or came twice");
         tvc[i].m_verifivation_failed = true;
@@ -1159,7 +1161,7 @@ namespace cryptonote
 
       results[i].blob_size = it->size();
       results[i].weight = get_transaction_weight(results[i].tx, it->size());
-      ok &= add_new_tx(results[i].tx, results[i].hash, *it, results[i].weight, tvc[i], keeped_by_block, relayed, do_not_relay);
+      ok &= add_new_tx(results[i].tx, results[i].hash, *it, results[i].weight, tvc[i], keeped_by_block, relayed, do_not_relay, version);
       if(tvc[i].m_verifivation_failed)
       {MERROR_VER("Transaction verification failed: " << results[i].hash);}
       else if(tvc[i].m_verifivation_impossible)
@@ -1400,7 +1402,7 @@ namespace cryptonote
     blobdata bl;
     t_serializable_object_to_blob(tx, bl);
     size_t tx_weight = get_transaction_weight(tx, bl.size());
-    return add_new_tx(tx, tx_hash, bl, tx_weight, tvc, keeped_by_block, relayed, do_not_relay);
+    return add_new_tx(tx, tx_hash, bl, tx_weight, tvc, keeped_by_block, relayed, do_not_relay, m_blockchain_storage.get_current_hard_fork_version());
   }
   //-----------------------------------------------------------------------------------------------
   size_t core::get_blockchain_total_transactions() const
@@ -1408,7 +1410,7 @@ namespace cryptonote
     return m_blockchain_storage.get_total_transactions();
   }
   //-----------------------------------------------------------------------------------------------
-  bool core::add_new_tx(transaction& tx, const crypto::hash& tx_hash, const cryptonote::blobdata &blob, size_t tx_weight, tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay)
+  bool core::add_new_tx(transaction& tx, const crypto::hash& tx_hash, const cryptonote::blobdata &blob, size_t tx_weight, tx_verification_context& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, uint8_t version)
   {
     if (keeped_by_block)
       get_blockchain_storage().on_new_tx_from_block(tx);
@@ -1425,7 +1427,6 @@ namespace cryptonote
       return true;
     }
 
-    uint8_t version = m_blockchain_storage.get_current_hard_fork_version();
     return m_mempool.add_tx(tx, tx_hash, blob, tx_weight, tvc, keeped_by_block, relayed, do_not_relay, version);
   }
   //-----------------------------------------------------------------------------------------------

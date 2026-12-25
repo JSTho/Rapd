@@ -1277,6 +1277,9 @@ bool Blockchain::switch_to_alternative_blockchain(std::list<blocks_ext_by_hash::
 
   auto split_height = m_db->height();
 
+  // the versions of the blocks that follow go by their heights
+  m_hardfork->reorganize_from_chain_height(split_height);
+
   //connecting new alternative chain
   for(auto alt_ch_iter = alt_chain.begin(); alt_ch_iter != alt_chain.end(); alt_ch_iter++)
   {
@@ -1331,8 +1334,6 @@ bool Blockchain::switch_to_alternative_blockchain(std::list<blocks_ext_by_hash::
     m_alternative_chains.erase(ch_ent);
   }
 
-  m_hardfork->reorganize_from_chain_height(split_height);
-
   std::shared_ptr<tools::Notify> reorg_notify = m_reorg_notify;
   if (reorg_notify)
     reorg_notify->notify("%s", std::to_string(split_height).c_str(), "%h", std::to_string(m_db->height()).c_str(),
@@ -1351,8 +1352,8 @@ difficulty_type Blockchain::get_next_difficulty_for_alternative_chain(const std:
     return m_db->height() ? m_fixed_difficulty : 1;
   }
 
-  uint8_t version = get_current_hard_fork_version();
-  uint64_t block_height = m_db->height();
+  const uint8_t version = get_ideal_hard_fork_version(bei.height);
+  const uint64_t block_height = bei.height;
   size_t difficulty_blocks_count;
 
   if(version <= 7){

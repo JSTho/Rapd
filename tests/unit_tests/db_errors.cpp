@@ -336,6 +336,7 @@ namespace
       std::vector<blobdata> txs;
     };
     typedef std::vector<block_complete_entry> entries;
+    static const size_t RING_SIZE = 21;
 
     // what is passed on
     struct other_nodes: public cryptonote_protocol_stub
@@ -352,17 +353,18 @@ namespace
     Blockchain &m_chain;
     failing_db *m_db;           // the chain owns it
     uint64_t m_height;          // of the chain that go_back() goes back to
+    uint64_t m_spent = 0;       // so many of the miner transactions
     bool m_pos_is_on = false;   // proof of stake has started, and none of the work takes the chain back to where it had not
     std::atomic<size_t> m_did_not_know_that{0}; // so many times
     std::function<void()> m_blocks_are_added;   // give() calls this before it ends the batch
 
     explicit node_with_failing_db(const std::vector<std::pair<uint8_t, uint64_t>> &forks): m_forks(forks), m_core(&m_others_hear), m_chain(m_core.get_blockchain_storage()), m_db(nullptr), m_height(0) {}
 
-    void start()
+    void start(difficulty_type fixed_difficulty = 1)
     {
       m_miner.generate();
       m_db = new failing_db(m_dir.path.string());
-      ASSERT_TRUE(m_chain.init(m_db, FAKECHAIN, true, &m_forks.test_options, 1, NULL));
+      ASSERT_TRUE(m_chain.init(m_db, FAKECHAIN, true, &m_forks.test_options, fixed_difficulty, NULL));
     }
 
     void take(const std::vector<transaction> &txs)
@@ -391,7 +393,50 @@ namespace
       EXPECT_TRUE(m_chain.flush_txes_from_pool(m.b.tx_hashes));
       return m;
     }
+    // The miner pays this much out of a miner transaction that was not spent yet. The ring is made of the oldest ones, or
+    // of that one and the newest outputs that can be used.
+    transaction pay(uint64_t amount, const account_public_address &to, const std::vector<uint8_t> &extra, bool newest = false, uint64_t fee = 10 * COIN,
+        rct::RangeProofType range_proof = rct::RangeProofPaddedBulletproof)
+    {
+      const transaction from = m_db->get_block_from_height(++m_spent).miner_tx;
+      const account_keys &keys = m_miner.get_keys();
+      tx_source_entry source{};
+      std::list<uint64_t> ring;
+      for (uint64_t i = m_db->get_num_outputs(0); newest && ring.size() < RING_SIZE - 1;)
+        if (m_db->get_output_key(0, --i, false).unlock_time <= m_chain.get_current_blockchain_height())
+          ring.push_front(i);
+      if (newest)
+        ring.push_front(m_spent - 1);         // (the first blocks have one such output each, but for the very first one)
+      for (uint64_t i = 0; ring.size() < RING_SIZE; ++i)
+        ring.push_back(i);
+      for (const uint64_t i: ring)
+      {
+        const output_data_t output = m_db->get_output_key(0, i, true);
+        if (output.pubkey == boost::get<txout_to_key>(from.vout[0].target).key)
+          source.real_output = source.outputs.size();
+        source.outputs.push_back({i, rct::ctkey{rct::pk2rct(output.pubkey), output.commitment}});
+      }
+      source.real_out_tx_key = get_tx_pub_key_from_extra(from);
+      source.amount = from.vout[0].amount;
+      source.rct = true;
+      source.mask = rct::identity();
+      std::vector<tx_source_entry> sources{source};
+      std::vector<tx_destination_entry> destinations{{amount, to, false}, {source.amount - amount - fee, keys.m_account_address, false}};
+      transaction tx;
+      crypto::secret_key tx_key;
+      std::vector<crypto::secret_key> additional_tx_keys;
+      EXPECT_TRUE(construct_tx_and_get_tx_key(keys, {{keys.m_account_address.m_spend_public_key, {0, 0}}}, sources, destinations, keys.m_account_address, extra, tx, 0,
+          "private", 0, tx_key, additional_tx_keys, true, range_proof));
+      return tx;
+    }
     static block_complete_entry entry(const made &m) { return {block_to_blob(m.b), m.txs}; }
+    static entries all_of(const std::vector<made> &blocks)
+    {
+      entries res;
+      for (const made &m: blocks)
+        res.push_back(entry(m));
+      return res;
+    }
     static crypto::hash id_of(const block_complete_entry &entry)
     {
       block b;
@@ -639,25 +684,97 @@ namespace
     }
   };
 
+  // Its blocks need work, and from the sixth one on another version has another way to find out how much.
+  class needs_work: public node_with_failing_db
+  {
+  protected:
+    needs_work(): node_with_failing_db({{1, 0}, {7, 1}, {9, 6}}) {}
+
+    static void work(made &m, uint64_t height, const difficulty_type &difficulty)
+    {
+      for (;; ++m.b.nonce)
+      {
+        m.b.invalidate_hashes();
+        crypto::hash h;
+        ASSERT_TRUE(get_block_longhash(m.b, h, height));
+        if (check_hash(h, difficulty))
+          break;
+      }
+    }
+  };
+
+  // Two blocks after its chain another version begins, and since then a transaction may only be half as heavy as before. There
+  // are two branches that go on from there. The second block of each has a transaction that is too heavy for the new version.
+  class over_a_new_version: public node_with_failing_db
+  {
+  protected:
+    static const uint64_t NEW_VERSION_HEIGHT = CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW + RING_SIZE + 4;
+    transaction m_heavy[2];
+    std::vector<made> m_ours, m_others;       // four blocks and two more, and five
+
+    over_a_new_version(): node_with_failing_db({{1, 0}, {5, 1}, {10, +NEW_VERSION_HEIGHT}}) {}
+
+    virtual void SetUp() override
+    {
+      ASSERT_NO_FATAL_FAILURE(start());
+      m_height = NEW_VERSION_HEIGHT - 2;
+      while (m_chain.get_current_blockchain_height() < m_height)
+        ASSERT_EQ(give({entry(make({}))}), "");
+      const size_t weight = 160000;
+      std::vector<uint8_t> extra(weight, 0);
+      extra[0] = TX_EXTRA_MYSTERIOUS_MINERGATE_TAG;
+      uint8_t *end = &extra[1];
+      tools::write_varint(end, weight - 4);
+      ASSERT_EQ(end, &extra[4]);
+      for (transaction &tx: m_heavy)
+        tx = pay(COIN, m_miner.get_keys().m_account_address, extra, false, 1000 * COIN, rct::RangeProofBorromean);
+      ASSERT_NO_FATAL_FAILURE(m_ours = branch({{}, {m_heavy[0]}, {}, {}, {}, {}}));
+      ASSERT_NO_FATAL_FAILURE(m_others = branch({{}, {m_heavy[1]}, {}, {}, {}}));
+    }
+    std::vector<made> branch(const std::vector<std::vector<transaction>> &blocks)
+    {
+      std::vector<made> res;
+      for (const std::vector<transaction> &txs: blocks)
+      {
+        res.push_back(make(txs));
+        EXPECT_EQ(give({entry(res.back())}), "");
+      }
+      go_back();
+      return res;
+    }
+    // the chain ends with this block, and every block has the version of its height
+    void expect_chain_of(const made &top)
+    {
+      EXPECT_EQ(m_core.get_tail_id(), get_block_hash(top.b));
+      EXPECT_EQ(m_chain.get_current_blockchain_height(), get_block_height(top.b) + 1);
+      for (uint64_t height = 1; height < m_chain.get_current_blockchain_height(); ++height)
+      {
+        const uint8_t version = height < NEW_VERSION_HEIGHT ? 5 : 10;
+        EXPECT_EQ(m_db->get_block_from_height(height).major_version, version);
+        EXPECT_EQ(m_db->get_hard_fork_version(height), version);
+      }
+      EXPECT_EQ(m_chain.get_current_hard_fork_version(), 10);
+    }
+  };
+
   // Its chain ends with the block that proof of stake starts from. There are eight validators, one for each slot of an
   // epoch. It is the middle of slot 6 now: whatever is made for the slots before can be taken.
   class db_errors_pos: public node_with_failing_db
   {
   protected:
-    static const size_t VALIDATORS = 8, RING_SIZE = 21;
+    static const size_t VALIDATORS = 8;
     static const uint64_t DEPOSITS_HEIGHT = CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW + RING_SIZE + 1;
 
     pos::config m_config;
     std::vector<std::pair<pos::bls_public_key, pos::bls_secret_key>> m_keys;
     const uint64_t m_slot;                    // the one that it is now
-    uint64_t m_spent;                         // so many of the miner transactions
     std::vector<made> m_ours, m_others;       // two blocks (slots 1 and 2), and three (slots 3 to 5) for which more validators vote
     std::vector<blobdata> m_votes;            // two, for the first one of the others
     std::vector<transaction> m_payments;      // 0 and 1 in the first one of ours, 2 in the second. 1 and 3 in the second one of the others
     std::string m_err;
 
     // (the proof of work of version 5 takes less time than that of the later ones, and it has miner transactions of the new kind)
-    explicit db_errors_pos(uint64_t slot = 6): node_with_failing_db({{1, 0}, {5, 1}, {13, +DEPOSITS_HEIGHT}}), m_slot(slot), m_spent(0) {}
+    explicit db_errors_pos(uint64_t slot = 6): node_with_failing_db({{1, 0}, {5, 1}, {13, +DEPOSITS_HEIGHT}}), m_slot(slot) {}
 
     virtual void SetUp() override
     {
@@ -709,42 +826,6 @@ namespace
       return m;
     }
 
-    // The miner pays this much out of a miner transaction that was not spent yet. The ring is made of the oldest ones, or
-    // of that one and the newest outputs that can be used.
-    transaction pay(uint64_t amount, const account_public_address &to, const std::vector<uint8_t> &extra, bool newest = false)
-    {
-      const uint64_t fee = 10 * COIN;
-      const transaction from = m_db->get_block_from_height(++m_spent).miner_tx;
-      const account_keys &keys = m_miner.get_keys();
-      tx_source_entry source{};
-      std::list<uint64_t> ring;
-      for (uint64_t i = m_db->get_num_outputs(0); newest && ring.size() < RING_SIZE - 1;)
-        if (m_db->get_output_key(0, --i, false).unlock_time <= m_chain.get_current_blockchain_height())
-          ring.push_front(i);
-      if (newest)
-        ring.push_front(m_spent - 1);         // (the first blocks have one such output each, but for the very first one)
-      for (uint64_t i = 0; ring.size() < RING_SIZE; ++i)
-        ring.push_back(i);
-      for (const uint64_t i: ring)
-      {
-        const output_data_t output = m_db->get_output_key(0, i, true);
-        if (output.pubkey == boost::get<txout_to_key>(from.vout[0].target).key)
-          source.real_output = source.outputs.size();
-        source.outputs.push_back({i, rct::ctkey{rct::pk2rct(output.pubkey), output.commitment}});
-      }
-      source.real_out_tx_key = get_tx_pub_key_from_extra(from);
-      source.amount = from.vout[0].amount;
-      source.rct = true;
-      source.mask = rct::identity();
-      std::vector<tx_source_entry> sources{source};
-      std::vector<tx_destination_entry> destinations{{amount, to, false}, {source.amount - amount - fee, keys.m_account_address, false}};
-      transaction tx;
-      crypto::secret_key tx_key;
-      std::vector<crypto::secret_key> additional_tx_keys;
-      EXPECT_TRUE(construct_tx_and_get_tx_key(keys, {{keys.m_account_address.m_spend_public_key, {0, 0}}}, sources, destinations, keys.m_account_address, extra, tx, 0,
-          "private", 0, tx_key, additional_tx_keys, true, rct::RangeProofPaddedBulletproof));
-      return tx;
-    }
     // with this, validator i begins
     transaction deposit(size_t i)
     {
@@ -814,13 +895,6 @@ namespace
       return true;
     }
 
-    static entries all_of(const std::vector<made> &blocks)
-    {
-      entries res;
-      for (const made &m: blocks)
-        res.push_back(entry(m));
-      return res;
-    }
     std::set<crypto::hash> payments(const std::vector<size_t> &numbers) const
     {
       std::set<crypto::hash> res;
@@ -1434,6 +1508,109 @@ TEST_F(db_errors, a_branch_whose_transactions_were_lost_can_be_taken_later)
   EXPECT_EQ(give({entry(m_ours[0]), entry(m_ours[1])}), "");
   EXPECT_EQ(m_core.get_tail_id(), get_block_hash(m_ours[1].b));
   EXPECT_EQ(m_core.get_current_blockchain_height(), m_height + 2);
+}
+
+// The chain has passed the height at which another version begins, and another branch that goes off before that is heavier
+TEST_F(over_a_new_version, the_node_goes_over_to_the_heavier_branch)
+{
+  ASSERT_EQ(give(all_of({m_ours.begin(), m_ours.begin() + 4})), "");
+  expect_chain_of(m_ours[3]);
+  for (const made &m: m_others)
+    ASSERT_EQ(give({entry(m)}), "");
+  expect_chain_of(m_others[4]);
+  // The transaction of the branch that has lost waits: the branch can win again. No block of the new version can have it, and a
+  // peer would drop this node for it
+  EXPECT_EQ(pool(), std::set<crypto::hash>{get_transaction_hash(m_heavy[0])});
+  block b;
+  difficulty_type difficulty;
+  uint64_t height, reward;
+  ASSERT_TRUE(m_chain.create_block_template(b, m_miner.get_keys().m_account_address, difficulty, height, reward, ""));
+  EXPECT_TRUE(b.tx_hashes.empty());
+  std::vector<blobdata> for_a_peer;
+  ASSERT_TRUE(m_core.get_txpool_complement({}, for_a_peer));
+  EXPECT_TRUE(for_a_peer.empty());
+  // and it does
+  ASSERT_EQ(give(all_of({m_ours.begin() + 4, m_ours.end()})), "");
+  expect_chain_of(m_ours[5]);
+  EXPECT_EQ(pool(), std::set<crypto::hash>{get_transaction_hash(m_heavy[1])});
+}
+
+// The last block of the heavier branch does not hold, which shows when the node goes over to it
+TEST_F(over_a_new_version, the_node_goes_back_to_its_own_branch)
+{
+  ASSERT_EQ(give(all_of({m_ours.begin(), m_ours.begin() + 4})), "");
+  ASSERT_EQ(give(all_of({m_others.begin(), m_others.begin() + 4})), "");
+  expect_chain_of(m_ours[3]);
+  made bad = m_others[4];
+  bad.b.miner_tx.vout.back().amount *= 2;
+  bad.b.miner_tx.invalidate_hashes();
+  bad.b.invalidate_hashes();
+  EXPECT_EQ(give({entry(bad)}), "a block does not hold");
+  expect_chain_of(m_ours[3]);
+  // the good one can come after it
+  EXPECT_EQ(give({entry(m_others[4])}), "");
+  expect_chain_of(m_others[4]);
+}
+
+// A block beside the chain has to have the version of its height, whatever that of the next block of the chain is
+TEST_F(over_a_new_version, no_block_has_the_version_of_another_height)
+{
+  ASSERT_EQ(give(all_of({m_ours.begin(), m_ours.begin() + 4})), "");
+  const auto with_version = [](made m, uint8_t version) {
+    m.b.major_version = m.b.minor_version = version;
+    m.b.invalidate_hashes();
+    return m;
+  };
+  EXPECT_EQ(give({entry(with_version(m_others[0], 10))}), "a block does not hold");
+  ASSERT_EQ(give(all_of({m_others.begin(), m_others.begin() + 2})), "");
+  EXPECT_EQ(give({entry(with_version(m_others[2], 5))}), "a block does not hold");
+  EXPECT_EQ(give({entry(m_others[2])}), "");
+  expect_chain_of(m_ours[3]);
+}
+
+// What comes with a block that is not taken stays in the pool if it could have come alone. No peer would take this one
+TEST_F(over_a_new_version, a_transaction_that_is_too_heavy_now_goes_with_its_block)
+{
+  ASSERT_EQ(give(all_of({m_ours.begin(), m_ours.begin() + 4})), "");
+  ASSERT_EQ(give({entry(m_others[0])}), "");
+  made bad = m_others[1];
+  bad.b.timestamp = 0;
+  bad.b.invalidate_hashes();
+  EXPECT_EQ(give({entry(bad)}), "a block does not hold");
+  EXPECT_TRUE(pool().empty());
+}
+
+// How much work a block needs goes by its version as well. Here the versions differ much in that: at heights below the fourth one the
+// new one asks for none
+TEST_F(needs_work, beside_the_chain_as_much_as_on_it)
+{
+  ASSERT_NO_FATAL_FAILURE(start(0));
+  const uint64_t first = time(NULL) - 10000;
+  std::vector<made> blocks;
+  for (uint64_t height = 1; height < 10; ++height)
+  {
+    blocks.push_back(make({}));
+    blocks.back().b.timestamp = first + 20 * height;
+    work(blocks.back(), height, m_chain.get_difficulty_for_next_block());
+    ASSERT_EQ(give({entry(blocks.back())}), "");
+  }
+  for (uint64_t height = 1; height < 10; ++height)
+  {
+    const difficulty_type all = m_db->get_block_cumulative_difficulty(height), difficulty = all - m_db->get_block_cumulative_difficulty(height - 1);
+    made other = blocks[height - 1];
+    ++other.b.nonce;
+    work(other, height, difficulty);
+    ASSERT_EQ(give({entry(other)}), "") << "at height " << height;
+    bool found = false;
+    for (const auto &chain: m_chain.get_alternative_chains())
+    {
+      if (get_block_hash(chain.first.bl) != get_block_hash(other.b))
+        continue;
+      EXPECT_EQ(chain.first.cumulative_difficulty, all) << "at height " << height;
+      found = true;
+    }
+    EXPECT_TRUE(found);
+  }
 }
 
 // The database takes no miner transaction with such an output. That is the block's fault, and not an error of this node

@@ -80,7 +80,8 @@ trusted daemon.
    (see 2.) stays where it is for good.
 2. Stake: `stake <amount> <key_file>`. This sends a private transaction to the stake address
    with the validator's public key, the wallet's main address as the payout address, and
-   a signature of the validator key. The wallet shows the fee and asks before it sends.
+   a signature of the validator key. The wallet shows the fee (once proof of stake has started:
+   the network tax, see "No fees: the network tax") and asks before it sends.
    - The smallest deposit is 1 coin. A validator becomes active once 10 coins are staked. More
      deposits add to the stake, up to 100 coins per validator. Stake counts in whole steps of
      0.3125 coins (a 32nd of a full stake): of a stake of 11 coins, 10.9375 count, of one of
@@ -204,8 +205,10 @@ takes about an hour for every year of the chain.
   paid out to the payout address once it is at least 0.05 coins, about a day's reward of a
   full stake, so rewards do not compound.
   Payouts are outputs of a block's miner transaction and unlock like any miner output.
-- Proof of stake blocks carry no block subsidy. The proposer of a block gets its transaction
-  fees, less the penalty that a block above the median size has always paid.
+- Proof of stake blocks carry no block subsidy, and their transactions pay no fees (see "No fees:
+  the network tax"). A block above 300 kB is invalid: it would have to pay out of its fees the
+  penalty that blocks above the median weight have always paid (the median of the last 100
+  blocks counts as at least 300 kB, and so it never grows past that).
 - Rewards stop when the coins ever issued reach 9,000,000,000,000 (amounts are 64-bit numbers).
   Stake that triples every year gets there within a few years; what happens then is a decision
   for the project, and the limit is the `max_supply` rule.
@@ -214,6 +217,59 @@ takes about an hour for every year of the chain.
   were worked out from: that figure stops at 100,000,000,000, so what the tail emission of 2,000
   coins per minute issued after it got there is not in it. To it every reward that is credited
   to a validator is added. Coins that a penalty or a slashing takes away are not taken off.
+
+## No fees: the network tax
+
+From the start of proof of stake transactions pay no fee. Instead every output pays a network tax
+when it is spent, to the mother wallet:
+
+- The tax rate is 0.0000003359 % per second, compounded every second: an output keeps
+  `(1 - 0.000000003359)^age` of its amount, where `age` is the seconds from the start of the slot of
+  the block that made it to the slot that the spending transaction counts its tax to. That is
+  10.06 % a year. Outputs of the old chain count from the start of proof of stake. The share that
+  is kept is a 64-bit fraction made by squaring, rounded down at each step (`pos/pos_tax.cpp`); a
+  transaction's outputs other than the tax get `floor(sum of amount x share / 2^64)` of its inputs,
+  and its last output, the tax, gets the rest.
+- Coins at stake are in no wallet and pay nothing until they are paid out; a payout counts from
+  its block like any output.
+- The tax is the last output of every transaction, in a form that only the mother wallet can
+  spend and that anyone can recognise from the output's key and commitment (the key is made from
+  the commitment and the mother wallet's spend key). The mother wallet's own outputs of that form,
+  including its change, pay no tax. What other wallets send it pays the tax like any payment.
+- The network checks this with a new kind of ring signature (`RCTTypeTax`, type 4): for every
+  ring member the rules know the share that its age leaves, and the signature proves, without
+  telling which member is spent, that the outputs other than the tax add up to that share of the
+  inputs. This is new cryptography: it should be checked by outside cryptographers before it holds
+  real money.
+- A transaction counts its tax to a slot of its own (`taxSlot`). A block takes it only if that
+  slot is the block's slot or one of the 600 seconds before it (`tax_window_slots`); the pool drops
+  it after that. Wallets count the tax to the current slot, so a transaction has to be sent within
+  10 minutes after it is made. With cold signing, make, sign and send it within those 10 minutes.
+- The mother wallet's address is part of the program: `MOTHER_ADDRESS` in
+  `src/cryptonote_config.h`. It is empty for now, and while it is empty proof of stake cannot be
+  turned on on the main network. Test networks (testnet, stagenet, regtest) use a test mother
+  wallet whose keys are public: its spend key is `H_s("Rapd test mother wallet")` and its view key
+  is made from that as when a wallet is restored from its spend key.
+- The owner of the mother wallet sees each tax amount, and so learns of every payment roughly its
+  amount times the age of its coins.
+- Without fees nothing makes a sender pay for room in blocks: one sender can fill every block
+  (300 kB a second) for free and push other payments back.
+
+What the wallets show:
+
+- `balance` and the wallet RPC's `getbalance` give the balances after the tax so far
+  (`balance_after_tax`, `unlocked_balance_after_tax`); the mother wallet's are its balances.
+- The fee of a transaction in the wallet's history, its RPC answers (`fee`, `fee_list`) and its
+  prompts is the tax that it pays. `fee` of the daemon's `get_fee_estimate` is 0 once proof of
+  stake has started.
+- Files of unsigned or signed transactions made by wallets of earlier versions are refused:
+  make them again with this version.
+
+What does not work in the proof of stake era: multisig wallets and hardware wallets cannot send
+(the tax signature is not part of their protocols), and a reserve proof of the mother wallet leaves
+out its mother outputs. A transaction whose tax output cannot be read by the mother wallet
+(made with a wrong encryption of its amount, or with a commitment of another output) is valid:
+its tax is lost, not kept by the sender.
 
 ## Penalties and slashing
 
@@ -240,22 +296,26 @@ If every validator leaves, no block can be made any more. Where the deposit of a
 is in a block already, the chain stands still until that validator becomes active and goes on
 with its blocks. Where there is none, the chain stops for good.
 
-## Daemon RPC (JSON RPC, version 2.15)
+## Daemon RPC (JSON RPC, version 2.16)
 
 | Method | |
 |---|---|
-| `get_pos_info` | whether proof of stake is on and has started, the rules, the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block |
+| `get_pos_info` | whether proof of stake is on and has started, the rules (with the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block |
 | `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout |
 | `submit_pos_exit` | hands in a signed exit (`validator_index`, `epoch`, `signature`) |
+
+For the network tax, `get_outs.bin` gives the slot that each output's age counts from
+(`tax_slot`), and `send_raw_transaction` answers `wrong_tax_kind` for a transaction of the wrong
+kind (one without the tax after the start of proof of stake, or with it before).
 
 The legacy figures of `get_coinbase_tx_sum` and the "block reward" of a block header do not
 describe proof of stake blocks. `supply` in `get_pos_info` is the count of coins ever issued
 that the reward limit is measured against (see "Rewards and payouts"); it is not the exact
 number of coins in existence.
 
-## Wallet RPC (version 1.41)
+## Wallet RPC (version 1.42)
 
-`new_validator_key`, `stake`, `validator_exit`, `get_validators`. The first three are not
+`new_validator_key`, `stake`, `validator_exit`, `get_validators`; `getbalance` has the balances after the network tax. The first three are not
 available in restricted mode, and `stake`, like a transfer, not while the wallet syncs in the
 background.
 
@@ -263,7 +323,8 @@ background.
 
 `xcashd --regtest --regtest-pos deposit_start_height=1` turns proof of stake on with small
 numbers: 4 second slots, 8 slots per epoch, 4 validators to start. Any rule can be set, for
-example `--regtest-pos deposit_start_height=1,seconds_per_slot=2`. Add `--keep-fakechain` to keep
+example `--regtest-pos deposit_start_height=1,seconds_per_slot=2`, also the tax's
+`tax_rate_per_trillion` (per second, in millionths of a millionth) and `tax_window_slots`. Add `--keep-fakechain` to keep
 the chain over a restart. The unit tests are `pos_*` in `tests/unit_tests`.
 
 The record `<key_file>.protection` belongs to one chain. A test chain that is made anew with the

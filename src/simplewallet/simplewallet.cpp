@@ -75,6 +75,7 @@
 #include "multisig/multisig.h"
 #include "wallet/wallet_args.h"
 #include "cryptonote_core/pos_validator.h"
+#include "pos/pos_tax.h"
 #include "version.h"
 #include <stdexcept>
 #include "common/send_and_receive_data.h"
@@ -1116,6 +1117,22 @@ bool simple_wallet::print_fee_info(const std::vector<std::string> &args/* = std:
 {
   if (!try_connect_to_daemon())
     return true;
+  // in the proof of stake era there are no fees, but the network tax
+  std::string tax_error;
+  if (!m_wallet->refresh_pos_tax(tax_error))
+  {
+    fail_msg_writer() << tax_error;
+    return true;
+  }
+  if (m_wallet->get_pos_tax().era)
+  {
+    const tools::wallet2::pos_tax_state &tax = m_wallet->get_pos_tax();
+    const double year = 365.25 * 24 * 3600;
+    const double left = std::exp(year * std::log1p(-(double)tax.rate_per_trillion / pos::TAX_RATE_DENOMINATOR));
+    message_writer() << (boost::format(tr("There are no fees. Every output pays the network tax when it is spent: %.10f%% of it for each second of its age, compounded (%.2f%% a year), to the mother wallet %s")) %
+        ((double)tax.rate_per_trillion / 1e10) % (100.0 * (1.0 - left)) % cryptonote::get_account_address_as_str(m_wallet->nettype(), false, tax.mother)).str();
+    return true;
+  }
   const bool per_byte = m_wallet->use_fork_rules(HF_VERSION_PER_BYTE_FEE);
   const uint64_t base_fee = m_wallet->get_base_fee();
   const char *base = per_byte ? "byte" : "kB";
@@ -6611,6 +6628,12 @@ bool simple_wallet::show_balance_unlocked(bool detailed)
     unlock_time_message = (boost::format(" (%s to unlock)") % tools::get_human_readable_timespan(time_to_unlock)).str();
   success_msg_writer() << tr("Balance: ") << print_money(m_wallet->balance(m_current_subaddress_account, false)) << ", "
     << tr("unlocked balance: ") << print_money(unlocked_balance) << unlock_time_message << extra;
+  // the network tax of the proof of stake era (as the daemon gave it at the last refresh): what the tax leaves of the
+  // balance so far (an output pays it when it is spent); the mother wallet's own outputs pay none
+  m_wallet->read_pos_tax_once();
+  if (m_wallet->get_pos_tax().era && !m_wallet->is_pos_mother())
+    success_msg_writer() << tr("After the network tax so far: balance ") << print_money(m_wallet->balance_after_tax(m_current_subaddress_account, false, false)) << ", "
+      << tr("unlocked balance ") << print_money(m_wallet->balance_after_tax(m_current_subaddress_account, true, false));
   std::map<uint32_t, uint64_t> balance_per_subaddress = m_wallet->balance_per_subaddress(m_current_subaddress_account, false);
   std::map<uint32_t, std::pair<uint64_t, std::pair<uint64_t, uint64_t>>> unlocked_balance_per_subaddress = m_wallet->unlocked_balance_per_subaddress(m_current_subaddress_account, false);
   if (!detailed || balance_per_subaddress.empty())
@@ -7552,7 +7575,14 @@ bool simple_wallet::transfer_main(int transfer_type, const std::vector<std::stri
             prompt << tr("WARNING: Outputs of multiple addresses are being used together, which might potentially compromise your privacy.\n");
         }
         prompt << boost::format(tr("Sending %s.  ")) % print_money(total_sent);
-        if (ptx_vector.size() > 1)
+        // (in the proof of stake era there are no fees: what the transactions pay besides is the network tax)
+        const bool taxed = ptx_vector[0].construction_data.use_tax;
+        if (ptx_vector.size() > 1 && taxed)
+        {
+          prompt << boost::format(tr("Your transaction needs to be split into %llu transactions, which pay a network tax of %s in all")) %
+            ((unsigned long long)ptx_vector.size()) % print_money(total_fee);
+        }
+        else if (ptx_vector.size() > 1)
         {
           prompt << boost::format(tr("Your transaction needs to be split into %llu transactions.  "
             "This will result in a transaction fee being applied to each transaction, for a total fee of %s")) %
@@ -7560,7 +7590,7 @@ bool simple_wallet::transfer_main(int transfer_type, const std::vector<std::stri
         }
         else
         {
-          prompt << boost::format(tr("The transaction fee is %s")) %
+          prompt << boost::format(taxed ? tr("The network tax is %s") : tr("The transaction fee is %s")) %
             print_money(total_fee);
         }
         if (dust_in_fee != 0) prompt << boost::format(tr(", of which %s is dust from change")) % print_money(dust_in_fee);
@@ -8024,14 +8054,15 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, bool locked, co
     }
     if (!process_ring_members(ptx_vector, prompt, m_wallet->print_ring_members()))
       return true;
+    const bool taxed = ptx_vector[0].construction_data.use_tax;
     if (ptx_vector.size() > 1) {
-      prompt << boost::format(tr("Sweeping %s in %llu transactions for a total fee of %s.  Is this okay?")) %
+      prompt << boost::format(taxed ? tr("Sweeping %s in %llu transactions for a total network tax of %s.  Is this okay?") : tr("Sweeping %s in %llu transactions for a total fee of %s.  Is this okay?")) %
         print_money(total_sent) %
         ((unsigned long long)ptx_vector.size()) %
         print_money(total_fee);
     }
     else {
-      prompt << boost::format(tr("Sweeping %s for a total fee of %s.  Is this okay?")) %
+      prompt << boost::format(taxed ? tr("Sweeping %s for a total network tax of %s.  Is this okay?") : tr("Sweeping %s for a total fee of %s.  Is this okay?")) %
         print_money(total_sent) %
         print_money(total_fee);
     }
@@ -8244,7 +8275,7 @@ bool simple_wallet::sweep_single(const std::vector<std::string> &args_)
     std::ostringstream prompt;
     if (!process_ring_members(ptx_vector, prompt, m_wallet->print_ring_members()))
       return true;
-    prompt << boost::format(tr("Sweeping %s for a total fee of %s.  Is this okay?")) %
+    prompt << boost::format(ptx_vector[0].construction_data.use_tax ? tr("Sweeping %s for a total network tax of %s.  Is this okay?") : tr("Sweeping %s for a total fee of %s.  Is this okay?")) %
       print_money(total_sent) %
       print_money(total_fee);
     std::string accepted = input_line(prompt.str(), true);
@@ -8481,7 +8512,7 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
 
     std::stringstream prompt;
     prompt << boost::format(tr("Staking %s for the validator %s")) % print_money(amount) % epee::string_tools::pod_to_hex(pubkey) << ENDL
-      << boost::format(tr("The fee is %s")) % print_money(ptx_vector[0].fee) << ENDL
+      << boost::format(ptx_vector[0].construction_data.use_tax ? tr("The network tax is %s") : tr("The fee is %s")) % print_money(ptx_vector[0].fee) << ENDL
       << boost::format(tr("The validator's stake with this deposit: %s")) % print_money(total) << ENDL;
     if (total < info.min_stake)
       prompt << boost::format(tr("That is below the %s that a validator needs to take part: it earns nothing until the rest is staked.")) % print_money(info.min_stake) << ENDL;
@@ -8689,12 +8720,14 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
   std::unordered_map<cryptonote::account_public_address, std::pair<std::string, uint64_t>> dests;
   int first_known_non_zero_change_index = -1;
   std::string payment_id_string = "";
-  size_t n_public = 0;
+  size_t n_public = 0, n_taxed = 0;
   for (size_t n = 0; n < get_num_txes(); ++n)
   {
     const tools::wallet2::tx_construction_data &cd = get_tx(n);
     if (tools::wallet2::has_public_tx_data(cd.extra))
       ++n_public;
+    if (cd.use_tax)
+      ++n_taxed;
 
     std::vector<tx_extra_field> tx_extra_fields;
     bool has_encrypted_payment_id = false;
@@ -8729,7 +8762,9 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
       if (ring_size < min_ring_size)
         min_ring_size = ring_size;
     }
-    for (size_t d = 0; d < cd.splitted_dsts.size(); ++d)
+    // (with the network tax of the proof of stake era, the last destination is the tax: it is shown as such)
+    const size_t taxed_dsts = cd.use_tax && !cd.splitted_dsts.empty() ? cd.splitted_dsts.size() - 1 : cd.splitted_dsts.size();
+    for (size_t d = 0; d < taxed_dsts; ++d)
     {
       const tx_destination_entry &entry = cd.splitted_dsts[d];
       std::string address, standard_address = get_account_address_as_str(m_wallet->nettype(), entry.is_subaddress, entry.addr);
@@ -8818,7 +8853,7 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
   std::string public_string;
   if (n_public > 0)
     public_string = (boost::format(tr("%lu of them public (amount and addresses readable by everybody). ")) % (unsigned long)n_public).str();
-  std::string prompt_str = (boost::format(tr("Loaded %lu transactions, for %s, fee %s, %s, %s, with min ring size %lu, %s. %s%sIs this okay?")) % (unsigned long)get_num_txes() % print_money(amount) % print_money(fee) % dest_string % change_string % (unsigned long)min_ring_size % payment_id_string % public_string % extra_message).str();
+  std::string prompt_str = (boost::format(n_taxed > 0 ? tr("Loaded %lu transactions, for %s, network tax %s, %s, %s, with min ring size %lu, %s. %s%sIs this okay?") : tr("Loaded %lu transactions, for %s, fee %s, %s, %s, with min ring size %lu, %s. %s%sIs this okay?")) % (unsigned long)get_num_txes() % print_money(amount) % print_money(fee) % dest_string % change_string % (unsigned long)min_ring_size % payment_id_string % public_string % extra_message).str();
   return command_line::is_yes(input_line(prompt_str, true));
 }
 //----------------------------------------------------------------------------------------------------

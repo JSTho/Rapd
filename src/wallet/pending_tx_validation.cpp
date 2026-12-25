@@ -38,6 +38,7 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_basic/subaddress_index.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
+#include "cryptonote_core/pos_tx.h"
 #include "cryptonote_config.h"
 #include "device/device_default.hpp"
 #include "ringct/rctOps.h"
@@ -179,6 +180,8 @@ static void validate_tx_outs(
     const std::vector<cryptonote::tx_destination_entry> &dests,
     const crypto::secret_key &tx_key,
     const std::vector<crypto::secret_key> &additional_tx_keys,
+    // the mother wallet of a transaction with the network tax: every output to its address is a mother output
+    const cryptonote::account_public_address *tax_mother,
     crypto::public_key &tx_pubkey_out,
     std::vector<crypto::public_key> &tx_additional_pubkeys_out)
 {
@@ -251,12 +254,16 @@ static void validate_tx_outs(
         }
         CHECK_AND_ASSERT_THROW_MES(r, "validate_tx_outs: failed to generate key derivation");
 
-        // - Ko
-        crypto::public_key repro_onetime_addr{};
-        r = crypto::derive_public_key(derivation, i, dest.addr.m_spend_public_key, repro_onetime_addr);
-        CHECK_AND_ASSERT_THROW_MES(r, "validate_tx_outs: failed to generate output ephemeral key");
-        CHECK_AND_ASSERT_THROW_MES(repro_onetime_addr == ext_outputs.at(i).key,
-            "validate_tx_outs: failed reproducing onetime address");
+        // - Ko (that of a mother output is made from its commitment, below)
+        const bool mother_output = tax_mother && dest.addr == *tax_mother && !dest.is_subaddress;
+        if (!mother_output)
+        {
+            crypto::public_key repro_onetime_addr{};
+            r = crypto::derive_public_key(derivation, i, dest.addr.m_spend_public_key, repro_onetime_addr);
+            CHECK_AND_ASSERT_THROW_MES(r, "validate_tx_outs: failed to generate output ephemeral key");
+            CHECK_AND_ASSERT_THROW_MES(repro_onetime_addr == ext_outputs.at(i).key,
+                "validate_tx_outs: failed reproducing onetime address");
+        }
 
         if (ptx.tx.version == 1)
         {
@@ -280,6 +287,12 @@ static void validate_tx_outs(
         const rct::key repro_C = rct::commit(dest.amount, amnt_data.mask);
         CHECK_AND_ASSERT_THROW_MES(ptx.tx.rct_signatures.outPk.at(i).mask == repro_C,
             "validate_tx_outs: failed reproducing amount commitment");
+
+        if (mother_output)
+        {
+            CHECK_AND_ASSERT_THROW_MES(ext_outputs.at(i).key == cryptonote::get_mother_output_key(repro_C, dest.addr.m_spend_public_key),
+                "validate_tx_outs: failed reproducing the key of a mother output");
+        }
     }
 }
 //-------------------------------------------------------------------------------------------------------------------
@@ -349,6 +362,17 @@ void sanity_check_pending_tx(const wallet2::pending_tx &ptx,
     const auto &construct = ptx.construction_data;
     const bool transfer_ki_accessible = transfer_ki_resolver.has_value();
 
+    // A transaction with the network tax pays no fee. Its last output pays the tax (ptx.fee) to the mother wallet, as
+    // a mother output (cryptonote::is_mother_output), and so does every other output to that address. That the
+    // address is the network's mother wallet is the network's to check.
+    const bool tax = ptx.tx.version > 1 && ptx.tx.rct_signatures.type == rct::RCTTypeTax;
+    CHECK_AND_ASSERT_THROW_MES(construct.use_tax == tax,
+        "sanity_check_pending_tx: the network tax does not match the construction data");
+    CHECK_AND_ASSERT_THROW_MES(!tax || (!construct.splitted_dsts.empty() && !construct.splitted_dsts.back().is_subaddress
+            && construct.splitted_dsts.back().amount == ptx.fee && ptx.tx.rct_signatures.taxSlot == construct.tax_slot),
+        "sanity_check_pending_tx: the tax does not match the construction data");
+    const cryptonote::account_public_address *tax_mother = tax ? &construct.splitted_dsts.back().addr : nullptr;
+
     // Extract outputs
     std::vector<cryptonote::txout_to_key> ext_outputs;
     const bool all_are_txout_to_key = std::all_of(ptx.tx.vout.begin(), ptx.tx.vout.end(),
@@ -402,6 +426,7 @@ void sanity_check_pending_tx(const wallet2::pending_tx &ptx,
             construct.splitted_dsts,
             ptx.tx_key,
             ptx.additional_tx_keys,
+            tax_mother,
             reconstruct_pubkey,
             reconstruct_additional_pubkeys
         );
@@ -706,6 +731,9 @@ void sanity_check_pending_tx(const wallet2::pending_tx &ptx,
         {
             splitted_dsts_repro.push_back(ptx.change_dts);
         }
+        // the tax, checked above
+        if (tax)
+            splitted_dsts_repro.push_back(construct.splitted_dsts.back());
         CHECK_AND_ASSERT_THROW_MES(construct.splitted_dsts.size() == splitted_dsts_repro.size(),
             "sanity_check_pending_tx: failed checking splitted_dsts size");
         CHECK_AND_ASSERT_THROW_MES(ptx.tx.rct_signatures.ecdhInfo.size() == splitted_dsts_repro.size(),
@@ -806,11 +834,15 @@ void sanity_check_pending_tx(const wallet2::pending_tx &ptx,
 
                 if (!extracted_payment_id.empty())
                 {
+                    // (the tax output does not count: the payment id is encrypted for the one destination besides it)
+                    std::vector<cryptonote::tx_destination_entry> payment_id_dests = construct.splitted_dsts;
+                    if (tax)
+                        payment_id_dests.pop_back();
                     reconstruct_payment_id(extracted_payment_id,
                         parsed_info ? std::optional{parse_info.payment_id} : std::nullopt,
                         // decrypted_payment_id8,
                         ptx.change_dts.addr,
-                        construct.splitted_dsts,
+                        payment_id_dests,
                         redacted ? std::nullopt : std::optional{ptx.tx_key},
                         tx_extra_fields);
                 }
@@ -870,12 +902,13 @@ void sanity_check_pending_tx(const wallet2::pending_tx &ptx,
     CHECK_AND_ASSERT_THROW_MES(splitted_dsts_repro.size() == 0,
         "sanity_check_pending_tx: failed checking splitted_dsts consistency");
 
-    // Balance check
-    output_amnt += ptx.fee;
+    // Balance check (the tax is among the destinations, and the fee is 0)
+    if (!tax)
+        output_amnt += ptx.fee;
 
     if (ptx.tx.version > 1)
     {
-        CHECK_AND_ASSERT_THROW_MES(ptx.tx.rct_signatures.txnFee == ptx.fee,
+        CHECK_AND_ASSERT_THROW_MES(ptx.tx.rct_signatures.txnFee == (tax ? 0 : ptx.fee),
                 "sanity_check_pending_tx: inconsistent fee for tx.v > 1 transaction");
     }
     if (ptx.dust_added_to_fee)

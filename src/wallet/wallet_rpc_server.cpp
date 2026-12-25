@@ -681,11 +681,22 @@ namespace tools
             res.per_subaddress.emplace_back(std::move(info));
           }
         }
+        res.balance_after_tax = 0;
+        res.unlocked_balance_after_tax = 0;
+        m_wallet->read_pos_tax_once();
+        for (uint32_t account_index = 0; account_index < m_wallet->get_num_subaddress_accounts(); ++account_index)
+        {
+          res.balance_after_tax += m_wallet->balance_after_tax(account_index, false, req.strict);
+          res.unlocked_balance_after_tax += m_wallet->balance_after_tax(account_index, true, req.strict);
+        }
         return true;
       }
 
       res.balance = m_wallet->balance(req.account_index, req.strict);
       res.unlocked_balance = m_wallet->unlocked_balance(req.account_index, req.strict, &res.blocks_to_unlock, &res.time_to_unlock);
+      m_wallet->read_pos_tax_once();
+      res.balance_after_tax = m_wallet->balance_after_tax(req.account_index, false, req.strict);
+      res.unlocked_balance_after_tax = m_wallet->balance_after_tax(req.account_index, true, req.strict);
       res.multisig_import_needed = m_wallet->get_multisig_status().multisig_is_active && m_wallet->has_multisig_partial_key_images();
       std::map<uint32_t, std::map<uint32_t, uint64_t>> balance_per_subaddress_per_account;
       std::map<uint32_t, std::map<uint32_t, std::pair<uint64_t, std::pair<uint64_t, uint64_t>>>> unlocked_balance_per_subaddress_per_account;
@@ -1775,7 +1786,9 @@ namespace tools
           if (ring_size < desc.ring_size)
             desc.ring_size = ring_size;
         }
-        for (size_t d = 0; d < cd.splitted_dsts.size(); ++d)
+        // (with the network tax of the proof of stake era, the last destination is the tax: it is shown as the fee)
+        const size_t taxed_dsts = cd.use_tax && !cd.splitted_dsts.empty() ? cd.splitted_dsts.size() - 1 : cd.splitted_dsts.size();
+        for (size_t d = 0; d < taxed_dsts; ++d)
         {
           const cryptonote::tx_destination_entry &entry = cd.splitted_dsts[d];
           std::string address = cryptonote::get_account_address_as_str(m_wallet->nettype(), entry.is_subaddress, entry.addr);
@@ -2155,7 +2168,7 @@ namespace tools
     catch(const std::exception &e)
     {
       er.code = WALLET_RPC_ERROR_CODE_GENERIC_TRANSFER_ERROR;
-      er.message = "Failed to commit tx.";
+      er.message = std::string("Failed to commit tx: ") + e.what();
       return false;
     }
 

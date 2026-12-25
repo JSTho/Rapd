@@ -48,7 +48,7 @@
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define WALLET_RPC_VERSION_MAJOR 1
-#define WALLET_RPC_VERSION_MINOR 41
+#define WALLET_RPC_VERSION_MINOR 42
 #define MAKE_WALLET_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define WALLET_RPC_VERSION MAKE_WALLET_RPC_VERSION(WALLET_RPC_VERSION_MAJOR, WALLET_RPC_VERSION_MINOR)
 namespace tools
@@ -150,6 +150,10 @@ namespace wallet_rpc
       std::vector<per_subaddress_info> per_subaddress;
       uint64_t   blocks_to_unlock;
       uint64_t   time_to_unlock;
+      // the network tax of the proof of stake era: what it leaves of the balances so far (an output pays it when it
+      // is spent), as the daemon gave the tax at the last refresh; the balances before the tax's era
+      uint64_t   balance_after_tax;
+      uint64_t   unlocked_balance_after_tax;
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(balance)
@@ -158,6 +162,8 @@ namespace wallet_rpc
         KV_SERIALIZE(per_subaddress)
         KV_SERIALIZE(blocks_to_unlock)
         KV_SERIALIZE(time_to_unlock)
+        KV_SERIALIZE_OPT(balance_after_tax, (uint64_t)0)
+        KV_SERIALIZE_OPT(unlocked_balance_after_tax, (uint64_t)0)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;

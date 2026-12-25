@@ -397,6 +397,16 @@ namespace
             std::chrono::milliseconds timeout, const epee::net_utils::http::http_response_info **result,
             const epee::net_utils::http::fields_list &headers) override
         {
+            if (uri == "/json_rpc")
+            {
+                // the wallet asks about the network tax of the proof of stake era at the end of a refresh: a daemon that
+                // has no proof of stake
+                EXPECT_NE(std::string::npos, std::string(body.data(), body.size()).find("\"get_pos_info\""));
+                response.m_response_code = 200;
+                response.m_body = R"({"jsonrpc":"2.0","id":"0","error":{"code":-32601,"message":"Method not found"}})";
+                *result = &response;
+                return true;
+            }
             if (uri == "/gethashes.bin")
             {
                 EXPECT_TRUE(bool(hash_reply));

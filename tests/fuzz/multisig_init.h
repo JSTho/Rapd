@@ -35,7 +35,7 @@
 #include "string_tools.h"
 #include "wallet/wallet2.h"
 
-static const std::string MULTISIG_UNSIGNED_TX_PREFIX = "X-CASH multisig unsigned tx set\002";
+static const std::string MULTISIG_UNSIGNED_TX_PREFIX = "X-CASH multisig unsigned tx set\003";
 static const std::string MULTISIG_EXPORT_FILE_MAGIC = "X-CASH multisig export\001";
 
 static crypto::public_key multisig_other_signer;

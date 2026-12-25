@@ -262,8 +262,9 @@ private:
       uint64_t money_transfered;
       bool error;
       boost::optional<cryptonote::subaddress_receive_info> received;
+      bool mother_output; // one of the mother wallet's mother outputs (cryptonote::is_mother_output)
 
-      tx_scan_info_t(): amount(0), money_transfered(0), error(true) {}
+      tx_scan_info_t(): amount(0), money_transfered(0), error(true), mother_output(false) {}
     };
 
     using transfer_details = wallet2_basic::transfer_details;
@@ -291,9 +292,13 @@ private:
       std::vector<crypto::public_key> m_additional_tx_keys;
       uint32_t m_subaddr_index_major;
       uint32_t m_subaddr_index_minor;
+      // A mother output of a mother wallet (cryptonote::is_mother_output) comes with the mask of its commitment, from
+      // which its key is made. Only these are written as version 2, so that other exports stay readable by older wallets.
+      bool m_mother_output = false;
+      rct::key m_mask = rct::identity();
 
       BEGIN_SERIALIZE_OBJECT()
-        VERSION_FIELD(1)
+        VERSION_FIELD(m_mother_output ? 2 : 1)
         if (version < 1)
           return false;
         FIELD(m_pubkey)
@@ -305,6 +310,18 @@ private:
         FIELD(m_additional_tx_keys)
         VARINT_FIELD(m_subaddr_index_major)
         VARINT_FIELD(m_subaddr_index_minor)
+        if (version < 2)
+        {
+          if (!W)
+          {
+            m_mother_output = false;
+            m_mask = rct::identity();
+          }
+          return true;
+        }
+        FIELD(m_mask)
+        if (!W)
+          m_mother_output = true;
       END_SERIALIZE()
     };
 
@@ -336,6 +353,10 @@ private:
       std::vector<cryptonote::tx_destination_entry> dests; // original setup, does not include change
       uint32_t subaddr_account = 0;   // subaddress account of your wallet to be used in this transfer
       std::set<uint32_t> subaddr_indices;  // set of address indices used as inputs in this transfer
+      // The network tax of the proof of stake era: the last of splitted_dsts pays it to the mother wallet, the sources
+      // carry their ring members' tax factors, and the tax is counted to tax_slot.
+      bool use_tax = false;
+      uint64_t tax_slot = 0;
 
       BEGIN_SERIALIZE_OBJECT()
         FIELD(sources)
@@ -349,6 +370,10 @@ private:
         FIELD(dests)
         FIELD(subaddr_account)
         FIELD(subaddr_indices)
+        FIELD(use_tax)
+        VARINT_FIELD(tax_slot)
+        if (use_tax && splitted_dsts.empty())
+          return false;
       END_SERIALIZE()
     };
 
@@ -942,6 +967,43 @@ private:
     // so the transaction is only returned after it was read back as the deposit that the nodes
     // will see.
     bool create_stake_transaction(const pos::bls_secret_key &validator_key, uint64_t amount, size_t fake_outs_count, uint32_t priority, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, pending_tx &ptx, std::string &err);
+    // ---- the network tax of the proof of stake era (pos/pos_tax.h) ----
+    // What the wallet knows of the tax, from the daemon.
+    struct pos_tax_state
+    {
+      bool era = false;                // the daemon's next block is a proof of stake block: the tax is in force
+      uint64_t current_slot = 0;       // the daemon's, when it was read
+      uint64_t seconds_per_slot = 0;
+      uint64_t rate_per_trillion = 0;
+      uint64_t window_slots = 0;
+      uint64_t anchor_height = 0;
+      uint64_t genesis_time = 0;
+      cryptonote::account_public_address mother = {};
+    };
+    // Reads the state from the daemon. False with the reason in err if the daemon's mother wallet is not the one of this
+    // wallet's network (that of a trusted daemon of a test chain is believed). A daemon without proof of stake: no tax.
+    bool refresh_pos_tax(std::string &err);
+    // refresh_pos_tax() if the state has not been read since the wallet was opened (a wallet that has not refreshed yet):
+    // false if the daemon could not be asked
+    bool read_pos_tax_once();
+    const pos_tax_state &get_pos_tax() const { return m_pos_tax; }
+    // The current slot, from the one that the daemon said and the time since.
+    uint64_t get_pos_tax_current_slot() const;
+    // Whether this is a mother wallet (cryptonote::is_pos_mother_spend_key), and whether a transfer is one of its mother
+    // outputs, which pay no tax.
+    bool is_pos_mother() const;
+    bool is_mother_transfer(const transfer_details &td) const;
+    // The slot that a transfer's age counts from: false if the wallet does not know it (its cache was written before it
+    // kept the times of its blocks).
+    bool get_tax_creation_slot(const transfer_details &td, uint64_t &slot) const;
+    // What a transfer is worth when spent in a transaction that counts its tax to `slot`: a transfer whose slot is not
+    // known counts as made at the start of proof of stake, so it is worth at least that.
+    uint64_t amount_after_tax(const transfer_details &td, uint64_t slot) const;
+    // The tax of spending these transfers together, counted to `slot`: at most this much.
+    uint64_t estimate_tax(const std::vector<size_t> &selected_transfers, uint64_t slot) const;
+    // The balance (unlocked, or all of it) after the tax that it would pay if it were spent now; before the tax era the
+    // balance itself.
+    uint64_t balance_after_tax(uint32_t subaddr_index_major, bool unlocked_only, bool strict) const;
     // Signs the validator's voluntary exit and hands it to the daemon.
     bool submit_validator_exit(const pos::bls_secret_key &validator_key, uint64_t &validator_index, uint64_t &epoch, std::string &err);
 
@@ -1113,8 +1175,9 @@ private:
     BEGIN_SERIALIZE_OBJECT()
       MAGIC_FIELD("X-CASH wallet cache")
       // version 2 adds the background sync data; with background sync off the cache is still written as
-      // version 1, so that builds without background sync can open it
-      VERSION_FIELD(m_background_sync_type == BackgroundSyncOff ? 1 : 2)
+      // version 1, so that builds without background sync can open it. Version 3 adds the times of the blocks that
+      // hold the wallet's outputs (for the network tax): it is only written once there are any.
+      VERSION_FIELD(!m_tax_block_times.empty() ? 3 : m_background_sync_type == BackgroundSyncOff ? 1 : 2)
       FIELD(m_blockchain)
       FIELD(m_transfers)
       FIELD(m_account_public_address)
@@ -1148,10 +1211,20 @@ private:
       if (version < 2)
       {
         if (!W)
+        {
           m_background_sync_data = background_sync_data_t{};
+          m_tax_block_times.clear();
+        }
         return true;
       }
       FIELD(m_background_sync_data)
+      if (version < 3)
+      {
+        if (!W)
+          m_tax_block_times.clear();
+        return true;
+      }
+      FIELD(m_tax_block_times)
     END_SERIALIZE()
 
     /*!
@@ -1609,15 +1682,22 @@ private:
     void verify_password_with_cached_key(const crypto::chacha_key &key);
     void update_deterministic_state();
     crypto::hash get_payment_id(const pending_tx &ptx) const;
-    void check_acc_out_precomp(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, tx_scan_info_t &tx_scan_info) const;
-    void check_acc_out_precomp(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, const is_out_data *is_out_data, tx_scan_info_t &tx_scan_info) const;
-    void check_acc_out_precomp_once(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, const is_out_data *is_out_data, tx_scan_info_t &tx_scan_info, bool &already_seen) const;
+    // (mother_output: the output is a mother output of this wallet, cryptonote::is_mother_output)
+    void check_acc_out_precomp(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, tx_scan_info_t &tx_scan_info, bool mother_output = false) const;
+    void check_acc_out_precomp(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, const is_out_data *is_out_data, tx_scan_info_t &tx_scan_info, bool mother_output = false) const;
+    void check_acc_out_precomp_once(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, const is_out_data *is_out_data, tx_scan_info_t &tx_scan_info, bool &already_seen, bool mother_output = false) const;
+    // Which outputs of a transaction are mother outputs of this wallet: none unless it is a mother wallet.
+    std::vector<bool> find_mother_outputs(const cryptonote::transaction &tx) const;
+    // The secret key of a transfer's output and its key image; of a mother output of this wallet from its commitment.
+    bool get_transfer_keys(const transfer_details &td, cryptonote::keypair &in_ephemeral, crypto::key_image &ki) const;
+    bool get_mother_output_keys(const rct::key &commitment, const crypto::public_key &out_key, cryptonote::keypair &in_ephemeral, crypto::key_image &ki) const;
     void parse_block_round(const cryptonote::blobdata &blob, cryptonote::block &bl, crypto::hash &bl_id, bool &error) const;
     uint64_t get_upper_transaction_weight_limit() const;
     std::vector<uint64_t> get_unspent_amounts_vector(bool strict) const;
     uint64_t get_dynamic_base_fee_estimate() const;
     float get_output_relatedness(const transfer_details &td0, const transfer_details &td1) const;
-    std::vector<size_t> pick_preferred_rct_inputs(uint64_t needed_money, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices) const;
+    // (with tax_slot, the inputs are what they are worth after the tax counted to that slot)
+    std::vector<size_t> pick_preferred_rct_inputs(uint64_t needed_money, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, const uint64_t *tax_slot = NULL) const;
     void set_spent(size_t idx, uint64_t height);
     void set_unspent(size_t idx);
     bool is_spent(const transfer_details &td, bool strict = true) const;
@@ -1813,6 +1893,17 @@ private:
     bool m_background_syncing;
     bool m_processing_background_cache;
     background_sync_data_t m_background_sync_data;
+
+    // the network tax
+    pos_tax_state m_pos_tax;
+    std::chrono::steady_clock::time_point m_pos_tax_read_time;
+    // height -> timestamp of the blocks that hold outputs of this wallet: the slot that an output's age counts from
+    std::map<uint64_t, uint64_t> m_tax_block_times;
+    // the creation slots of ring members that the daemon gave while transactions are made, by amount (0 for RingCT
+    // outputs) and global output index
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> m_tax_out_slots;
+    mutable std::unordered_map<crypto::public_key, bool> m_mother_transfer_cache;
+    mutable boost::optional<std::pair<crypto::public_key, bool>> m_pos_mother_cache;
   };
 }
 BOOST_CLASS_VERSION(tools::wallet2, 30)
@@ -1820,7 +1911,7 @@ BOOST_CLASS_VERSION(tools::wallet2::multisig_tx_set, 1)
 BOOST_CLASS_VERSION(tools::wallet2::reserve_proof_entry, 0)
 BOOST_CLASS_VERSION(tools::wallet2::unsigned_tx_set, 1)
 BOOST_CLASS_VERSION(tools::wallet2::signed_tx_set, 1)
-BOOST_CLASS_VERSION(tools::wallet2::tx_construction_data, 3)
+BOOST_CLASS_VERSION(tools::wallet2::tx_construction_data, 4)
 BOOST_CLASS_VERSION(tools::wallet2::pending_tx, 3)
 BOOST_CLASS_VERSION(tools::wallet2::multisig_sig, 0)
 
@@ -1917,6 +2008,14 @@ namespace boost
       if (ver < 3)
         return;
       a & x.use_bulletproofs;
+      if (ver < 4)
+      {
+        x.use_tax = false;
+        x.tax_slot = 0;
+        return;
+      }
+      a & x.use_tax;
+      a & x.tax_slot;
     }
 
     template <class Archive>

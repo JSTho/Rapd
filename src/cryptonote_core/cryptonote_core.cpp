@@ -471,9 +471,9 @@ namespace cryptonote
     return m_blockchain_storage.get_transactions_blobs(txs_ids, txs, missed_txs, pruned);
   }
   //-----------------------------------------------------------------------------------------------
-  bool core::get_txpool_backlog(std::vector<tx_backlog_entry>& backlog) const
+  bool core::get_txpool_backlog(std::vector<tx_backlog_entry>& backlog, bool include_unrelayed_txes) const
   {
-    m_mempool.get_transaction_backlog(backlog);
+    m_mempool.get_transaction_backlog(backlog, include_unrelayed_txes);
     return true;
   }
   //-----------------------------------------------------------------------------------------------
@@ -994,6 +994,32 @@ namespace cryptonote
     return handle_incoming_txs(tx_blobs, tvc, true, true, false, &b.tx_hashes, &brought);
   }
   //-----------------------------------------------------------------------------------------------
+  void core::settle_block_txs(const crypto::hash &id, const std::vector<crypto::hash> &brought)
+  {
+    if (brought.empty())
+      return;
+    m_blockchain_storage.settle_block_txs(id, brought);
+    try
+    {
+      // Those that only the users of this node knew of are public from now on if the block stands beside the
+      // chain. If it was not taken they stay what they were: other nodes forget such a block's transactions,
+      // so nobody is to see that this one has them.
+      int where;
+      if (!have_block(id, &where) || where != HAVE_BLOCK_ALT_CHAIN)
+        return;
+      for (const crypto::hash &tx_id: brought)
+      {
+        blobdata tx_blob;
+        if (!m_mempool.have_broadcasted_tx(tx_id) && m_mempool.get_transaction(tx_id, tx_blob))
+          on_transaction_relayed(tx_blob, true);
+      }
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Failed to see to the transactions of this node's users that came with block " << id << ": " << e.what());
+    }
+  }
+  //-----------------------------------------------------------------------------------------------
   bool core::check_block_maker(const block &b, const crypto::hash &id, const std::vector<blobdata> &txs, block_verification_context &bvc)
   {
     TRY_ENTRY();
@@ -1060,6 +1086,20 @@ namespace cryptonote
       {
         LOG_PRINT_L2("tx " << results[i].hash << "already have transaction in tx_pool");
         already_have[i] = true;
+        // (One that a user of this node has sent, and that no peer knew of until now, is passed on like a new one.
+        // If it has come with a block, it is only public if the block is taken: see settle_block_txs().)
+        if (keeped_by_block)
+        {
+          if (brought && !m_mempool.have_broadcasted_tx(results[i].hash))
+            brought->push_back(results[i].hash);
+        }
+        else if (relayed)
+        {
+          std::vector<bool> just_broadcasted;
+          if (m_mempool.came_from_peer(results[i].hash, just_broadcasted))
+            tvc[i].m_should_be_relayed = true;
+          notify_txpool_event({std::addressof(*it), 1}, {std::addressof(results[i].hash), 1}, {std::addressof(results[i].tx), 1}, just_broadcasted);
+        }
       }
       else if(m_blockchain_storage.have_tx(results[i].hash))
       {
@@ -1397,8 +1437,8 @@ namespace cryptonote
       }
       if (get_protocol()->relay_transactions(r, fake_context))
       {
-        std::vector<bool> just_broadcasted{}; // published by on_transaction_relayed
-        m_mempool.set_relayed(txs, just_broadcasted);
+        std::vector<bool> just_broadcasted{}; // published by on_transaction_relayed, which knows as well where they went
+        m_mempool.set_relayed(txs, just_broadcasted, false);
       }
     }
     return true;
@@ -1437,7 +1477,7 @@ namespace cryptonote
     return true;
   }
   //-----------------------------------------------------------------------------------------------
-  void core::on_transaction_relayed(const cryptonote::blobdata& tx_blob)
+  void core::on_transaction_relayed(const cryptonote::blobdata& tx_blob, bool public_zone)
   {
     // lock ensures duplicate txs aren't pub'd via zmq
     CRITICAL_REGION_LOCAL(m_incoming_tx_lock);
@@ -1455,7 +1495,7 @@ namespace cryptonote
     std::vector<bool> just_broadcasted{};
     just_broadcasted.reserve(txs.size());
 
-    m_mempool.set_relayed(txs, just_broadcasted);
+    m_mempool.set_relayed(txs, just_broadcasted, public_zone);
 
     if (m_zmq_pub)
       notify_txpool_event({std::addressof(tx_blob), 1}, {std::addressof(tx_hash), 1}, {std::addressof(tx), 1}, just_broadcasted);
@@ -1912,9 +1952,9 @@ namespace cryptonote
     return m_blockchain_storage.get_tail_id();
   }
   //-----------------------------------------------------------------------------------------------
-  size_t core::get_pool_transactions_count() const
+  size_t core::get_pool_transactions_count(bool include_unrelayed_txes) const
   {
-    return m_mempool.get_transactions_count();
+    return m_mempool.get_transactions_count(include_unrelayed_txes);
   }
   //-----------------------------------------------------------------------------------------------
   bool core::have_block(const crypto::hash& id, int *where) const
@@ -1922,10 +1962,10 @@ namespace cryptonote
     return m_blockchain_storage.have_block(id, where);
   }
   //-----------------------------------------------------------------------------------------------
-  bool core::have_tx(const crypto::hash &id) const
+  bool core::have_broadcasted_tx(const crypto::hash &id) const
   {
     // (the pool first: a block can take the transaction from there onto the chain in the meantime)
-    return m_mempool.have_tx(id) || m_blockchain_storage.have_tx(id);
+    return m_mempool.have_broadcasted_tx(id) || m_blockchain_storage.have_tx(id);
   }
   //-----------------------------------------------------------------------------------------------
   bool core::parse_tx_from_blob(transaction& tx, crypto::hash& tx_hash, const blobdata& blob) const

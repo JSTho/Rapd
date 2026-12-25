@@ -54,6 +54,7 @@
 #include "blockchain_db/lmdb/db_lmdb.h"
 #include "cryptonote_basic/account.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
+#include "cryptonote_basic/events.h"
 #include "cryptonote_core/blockchain.h"
 #include "cryptonote_core/cryptonote_core.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
@@ -1267,22 +1268,108 @@ TEST_F(db_errors, while_the_transactions_of_a_bad_block_go_back)
   });
 }
 
-// A payment is taken when it comes again
+// A payment is taken when it comes again. That may be one that a user of this node has sent, and that nobody else knew of
 TEST_F(db_errors, while_a_transaction_is_taken)
 {
   const size_t last = m_paid.vout.size() - 1;     // (the others are too small to pay a fee)
-  transaction tx = spend(m_paid, last, 1);
-  const auto take = [&]() -> std::string {
-    tx_verification_context tvc{};
-    m_core.handle_incoming_tx(tx_to_blob(tx), tvc, false, true, false);
-    return tvc.m_verifivation_failed && !tvc.m_no_drop_offense ? "the transaction does not hold" : "";
-  };
-  with_each_call_failing(take, [&]() {
-    EXPECT_EQ(take(), "");
-    EXPECT_EQ(pool(), std::set<crypto::hash>{get_transaction_hash(tx)});
+  for (const bool of_a_user: {false, true})
+  {
+    SCOPED_TRACE(of_a_user);
+    transaction tx;
+    const auto next = [&]() {
+      tx = spend(m_paid, last, 1);
+      tx_verification_context tvc{};
+      EXPECT_EQ(of_a_user && m_core.handle_incoming_tx(tx_to_blob(tx), tvc, false, false, false), of_a_user);
+      EXPECT_EQ(m_core.get_pool_transactions_count(true), of_a_user);
+      EXPECT_EQ(m_core.get_pool_transactions_count(false), 0);
+    };
+    const auto take = [&]() -> std::string {
+      tx_verification_context tvc{};
+      m_core.handle_incoming_tx(tx_to_blob(tx), tvc, false, true, false);
+      return tvc.m_verifivation_failed && !tvc.m_no_drop_offense ? "the transaction does not hold" : "";
+    };
+    next();
+    with_each_call_failing(take, [&]() {
+      EXPECT_EQ(take(), "");
+      EXPECT_EQ(pool(), std::set<crypto::hash>{get_transaction_hash(tx)});
+      EXPECT_EQ(m_core.get_pool_transactions_count(false), 1);
+      go_back();
+      next();
+    });
     go_back();
-    tx = spend(m_paid, last, 1);
+  }
+}
+
+// With --tx-proxy a payment of a user of this node leaves it over Tor or I2P only, and nobody else is told of it before the public network
+// has it. If a peer sends it, it is passed on once, like every other one that is new to the node: the peer may want to find out where it
+// comes from. For the same reason a block that is not taken changes nothing: the other nodes forget its transactions. Those who follow the
+// node's pool are told of the payment once.
+TEST_F(db_errors, a_payment_of_this_node_comes_back)
+{
+  enum { alone, with_a_bad_block, with_a_block_beside_the_chain, with_a_block_of_the_chain, ways };
+  size_t told = 0, beside = 0;
+  m_core.set_txpool_listener([&told](std::vector<txpool_event> events) {
+    told += std::count_if(events.begin(), events.end(), [](const txpool_event &event) { return event.res; });
   });
+  for (const bool do_not_relay: {false, true})
+    for (const bool over_tor: {false, true})
+      for (int way = 0; way < ways; ++way)
+      {
+        SCOPED_TRACE(testing::Message() << "not to be relayed: " << do_not_relay << ", sent over Tor: " << over_tor << ", the way that it comes back: " << way);
+        const transaction tx = spend(m_paid, m_paid.vout.size() - 1, 1);
+        const crypto::hash id = get_transaction_hash(tx);
+        const blobdata blob = tx_to_blob(tx);
+        made with_it = make({tx});
+        ASSERT_TRUE(pool().empty());
+        const auto comes = [&](bool from_peer) {
+          tx_verification_context tvc{};
+          EXPECT_TRUE(m_core.handle_incoming_tx(blob, tvc, false, from_peer, !from_peer && do_not_relay));
+          EXPECT_FALSE(tvc.m_verifivation_failed);
+          return tvc.m_should_be_relayed;
+        };
+        told = 0;
+        EXPECT_EQ(comes(false), !do_not_relay);
+        EXPECT_EQ(told, do_not_relay);
+        if (over_tor)
+          m_core.on_transaction_relayed(blob, false);
+        const auto nobody_hears_of_it = [&]() {
+          EXPECT_EQ(told, do_not_relay || over_tor);
+          EXPECT_FALSE(m_core.have_broadcasted_tx(id));
+          EXPECT_EQ(m_core.get_pool_transactions_count(false), 0);
+          EXPECT_EQ(m_core.get_pool_transactions_count(true), 1);
+        };
+        nobody_hears_of_it();
+        switch (way)
+        {
+          case with_a_bad_block:
+            // (its maker takes too much. That shows after the payment was taken out of the pool)
+            with_it.b.miner_tx.vout.back().amount *= 2;
+            with_it.b.miner_tx.invalidate_hashes();
+            EXPECT_EQ(announce(fresh({with_it})[0]), "the block does not hold");
+            nobody_hears_of_it();
+            break;
+          case with_a_block_beside_the_chain:
+            ASSERT_EQ(give(fresh({m_others[0]})), "");
+            EXPECT_EQ(announce(fresh({with_it})[0]), "");
+            EXPECT_EQ(m_chain.get_alternative_blocks_count(), ++beside);
+            break;
+          case with_a_block_of_the_chain:
+            EXPECT_EQ(announce(fresh({with_it})[0]), "");
+            EXPECT_TRUE(m_core.have_broadcasted_tx(id));
+            EXPECT_TRUE(pool().empty());
+            EXPECT_EQ(told, do_not_relay || over_tor);
+            go_back();
+            continue;
+        }
+        for (const bool first: {true, false})
+        {
+          EXPECT_EQ(comes(true), first && way != with_a_block_beside_the_chain);
+          EXPECT_TRUE(m_core.have_broadcasted_tx(id));
+          EXPECT_EQ(m_core.get_pool_transactions_count(false), 1);
+          EXPECT_EQ(told, 1);
+        }
+        go_back();
+      }
 }
 
 // The database takes no miner transaction with such an output. That is the block's fault, and not an error of this node

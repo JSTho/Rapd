@@ -146,9 +146,18 @@ struct txpool_tx_meta_t
   uint8_t relayed;
   uint8_t do_not_relay;
   uint8_t double_spend_seen: 1;
-  uint8_t bf_padding: 7;
+  uint8_t is_local: 1; //!< it came from a user of this node, and has left it over an anonymity network at most
+  uint8_t bf_padding: 6;
 
   uint8_t padding[76]; // till 192 bytes
+
+  /**
+   * @brief whether nobody but the users of this node is to be told of the transaction
+   *
+   * With --tx-proxy a transaction of a user leaves the node over an anonymity network only. Whoever finds it
+   * here before the public network has it knows where it comes from.
+   */
+  bool is_sensitive() const noexcept { return do_not_relay || !relayed || is_local; }
 };
 
 #define DBF_SAFE       1
@@ -1373,6 +1382,8 @@ public:
 
   /**
    * @brief get the number of transactions in the txpool
+   *
+   * @param include_unrelayed_txes whether to count those that others are not to be told of (see is_sensitive())
    */
   virtual uint64_t get_txpool_tx_count(bool include_unrelayed_txes = true) const = 0;
 
@@ -1434,6 +1445,8 @@ public:
    * false.  Otherwise, the subclass returns true.
    *
    * @param std::function fn the function to run
+   * @param include_blob whether the function gets the transaction as well
+   * @param include_unrelayed_txes whether to include those that others are not to be told of (see is_sensitive())
    *
    * @return false if the function returns false for any transaction, otherwise true
    */

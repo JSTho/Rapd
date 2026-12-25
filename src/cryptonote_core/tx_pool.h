@@ -177,6 +177,30 @@ namespace cryptonote
     bool have_tx(const crypto::hash &id) const;
 
     /**
+     * @brief checks if the pool has a transaction with the given hash, and others may know that it does
+     *
+     * @param id the hash to look for
+     *
+     * @return true if the transaction is in the pool, unless it came from a user of this node and the public
+     *   network does not have it yet
+     */
+    bool have_broadcasted_tx(const crypto::hash &id) const;
+
+    /**
+     * @brief tells the pool that a peer has sent a transaction that is in the pool already
+     *
+     * If it came from a user of this node, and the public network was not known to have it, nobody else was told of
+     * it until now. The node has to treat it as one that it sees for the first time: whoever sends it could be
+     * trying to find out where it comes from.
+     *
+     * @param id the hash of the transaction
+     * @param just_broadcasted return-by-reference one entry: whether nobody had it until now, as in set_relayed()
+     *
+     * @return true if it was such a transaction, and its inputs hold: it is to be passed on
+     */
+    bool came_from_peer(const crypto::hash &id, std::vector<bool> &just_broadcasted);
+
+    /**
      * @brief action to take when notified of a block added to the blockchain
      *
      * Currently does nothing
@@ -386,11 +410,15 @@ namespace cryptonote
     /**
      * @brief tell the pool that certain transactions were just relayed
      *
+     * One that its owner did not want to be relayed is like the others from now on. One that nobody else was to be
+     * told of stays a secret if it has left this node over an anonymity network only.
+     *
      * @param txs the list of transactions (and their hashes)
      * @param just_broadcasted true if a tx was just broadcasted
+     * @param public_zone whether the public network has them now, and not an anonymity network only
      *
      */
-    void set_relayed(const std::vector<std::pair<crypto::hash, cryptonote::blobdata>>& txs, std::vector<bool> &just_broadcasted);
+    void set_relayed(const std::vector<std::pair<crypto::hash, cryptonote::blobdata>>& txs, std::vector<bool> &just_broadcasted, bool public_zone);
 
     /**
      * @brief get the total number of transactions in the pool

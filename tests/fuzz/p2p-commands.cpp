@@ -54,7 +54,7 @@ namespace cryptonote {
   class blockchain_storage
   {
   public:
-    bool have_tx(const crypto::hash &id) const { return false; }
+    bool have_broadcasted_tx(const crypto::hash &id) const { return false; }
   };
 }
 
@@ -109,11 +109,11 @@ public:
   bool cleanup_handle_incoming_blocks(bool force_sync = false) { return true; }
   uint64_t get_target_blockchain_height() const { return 1; }
   size_t get_block_sync_size(uint64_t height, const uint64_t max_average_of_blocksize_in_queue = 0) const { return BLOCKS_SYNCHRONIZING_DEFAULT_COUNT; }
-  virtual void on_transaction_relayed(const cryptonote::blobdata& tx) {}
+  virtual void on_transaction_relayed(const cryptonote::blobdata& tx, bool public_zone) {}
   cryptonote::network_type get_nettype() const { return cryptonote::MAINNET; }
   bool get_pool_transaction(const crypto::hash& id, cryptonote::blobdata& tx_blob) const { return false; }
   bool pool_has_tx(const crypto::hash &txid) const { return false; }
-  bool have_tx(const crypto::hash &id) const { return false; }
+  bool have_broadcasted_tx(const crypto::hash &id) const { return false; }
   bool get_pool_transaction_hashes(std::vector<crypto::hash>& txs, bool include_unrelayed_txes = true) const { return false; }
   bool get_txpool_complement(std::vector<crypto::hash> hashes, std::vector<cryptonote::blobdata> &txes) { return false; }
   crypto::hash get_block_id_by_height(uint64_t height) const { return crypto::null_hash; }

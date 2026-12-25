@@ -320,7 +320,7 @@ namespace cryptonote
       res.difficulty = m_core.get_blockchain_storage().get_difficulty_for_next_block();
       res.target = m_core.get_blockchain_storage().get_difficulty_target();
       res.tx_count = m_core.get_blockchain_storage().get_total_transactions() - res.height; //without coinbase
-      res.tx_pool_size = m_core.get_pool_transactions_count();
+      res.tx_pool_size = m_core.get_pool_transactions_count(!restricted);
       res.alt_blocks_count = restricted ? 0 : m_core.get_blockchain_storage().get_alternative_blocks_count();
       res.block_size_limit = res.block_weight_limit = m_core.get_blockchain_storage().get_current_cumulative_block_weight_limit();
       res.block_size_median = res.block_weight_median = m_core.get_blockchain_storage().get_current_cumulative_block_weight_median();
@@ -2782,7 +2782,7 @@ namespace cryptonote
   {
     PERF_TIMER(on_get_txpool_backlog);
     const bool restricted = m_restricted;
-    if (!m_core.get_txpool_backlog(res.backlog))
+    if (!m_core.get_txpool_backlog(res.backlog, !restricted))
     {
       error_resp.code = CORE_RPC_ERROR_CODE_INTERNAL_ERROR;
       error_resp.message = "Failed to get txpool backlog";

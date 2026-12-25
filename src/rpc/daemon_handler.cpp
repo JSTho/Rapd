@@ -328,7 +328,7 @@ namespace rpc
     // (a transaction can go from the pool into a block in between)
     const core::state_lock lock(m_core);
     m_core.are_key_images_spent(req.key_images, chain_spent_status);
-    m_core.are_key_images_spent_in_pool(req.key_images, pool_spent_status);
+    m_core.are_key_images_spent_in_pool(req.key_images, pool_spent_status, !m_restricted);
 
     if ((chain_spent_status.size() != req.key_images.size()) || (pool_spent_status.size() != req.key_images.size()))
     {
@@ -489,7 +489,7 @@ namespace rpc
 
       res.info.tx_count = chain.get_total_transactions() - res.info.height; //without coinbase
 
-      res.info.tx_pool_size = m_core.get_pool_transactions_count();
+      res.info.tx_pool_size = m_core.get_pool_transactions_count(!m_restricted);
 
       res.info.alt_blocks_count = m_restricted ? 0 : chain.get_alternative_blocks_count();
 

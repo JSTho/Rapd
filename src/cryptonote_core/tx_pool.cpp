@@ -282,6 +282,7 @@ namespace cryptonote
         meta.last_relayed_time = time(NULL);
         meta.relayed = relayed;
         meta.do_not_relay = do_not_relay;
+        meta.is_local = false;
         meta.bf_padding = 0;
         memset(meta.padding, 0, sizeof(meta.padding));
         try
@@ -294,10 +295,10 @@ namespace cryptonote
           m_blockchain.add_txpool_tx(id, blob, meta);
           if (!insert_key_images(tx, id, kept_by_block))
             return false;
-          add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.do_not_relay);
+          add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.is_sensitive());
           if (!lock.commit())
           {
-            forget_unwritten_tx(tx, id, meta.do_not_relay);
+            forget_unwritten_tx(tx, id, meta.is_sensitive());
             tvc.m_no_drop_offense = true;
             return false;
           }
@@ -332,6 +333,7 @@ namespace cryptonote
       meta.relayed = relayed;
       meta.do_not_relay = do_not_relay;
       meta.double_spend_seen = false;
+      meta.is_local = !kept_by_block && !relayed;
       meta.bf_padding = 0;
       memset(meta.padding, 0, sizeof(meta.padding));
 
@@ -350,10 +352,10 @@ namespace cryptonote
         m_blockchain.add_txpool_tx(id, blob, meta);
         if (!insert_key_images(tx, id, kept_by_block))
           return false;
-        add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.do_not_relay);
+        add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.is_sensitive());
         if (!lock.commit())
         {
-          forget_unwritten_tx(tx, id, meta.do_not_relay);
+          forget_unwritten_tx(tx, id, meta.is_sensitive());
           tvc.m_no_drop_offense = true;
           return false;
         }
@@ -479,7 +481,7 @@ namespace cryptonote
         auto it_prev = it;
         --it_prev;
 
-        remove_tx_from_transient_lists(it, txid, meta.do_not_relay);
+        remove_tx_from_transient_lists(it, txid, meta.is_sensitive());
         it = it_prev;
 
         changed = true;
@@ -612,7 +614,7 @@ namespace cryptonote
       return false;
     }
 
-    remove_tx_from_transient_lists(find_tx_in_sorted_container(id), id, meta.do_not_relay);
+    remove_tx_from_transient_lists(find_tx_in_sorted_container(id), id, meta.is_sensitive());
     ++m_cookie;
     return true;
   }
@@ -628,10 +630,10 @@ namespace cryptonote
       // (it is not a new one: nothing can have taken its place)
       if (!insert_key_images(tx, id, true))
         return false;
-      add_tx_to_transient_lists(id, meta.fee / (double)(meta.weight ? meta.weight : 1), meta.receive_time, meta.do_not_relay);
+      add_tx_to_transient_lists(id, meta.fee / (double)(meta.weight ? meta.weight : 1), meta.receive_time, meta.is_sensitive());
       if (!lock.commit())
       {
-        forget_unwritten_tx(tx, id, meta.do_not_relay);
+        forget_unwritten_tx(tx, id, meta.is_sensitive());
         return false;
       }
     }
@@ -740,7 +742,7 @@ namespace cryptonote
         LOG_PRINT_L2("Failed to find tx in txpool: " << txid);
         return false;
       }
-      if (!include_sensitive_data && meta.do_not_relay)
+      if (!include_sensitive_data && meta.is_sensitive())
       {
         // We don't want sensitive data && the tx is sensitive, so no need to return it
         return false;
@@ -806,8 +808,8 @@ namespace cryptonote
     // Sort so we can do binary search later
     std::sort(hashes.begin(), hashes.end());
 
-    // transactions marked do_not_relay are skipped (include_unrelayed_txes = false), and those that this
-    // node would not take itself: some come with a block, and the peer drops whoever hands them out
+    // transactions that nobody else is to be told of are skipped (include_unrelayed_txes = false), and those that
+    // this node would not take itself: some come with a block, and the peer drops whoever hands them out
     m_blockchain.for_all_txpool_txes([this, &hashes, &txes](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
       // Do binary search for our pool TXID in given list, skip to next if already present
       const auto hash_it = std::lower_bound(hashes.cbegin(), hashes.cend(), txid);
@@ -865,7 +867,7 @@ namespace cryptonote
          (tx_age > CRYPTONOTE_MEMPOOL_TX_FROM_ALT_BLOCK_LIVETIME && meta.kept_by_block) )
       {
         LOG_PRINT_L1("Tx " << txid << " removed from tx pool due to outdated, age: " << tx_age );
-        remove_tx_from_transient_lists(find_tx_in_sorted_container(txid), txid, meta.do_not_relay);
+        remove_tx_from_transient_lists(find_tx_in_sorted_container(txid), txid, meta.is_sensitive());
         m_timed_out_transactions.insert(txid);
         remove.push_back(std::make_pair(txid, meta.weight));
       }
@@ -1017,9 +1019,10 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------------------------
-  void tx_memory_pool::set_relayed(const std::vector<std::pair<crypto::hash, cryptonote::blobdata>> &txs, std::vector<bool> &just_broadcasted)
+  void tx_memory_pool::set_relayed(const std::vector<std::pair<crypto::hash, cryptonote::blobdata>> &txs, std::vector<bool> &just_broadcasted, bool public_zone)
   {
     just_broadcasted.clear();
+    std::vector<std::pair<crypto::hash, txpool_tx_meta_t>> shown;
 
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
@@ -1035,9 +1038,14 @@ namespace cryptonote
         {
           // txs added with do_not_relay were published when added
           const bool already_broadcasted = meta.relayed || meta.do_not_relay;
+          const bool was_sensitive = meta.is_sensitive();
+          meta.is_local = was_sensitive && !public_zone;
+          meta.do_not_relay = false;
           meta.relayed = true;
           meta.last_relayed_time = now;
           m_blockchain.update_txpool_tx(it->first, meta);
+          if (was_sensitive && !meta.is_sensitive())
+            shown.push_back(std::make_pair(it->first, meta));
 
           // wait until db update succeeds to ensure tx is visible in the pool
           was_just_broadcasted = !already_broadcasted;
@@ -1050,7 +1058,32 @@ namespace cryptonote
       }
       just_broadcasted.emplace_back(was_just_broadcasted);
     }
-    lock.commit();
+    if (!lock.commit())
+    {
+      // (what is said about them now would be said once more the next time)
+      just_broadcasted.assign(txs.size(), false);
+      return;
+    }
+    // those that were not to be told of them until now see them when they ask for what is new
+    for (const auto &tx: shown)
+    {
+      const txpool_tx_meta_t &meta = tx.second;
+      add_tx_to_transient_lists(tx.first, meta.fee / (double)(meta.weight ? meta.weight : 1), meta.receive_time, meta.is_sensitive());
+      ++m_cookie;
+    }
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::came_from_peer(const crypto::hash &id, std::vector<bool> &just_broadcasted)
+  {
+    CRITICAL_REGION_LOCAL(m_transactions_lock);
+    CRITICAL_REGION_LOCAL1(m_blockchain);
+    just_broadcasted.assign(1, false);
+    txpool_tx_meta_t meta;
+    if (!m_blockchain.get_txpool_tx_meta(id, meta) || !meta.is_sensitive())
+      return false;
+    MDEBUG("Transaction " << id << " of a user of this node has come from a peer");
+    set_relayed({{id, blobdata()}}, just_broadcasted, true);
+    return spends(id, meta);
   }
   //---------------------------------------------------------------------------------
   size_t tx_memory_pool::get_transactions_count(bool include_unrelayed_txes) const
@@ -1341,8 +1374,8 @@ namespace cryptonote
               MERROR("Failed to get tx meta from txpool");
               return false;
             }
-            if (!meta.relayed)
-              // Do not include that transaction if in restricted mode and it's not relayed
+            if (meta.is_sensitive())
+              // Do not include that transaction if in restricted mode and the public network does not have it
               continue;
           }
           catch (const std::exception &e)
@@ -1398,11 +1431,14 @@ namespace cryptonote
       const std::unordered_set<crypto::hash>& kei_image_set = kee.second;
       for (const crypto::hash& tx_id_hash : kei_image_set)
       {
-        tx_hashes.push_back(tx_id_hash);
+        txpool_tx_meta_t meta;
+        if (m_blockchain.get_txpool_tx_meta(tx_id_hash, meta) && !meta.is_sensitive())
+          tx_hashes.push_back(tx_id_hash);
       }
 
       const crypto::key_image& k_image = kee.first;
-      key_image_infos[k_image] = std::move(tx_hashes);
+      if (!tx_hashes.empty())
+        key_image_infos[k_image] = std::move(tx_hashes);
     }
     return true;
   }
@@ -1423,7 +1459,7 @@ namespace cryptonote
       if (found != m_spent_key_images.end())
       {
         // as in get_transactions_and_spent_keys_info: without sensitive data, a key image
-        // counts only if at least one relayed transaction spends it
+        // counts only if at least one transaction spends it that the public network has
         for (const crypto::hash& tx_id_hash : found->second)
         {
           try
@@ -1437,7 +1473,7 @@ namespace cryptonote
                 MERROR("Failed to get tx meta from txpool");
                 return false;
               }
-              known = looked_at.emplace(tx_id_hash, (include_sensitive_data || meta.relayed) && spends(tx_id_hash, meta)).first;
+              known = looked_at.emplace(tx_id_hash, (include_sensitive_data || !meta.is_sensitive()) && spends(tx_id_hash, meta)).first;
             }
             if (known->second)
             {
@@ -1493,6 +1529,14 @@ namespace cryptonote
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
     return m_blockchain.get_db().txpool_has_tx(id);
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::have_broadcasted_tx(const crypto::hash &id) const
+  {
+    CRITICAL_REGION_LOCAL(m_transactions_lock);
+    CRITICAL_REGION_LOCAL1(m_blockchain);
+    txpool_tx_meta_t meta;
+    return m_blockchain.get_txpool_tx_meta(id, meta) && !meta.is_sensitive();
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::have_tx_keyimges_as_spent(const transaction_prefix& tx, const crypto::hash &id) const
@@ -1814,6 +1858,13 @@ namespace cryptonote
       }
       LOG_PRINT_L2("Considering " << sorted_it->second << ", weight " << meta.weight << ", current block weight " << total_weight << "/" << max_total_weight << ", current coinbase " << print_money(best_coinbase));
 
+      // The block would tell everybody of it, and where it comes from
+      if (meta.is_sensitive() && !meta.do_not_relay)
+      {
+        LOG_PRINT_L2("  the public network does not have it yet");
+        continue;
+      }
+
       // Can not exceed maximum block weight
       if (max_total_weight < total_weight + meta.weight)
       {
@@ -1943,7 +1994,7 @@ namespace cryptonote
             continue;
           }
           txpool_tx_meta_t meta;
-          const bool sensitive = m_blockchain.get_txpool_tx_meta(txid, meta) && meta.do_not_relay;
+          const bool sensitive = m_blockchain.get_txpool_tx_meta(txid, meta) && meta.is_sensitive();
           // remove tx from db first
           m_blockchain.remove_txpool_tx(txid);
           reduce_txpool_weight(get_transaction_weight(tx, txblob.size()));
@@ -2108,7 +2159,7 @@ namespace cryptonote
           MFATAL("Failed to insert key images from txpool tx");
           return false;
         }
-        add_tx_to_transient_lists(txid, meta.fee / (double)meta.weight, meta.receive_time, meta.do_not_relay);
+        add_tx_to_transient_lists(txid, meta.fee / (double)meta.weight, meta.receive_time, meta.is_sensitive());
         m_txpool_weight += meta.weight;
         return true;
       }, true);

@@ -162,7 +162,8 @@ namespace cryptonote
       * @param b the block
       * @param tx_blobs the transactions, all of the block's or some of them
       * @param tvc returned information about each of them
-      * @param brought returns the hashes of those that were not in the pool before, for settle_block_txs(): also if this fails
+      * @param brought returns the hashes of those that were not in the pool before, or that only this node's users knew of,
+      *        for settle_block_txs(): also if this fails
       *
       * @return true if all of them were handled
       */
@@ -171,9 +172,11 @@ namespace cryptonote
      /**
       * @copydoc Blockchain::settle_block_txs
       *
+      * If the block was taken, others may know that this node has a transaction of a user of its own that came with it.
+      *
       * @note see Blockchain::settle_block_txs
       */
-     void settle_block_txs(const crypto::hash &id, const std::vector<crypto::hash> &brought) { m_blockchain_storage.settle_block_txs(id, brought); }
+     void settle_block_txs(const crypto::hash &id, const std::vector<crypto::hash> &brought);
 
      /**
       * @copydoc Blockchain::check_block_maker
@@ -357,8 +360,11 @@ namespace cryptonote
 
      /**
       * @brief called when a transaction is relayed
+      *
+      * @param tx the transaction
+      * @param public_zone whether it was sent over the public network, and not over an anonymity network only
       */
-     virtual void on_transaction_relayed(const cryptonote::blobdata& tx);
+     virtual void on_transaction_relayed(const cryptonote::blobdata& tx, bool public_zone);
 
 
  
@@ -584,10 +590,11 @@ namespace cryptonote
 
      /**
       * @copydoc tx_memory_pool::get_txpool_backlog
+      * @param include_unrelayed_txes include unrelayed txes in result
       *
       * @note see tx_memory_pool::get_txpool_backlog
       */
-     bool get_txpool_backlog(std::vector<tx_backlog_entry>& backlog) const;
+     bool get_txpool_backlog(std::vector<tx_backlog_entry>& backlog, bool include_unrelayed_txes = true) const;
      
      /**
       * @copydoc tx_memory_pool::get_transactions
@@ -646,10 +653,11 @@ namespace cryptonote
 
      /**
       * @copydoc tx_memory_pool::get_transactions_count
+      * @param include_unrelayed_txes include unrelayed txes in result
       *
       * @note see tx_memory_pool::get_transactions_count
       */
-     size_t get_pool_transactions_count() const;
+     size_t get_pool_transactions_count(bool include_unrelayed_txes = true) const;
 
      /**
       * @copydoc Blockchain::get_total_transactions
@@ -666,13 +674,13 @@ namespace cryptonote
      bool have_block(const crypto::hash& id, int *where = NULL) const;
 
      /**
-      * @brief checks if this node has a transaction, in the pool or on the main chain
+      * @brief checks if this node has a transaction, in the pool or on the main chain, and a peer may know that it does
       *
       * @param id the hash of the transaction
       *
-      * @return true if it has
+      * @return true if it has, unless a user of this node has sent it and the public network does not have it yet
       */
-     bool have_tx(const crypto::hash &id) const;
+     bool have_broadcasted_tx(const crypto::hash &id) const;
 
      /**
       * @copydoc Blockchain::get_short_chain_history

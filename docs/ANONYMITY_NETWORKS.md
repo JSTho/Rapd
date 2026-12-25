@@ -26,6 +26,13 @@ network. The transaction will not be broadcast unless an anonymity connection
 is made or until `xcashd` is shutdown and restarted with only public
 connections enabled.
 
+Until the public network has such a transaction, `xcashd` tells only its own
+users about it. Peers that ask for the transaction pool do not get it, the
+restricted RPC does not show it, and the daemon does not put it into its own
+blocks. This ends when a peer sends the transaction to the daemon. A wallet that
+uses a restricted RPC port does not see its own transaction in the pool of such
+a daemon until then.
+
 Anonymity networks can also be used with `xcash-wallet-cli` and
 `xcash-wallet-rpc` - the wallets will connect to a daemon through a proxy. The
 daemon must provide a hidden service for the RPC itself, which is separate from

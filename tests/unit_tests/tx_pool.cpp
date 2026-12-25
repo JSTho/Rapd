@@ -154,7 +154,10 @@ namespace
         throw DB_ERROR("the pool has it already");
     }
     virtual void update_txpool_tx(const crypto::hash &txid, const txpool_tx_meta_t &meta) override { call(true); pool.at(txid).meta = meta; }
-    virtual uint64_t get_txpool_tx_count(bool include_unrelayed_txes = true) const override { return pool.size(); }
+    virtual uint64_t get_txpool_tx_count(bool include_unrelayed_txes = true) const override
+    {
+      return std::count_if(pool.begin(), pool.end(), [=](const std::pair<const crypto::hash, entry> &tx) { return include_unrelayed_txes || !tx.second.meta.is_sensitive(); });
+    }
     virtual bool txpool_has_tx(const crypto::hash &txid) const override { return pool.count(txid) != 0; }
     virtual void remove_txpool_tx(const crypto::hash &txid) override { call(true); pool.erase(txid); }
     virtual bool get_txpool_tx_meta(const crypto::hash &txid, txpool_tx_meta_t &meta) const override
@@ -178,13 +181,15 @@ namespace
       return true;
     }
     virtual blobdata get_txpool_tx_blob(const crypto::hash &txid) const override { call(); ++txs_read; return pool.at(txid).blob; }
-    virtual bool for_all_txpool_txes(std::function<bool(const crypto::hash&, const txpool_tx_meta_t&, const blobdata_ref*)> f, bool include_blob = false, bool include_unrelayed_txes = false) const override
+    virtual bool for_all_txpool_txes(std::function<bool(const crypto::hash&, const txpool_tx_meta_t&, const blobdata_ref*)> f, bool include_blob = false, bool include_unrelayed_txes = true) const override
     {
       call();
       if (!pool_can_be_read)
         throw DB_ERROR_TXN_START("no reader slots left");
       for (const auto &tx: pool)
       {
+        if (!include_unrelayed_txes && tx.second.meta.is_sensitive())
+          continue;
         const blobdata_ref blob(tx.second.blob.data(), tx.second.blob.size());
         if (!f(tx.first, tx.second.meta, include_blob ? &blob : NULL))
           return false;
@@ -426,12 +431,12 @@ namespace
       return res;
     }
 
-    tx_verification_context add(const transaction &tx, bool kept_by_block = false)
+    tx_verification_context add(const transaction &tx, bool kept_by_block = false, bool relayed = true, bool do_not_relay = false)
     {
       tx_verification_context tvc{};
       const blobdata blob = tx_to_blob(tx);
       transaction copy = tx;
-      const bool added = m_node.tx_pool.add_tx(copy, get_transaction_hash(tx), blob, TX_WEIGHT, tvc, kept_by_block, true, false, 1);
+      const bool added = m_node.tx_pool.add_tx(copy, get_transaction_hash(tx), blob, TX_WEIGHT, tvc, kept_by_block, relayed, do_not_relay, 1);
       EXPECT_EQ(added, !tvc.m_verifivation_failed);
       return tvc;
     }
@@ -448,6 +453,93 @@ namespace
       res.added.insert(remaining.begin(), remaining.end());
       res.removed.insert(removed.begin(), removed.end());
       return res;
+    }
+    // Whether somebody hears of this transaction, which is in the pool: every way to ask has to give the same answer.
+    bool hears_of(const transaction &tx, bool own_user)
+    {
+      const crypto::hash id = get_transaction_hash(tx);
+      const crypto::key_image ki = boost::get<txin_to_key>(tx.vin.at(0)).k_image;
+      EXPECT_TRUE(in_pool(id));
+      std::vector<crypto::hash> all;
+      m_node.tx_pool.get_transaction_hashes(all, own_user);
+      const bool res = std::count(all.begin(), all.end(), id) != 0;
+      std::vector<transaction> txs;
+      m_node.tx_pool.get_transactions(txs, own_user);
+      EXPECT_EQ(txs.size(), all.size());
+      EXPECT_EQ(m_node.tx_pool.get_transactions_count(own_user), all.size());
+      std::vector<tx_backlog_entry> backlog;
+      m_node.tx_pool.get_transaction_backlog(backlog, own_user);
+      EXPECT_EQ(backlog.size(), all.size());
+      txpool_stats stats{};
+      m_node.tx_pool.get_transaction_stats(stats, own_user);
+      EXPECT_EQ(stats.txs_total, all.size());
+      EXPECT_EQ(stats.bytes_total, all.size() * TX_WEIGHT);
+      std::vector<std::pair<crypto::hash, tx_memory_pool::tx_details>> details;
+      EXPECT_TRUE(m_node.tx_pool.get_transactions_info({&id, 1}, details, own_user));
+      EXPECT_EQ(details.size(), res);
+      std::vector<tx_info> infos;
+      std::vector<spent_key_image_info> images;
+      EXPECT_TRUE(m_node.tx_pool.get_transactions_and_spent_keys_info(infos, images, own_user));
+      EXPECT_EQ(infos.size(), all.size());
+      const std::string ki_text = epee::string_tools::pod_to_hex(ki);
+      const auto of_tx = std::count_if(images.begin(), images.end(), [&](const spent_key_image_info &i) { return i.id_hash == ki_text; });
+      EXPECT_EQ(of_tx, res);
+      std::vector<bool> spent;
+      EXPECT_TRUE(m_node.tx_pool.check_for_key_images({ki}, spent, own_user));
+      EXPECT_EQ(spent, std::vector<bool>{res});
+      EXPECT_EQ(changes_since(0, own_user).added.count(id), res);
+      if (own_user)
+        return res;
+      EXPECT_EQ(complement().count(id), res);
+      EXPECT_EQ(m_node.tx_pool.have_broadcasted_tx(id), res);
+      std::vector<cryptonote::rpc::tx_in_pool> in_pool;
+      cryptonote::rpc::key_images_with_tx_hashes images_with_hashes;
+      EXPECT_TRUE(m_node.tx_pool.get_pool_for_rpc(in_pool, images_with_hashes));
+      EXPECT_EQ(in_pool.size(), all.size());
+      EXPECT_EQ(images_with_hashes.count(ki), res);
+      return res;
+    }
+    bool others_hear_of(const transaction &tx)
+    {
+      EXPECT_TRUE(hears_of(tx, true));
+      return hears_of(tx, false);
+    }
+    // it is sent: to public peers, or over an anonymity network
+    bool pass_on(const transaction &tx, bool public_zone)
+    {
+      std::vector<bool> just_broadcasted;
+      m_node.tx_pool.set_relayed({{get_transaction_hash(tx), tx_to_blob(tx)}}, just_broadcasted, public_zone);
+      EXPECT_EQ(just_broadcasted.size(), 1);
+      return just_broadcasted.at(0);
+    }
+    // a peer sends it: whether it is to be passed on
+    bool from_peer(const crypto::hash &id, bool nobody_had_it = false)
+    {
+      std::vector<bool> just_broadcasted;
+      const bool res = m_node.tx_pool.came_from_peer(id, just_broadcasted);
+      EXPECT_EQ(just_broadcasted, std::vector<bool>{nobody_had_it});
+      return res;
+    }
+    // Those who ask what is new since a time get no more than that if the pool has remembered it since then: one was added and one removed
+    // before. That time is a second that nothing has happened in yet.
+    time_t from_now_on()
+    {
+      const transaction tx = make_signed_tx();
+      const crypto::hash id = get_transaction_hash(tx);
+      EXPECT_TRUE(add(tx).m_added_to_pool);
+      EXPECT_TRUE(m_node.blockchain.flush_txes_from_pool({id}));
+      const time_t done = time(NULL);
+      while (time(NULL) <= done)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      return time(NULL);
+    }
+    ids next_block()
+    {
+      block b;
+      size_t weight;
+      uint64_t fee, reward;
+      EXPECT_TRUE(m_node.tx_pool.fill_block_template(b, 300000, 0, weight, fee, reward, m_version, m_db->chain.size()));
+      return {b.tx_hashes.begin(), b.tx_hashes.end()};
     }
   };
 
@@ -1360,6 +1452,157 @@ TEST_F(tx_pool, only_the_owner_hears_of_what_was_not_relayed)
   EXPECT_EQ(spent, std::vector<bool>{true});
   ASSERT_TRUE(m_node.tx_pool.check_for_key_images({image(1)}, spent, false));
   EXPECT_EQ(spent, std::vector<bool>{false});
+}
+
+// With --tx-proxy a payment of a user of this node leaves it over Tor or I2P only. Whoever finds it here before the public network has it
+// knows where it comes from. So nobody but the node's own users is told of it until then.
+TEST_F(tx_pool, nobody_hears_of_a_payment_that_the_public_network_does_not_have)
+{
+  const transaction of_others = make_signed_tx(), with_block = make_signed_tx(), tx = make_signed_tx();
+  const crypto::hash id = get_transaction_hash(tx);
+  EXPECT_TRUE(add(of_others).m_added_to_pool);
+  EXPECT_TRUE(add(with_block, true).m_added_to_pool);
+  EXPECT_TRUE(others_hear_of(of_others));
+  EXPECT_TRUE(others_hear_of(with_block));
+  const ids known{get_transaction_hash(of_others), get_transaction_hash(with_block)};
+
+  // it has not been sent yet: there is no connection over Tor
+  const tx_verification_context tvc = add(tx, false, false);
+  EXPECT_TRUE(tvc.m_added_to_pool && tvc.m_should_be_relayed);
+  EXPECT_FALSE(others_hear_of(tx));
+  EXPECT_EQ(next_block(), known);
+  // whoever gets it over Tor does not know from where
+  EXPECT_TRUE(pass_on(tx, false));
+  EXPECT_FALSE(pass_on(tx, false));
+  EXPECT_FALSE(others_hear_of(tx));
+  EXPECT_EQ(next_block(), known);
+  // the node is started again
+  restart();
+  EXPECT_FALSE(others_hear_of(tx));
+  EXPECT_TRUE(others_hear_of(of_others));
+
+  // The public network has it now: a peer sends it. Those who ask what is new since they have asked last hear of it as well.
+  const time_t last_asked = from_now_on();
+  EXPECT_TRUE(changes_since(last_asked, false).incremental);
+  EXPECT_TRUE(changes_since(last_asked, false).added.empty());
+  const uint64_t cookie = m_node.tx_pool.cookie();
+  EXPECT_TRUE(from_peer(id));
+  EXPECT_NE(m_node.tx_pool.cookie(), cookie);
+  EXPECT_TRUE(others_hear_of(tx));
+  EXPECT_TRUE(changes_since(last_asked, false).incremental);
+  EXPECT_EQ(changes_since(last_asked, false).added, ids{id});
+  EXPECT_EQ(next_block().count(id), 1);
+  EXPECT_EQ(next_block().size(), 3);
+  // that is nothing new when the next peer sends it, and never was for those of others
+  for (const crypto::hash &known_to_all: {id, get_transaction_hash(of_others), get_transaction_hash(with_block), crypto::cn_fast_hash("none", 4)})
+    EXPECT_FALSE(from_peer(known_to_all));
+  restart();
+  EXPECT_TRUE(others_hear_of(tx));
+
+  // a peer sends one that has not left this node yet
+  const transaction elsewhere = make_signed_tx();
+  EXPECT_TRUE(add(elsewhere, false, false).m_should_be_relayed);
+  EXPECT_FALSE(others_hear_of(elsewhere));
+  EXPECT_TRUE(from_peer(get_transaction_hash(elsewhere), true));
+  EXPECT_TRUE(others_hear_of(elsewhere));
+  EXPECT_FALSE(pass_on(elsewhere, true));
+
+  // without --tx-proxy it goes to the public network at once
+  const transaction direct = make_signed_tx();
+  EXPECT_TRUE(add(direct, false, false).m_should_be_relayed);
+  EXPECT_FALSE(others_hear_of(direct));
+  EXPECT_TRUE(pass_on(direct, true));
+  EXPECT_TRUE(others_hear_of(direct));
+  // (when it is sent once more over Tor, that does not make it a secret again)
+  EXPECT_FALSE(pass_on(direct, false));
+  EXPECT_TRUE(others_hear_of(direct));
+}
+
+// one that its owner keeps for himself goes into a block of this node all the same, and one that leaves the pool as a secret stays one
+TEST_F(tx_pool, a_payment_that_is_not_to_be_relayed_is_heard_of_by_nobody)
+{
+  const transaction kept = make_signed_tx(), secret = make_signed_tx();
+  const crypto::hash id = get_transaction_hash(kept), secret_id = get_transaction_hash(secret);
+  const time_t start = from_now_on();
+  const tx_verification_context tvc = add(kept, false, false, true);
+  EXPECT_TRUE(tvc.m_added_to_pool && !tvc.m_should_be_relayed);
+  EXPECT_TRUE(add(secret, false, false).m_added_to_pool);
+  EXPECT_FALSE(others_hear_of(kept));
+  EXPECT_EQ(next_block(), ids{id});
+
+  EXPECT_TRUE(m_node.blockchain.flush_txes_from_pool({id, secret_id}));
+  EXPECT_FALSE(in_pool(id) || in_pool(secret_id));
+  EXPECT_EQ(changes_since(start, true).removed, (ids{id, secret_id}));
+  EXPECT_TRUE(changes_since(start, false).incremental);
+  EXPECT_TRUE(changes_since(start, false).removed.empty());
+
+  // its owner has changed his mind, or somebody else has it: then it is like any other one, also when it is to be sent once more
+  for (const bool sent: {false, true})
+    for (const bool public_zone: {false, true})
+    {
+      const transaction tx = make_signed_tx();
+      const crypto::hash tx_id = get_transaction_hash(tx);
+      EXPECT_TRUE(add(tx, false, false, true).m_added_to_pool);
+      if (sent)
+        EXPECT_FALSE(pass_on(tx, public_zone));     // (it was published when it was added)
+      else
+        EXPECT_TRUE(from_peer(tx_id));
+      EXPECT_EQ(others_hear_of(tx), !sent || public_zone);
+      txpool_tx_meta_t &meta = m_db->pool.at(tx_id).meta;
+      EXPECT_FALSE(meta.do_not_relay);
+      meta.last_relayed_time = meta.receive_time = time(NULL) - 1000;
+      std::vector<std::pair<crypto::hash, blobdata>> due;
+      EXPECT_TRUE(m_node.tx_pool.get_relayable_transactions(due));
+      ASSERT_EQ(due.size(), 1);
+      EXPECT_EQ(due[0].first, tx_id);
+      EXPECT_TRUE(m_node.blockchain.flush_txes_from_pool({tx_id}));
+    }
+}
+
+// The peer that sends a payment of this node's own user may want to find out whether it is here already. So it is passed on, like any new
+// one. But only if it holds: the next node would drop this one for it.
+TEST_F(tx_pool, a_payment_that_comes_back_is_passed_on_if_it_holds)
+{
+  const transaction good = make_signed_tx(), spent = make_signed_tx();
+  for (const transaction *tx: {&good, &spent})
+    EXPECT_TRUE(add(*tx, false, false).m_added_to_pool);
+  m_db->spent.insert(boost::get<txin_to_key>(spent.vin[0]).k_image);
+  EXPECT_TRUE(from_peer(get_transaction_hash(good), true));
+  EXPECT_FALSE(from_peer(get_transaction_hash(spent), true));
+  EXPECT_FALSE(m_db->pool.at(get_transaction_hash(spent)).meta.is_sensitive());
+
+  // If the database cannot write that it is no secret any more, it stays one until the next peer sends it. The marks in the database and
+  // what the pool remembers go together, whichever call fails.
+  size_t failures = 0;
+  for (size_t call = 1; ; ++call)
+  {
+    ASSERT_LT(call, 50);
+    const transaction other = make_signed_tx();
+    const crypto::hash id = get_transaction_hash(other);
+    EXPECT_TRUE(add(other, false, false).m_added_to_pool);
+    m_db->fails_in = call;
+    std::vector<bool> just_broadcasted;
+    bool passed_on = false, thrown = false;
+    try { passed_on = m_node.tx_pool.came_from_peer(id, just_broadcasted); }
+    catch (const std::exception&) { thrown = true; }
+    const bool failed = !m_db->fails_in;
+    m_db->fails_in = 0;
+    const bool is_secret = m_db->pool.at(id).meta.is_sensitive();
+    if (!thrown)
+    {
+      EXPECT_EQ(just_broadcasted, std::vector<bool>{!is_secret});
+    }
+    EXPECT_EQ(others_hear_of(other), !is_secret);
+    failures += is_secret;
+    if (!failed)
+    {
+      EXPECT_TRUE(passed_on && !is_secret);
+      break;
+    }
+    EXPECT_EQ(from_peer(id, is_secret), is_secret);
+    EXPECT_TRUE(others_hear_of(other));
+  }
+  EXPECT_GE(failures, 3);
 }
 
 // Anybody can ask a public node for thousands of key images at once, also for the same ones. To tell whether they are spent the

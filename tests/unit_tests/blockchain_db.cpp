@@ -544,6 +544,40 @@ TYPED_TEST(BlockchainDBTest, TheStateBeforeTheLastWriteCanBeOpened)
   }
 }
 
+// Others are not told of a transaction that its owner keeps for himself, or that the public network does not have yet
+TYPED_TEST(BlockchainDBTest, NotAllOfThePoolIsForOthers)
+{
+  boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+  std::string dirPath = tempPath.string();
+  this->set_prefix(dirPath);
+
+  ASSERT_NO_THROW(this->m_db->open(dirPath));
+  this->get_filenames();
+  this->init_hard_fork();
+
+  std::vector<crypto::hash> ids;
+  ASSERT_TRUE(this->m_db->batch_start());
+  for (uint8_t marks = 0; marks < 8; ++marks)
+  {
+    txpool_tx_meta_t meta{};
+    meta.relayed = marks & 1;
+    meta.do_not_relay = marks >> 1 & 1;
+    meta.is_local = marks >> 2 & 1;
+    ids.push_back(crypto::cn_fast_hash(&marks, sizeof(marks)));
+    ASSERT_NO_THROW(this->m_db->add_txpool_tx(ids.back(), "a", meta));
+  }
+  this->m_db->batch_stop();
+
+  const auto seen = [this](bool others) {
+    std::unordered_set<crypto::hash> res;
+    EXPECT_TRUE(this->m_db->for_all_txpool_txes([&res](const crypto::hash &id, const txpool_tx_meta_t&, const blobdata_ref*) { return res.insert(id).second; }, false, !others));
+    EXPECT_EQ(res.size(), this->m_db->get_txpool_tx_count(!others));
+    return res;
+  };
+  EXPECT_EQ(std::unordered_set<crypto::hash>(ids.begin(), ids.end()), seen(false));
+  EXPECT_EQ(std::unordered_set<crypto::hash>{ids[1]}, seen(true));
+}
+
 // How much room a batch takes is an estimate, or is not known before, as when the chain goes over to another branch. A write that
 // finds no room fails. If the next batch began with the same file it would fail as well
 TYPED_TEST(BlockchainDBTest, TheFileMayGrowAfterAWriteThatFoundNoRoom)

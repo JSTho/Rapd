@@ -702,9 +702,11 @@ namespace cryptonote
       bool complete = true;
       for(size_t tx_idx = 0; tx_idx < new_block.tx_hashes.size(); ++tx_idx)
       {
-        // (only by its hash: a small message can name very many big transactions of the chain)
+        // (only by its hash: a small message can name very many big transactions of the chain.
+        // And one of this node's own users that the public network does not have yet is asked for
+        // as well: otherwise the peer would learn that it is here.)
         const crypto::hash& tx_hash = new_block.tx_hashes[tx_idx];
-        if(m_core.have_tx(tx_hash))
+        if(m_core.have_broadcasted_tx(tx_hash))
           continue;
         need_tx_indices.push_back(tx_idx);
         if(!txs_came.count(tx_hash))
@@ -972,6 +974,8 @@ namespace cryptonote
   int t_cryptonote_protocol_handler<t_core>::handle_notify_get_txpool_complement(int command, NOTIFY_GET_TXPOOL_COMPLEMENT::request& arg, cryptonote_connection_context& context)
   {
     MLOG_P2P_MESSAGE("Received NOTIFY_GET_TXPOOL_COMPLEMENT (" << arg.hashes.size() << " txes)");
+    if(context.m_state != cryptonote_connection_context::state_normal)
+      return 1;
 
     std::vector<std::pair<cryptonote::blobdata, block>> local_blocks;
     std::vector<cryptonote::blobdata> local_txs;
@@ -2970,12 +2974,13 @@ skip:
   bool t_cryptonote_protocol_handler<t_core>::relay_transactions(NOTIFY_NEW_TRANSACTIONS::request& arg, cryptonote_connection_context& exclude_context)
   {
     const std::vector<blobdata> txs = arg.txs;  // send_txs() takes the others
-    if (m_p2p->send_txs(std::move(arg.txs), exclude_context.m_remote_address.get_zone(), exclude_context.m_connection_id, m_core.pad_transactions()) == epee::net_utils::zone::invalid)
+    const epee::net_utils::zone zone = m_p2p->send_txs(std::move(arg.txs), exclude_context.m_remote_address.get_zone(), exclude_context.m_connection_id, m_core.pad_transactions());
+    if (zone == epee::net_utils::zone::invalid)
       return false;
 
     // no check whether a peer has got them, so tell core they're relayed
     for (const blobdata &tx_blob: txs)
-      m_core.on_transaction_relayed(tx_blob);
+      m_core.on_transaction_relayed(tx_blob, zone == epee::net_utils::zone::public_);
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------

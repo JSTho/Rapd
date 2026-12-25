@@ -104,11 +104,11 @@ public:
   bool cleanup_handle_incoming_blocks(bool force_sync = false) { return true; }
   uint64_t get_target_blockchain_height() const { return 1; }
   size_t get_block_sync_size(uint64_t height, const uint64_t max_average_of_blocksize_in_queue = 0) const { return BLOCKS_SYNCHRONIZING_DEFAULT_COUNT; }
-  virtual void on_transaction_relayed(const cryptonote::blobdata& tx) {}
+  virtual void on_transaction_relayed(const cryptonote::blobdata& tx, bool public_zone) {}
   cryptonote::network_type get_nettype() const { return cryptonote::MAINNET; }
   bool get_pool_transaction(const crypto::hash& id, cryptonote::blobdata& tx_blob) const { return false; }
   bool pool_has_tx(const crypto::hash &txid) const { return false; }
-  bool have_tx(const crypto::hash &id) const { return false; }
+  bool have_broadcasted_tx(const crypto::hash &id) const { return false; }
   bool get_pool_transaction_hashes(std::vector<crypto::hash>& txs, bool include_unrelayed_txes = true) const { return false; }
   bool get_txpool_complement(std::vector<crypto::hash> hashes, std::vector<cryptonote::blobdata> &txes) { return false; }
   crypto::hash get_block_id_by_height(uint64_t height) const { return crypto::null_hash; }
@@ -1574,8 +1574,8 @@ TEST(node_server, local_txs_need_anonymous_connection)
     // (counts what the pool is told to have been relayed)
     struct relay_test_core: public test_core
     {
-      size_t relayed = 0;
-      virtual void on_transaction_relayed(const cryptonote::blobdata&) override { ++relayed; }
+      size_t relayed = 0, relayed_in_public = 0;
+      virtual void on_transaction_relayed(const cryptonote::blobdata&, bool public_zone) override { ++relayed; relayed_in_public += public_zone; }
     } pr_core;
     cryptonote::t_cryptonote_protocol_handler<test_core> cprotocol(pr_core, NULL);
     Server server(cprotocol);
@@ -1597,12 +1597,45 @@ TEST(node_server, local_txs_need_anonymous_connection)
     cryptonote::i_cryptonote_protocol &protocol = cprotocol;
     EXPECT_EQ(protocol.relay_transactions(r, context), zone != epee::net_utils::zone::invalid);
     EXPECT_EQ(pr_core.relayed, zone != epee::net_utils::zone::invalid ? 1u : 0u);
+    EXPECT_EQ(pr_core.relayed_in_public, zone == epee::net_utils::zone::public_ ? 1u : 0u);
     EXPECT_TRUE(server.deinit());
     return zone;
   };
 
   EXPECT_EQ(send_local_tx({}), epee::net_utils::zone::public_);
   EXPECT_EQ(send_local_tx({"tor,127.0.0.1:9050"}), epee::net_utils::zone::invalid);
+}
+
+// The pool hears of every payment that has gone out, and whether the public network has it now. As long as only an
+// anonymity network has it, nobody else may hear of it from this node.
+TEST(cryptonote_protocol_handler, the_pool_hears_where_a_payment_has_gone)
+{
+  struct relay_test_core: public test_core
+  {
+    std::vector<std::pair<cryptonote::blobdata, bool>> relayed;
+    virtual void on_transaction_relayed(const cryptonote::blobdata &tx, bool public_zone) override { relayed.emplace_back(tx, public_zone); }
+  } core;
+  struct: public nodetool::p2p_endpoint_stub<cryptonote::cryptonote_connection_context>
+  {
+    epee::net_utils::zone goes_over = epee::net_utils::zone::invalid;
+    virtual epee::net_utils::zone send_txs(std::vector<cryptonote::blobdata>, const epee::net_utils::zone, const boost::uuids::uuid&, const bool) override { return goes_over; }
+  } p2p;
+  cryptonote::t_cryptonote_protocol_handler<relay_test_core> handler(core, &p2p);
+  cryptonote::i_cryptonote_protocol &protocol = handler;
+
+  using zone = epee::net_utils::zone;
+  for (const zone over: {zone::invalid, zone::public_, zone::i2p, zone::tor})
+  {
+    core.relayed.clear();
+    p2p.goes_over = over;
+    cryptonote::NOTIFY_NEW_TRANSACTIONS::request r;
+    r.txs = {"one", "two"};
+    cryptonote::cryptonote_connection_context context{};
+    EXPECT_EQ(protocol.relay_transactions(r, context), over != zone::invalid);
+    const bool in_public = over == zone::public_;
+    const std::vector<std::pair<cryptonote::blobdata, bool>> all{{"one", in_public}, {"two", in_public}};
+    EXPECT_EQ(core.relayed, over == zone::invalid ? decltype(all){} : all);
+  }
 }
 
 TEST(regtest, isolates_p2p_state_from_mainnet_data_dir)
@@ -1885,6 +1918,7 @@ namespace
     std::vector<cryptonote::transaction> in_chain, in_pool;       // where the node has which transactions
     mutable size_t transactions_read = 0;                         // of these
     crypto::hash cannot_find{};                                   // this one is there, but not when it is looked for
+    crypto::hash secret{};                                        // and this one is in the pool, but nobody else is to know that
 
     bool can_judge_blocks(cryptonote::block_verification_context& bvc) const
     {
@@ -2065,7 +2099,19 @@ namespace
     {
       return std::any_of(txs.begin(), txs.end(), [&](const cryptonote::transaction& t) { return cryptonote::get_transaction_hash(t) == id; });
     }
-    bool have_tx(const crypto::hash& id) const { return has_tx(in_chain, id) || has_tx(in_pool, id); }
+    bool have_broadcasted_tx(const crypto::hash& id) const { return has_tx(in_chain, id) || (has_tx(in_pool, id) && id != secret); }
+    bool get_txpool_complement(std::vector<crypto::hash> hashes, std::vector<cryptonote::blobdata>& txs) const
+    {
+      for (const auto& tx : in_pool)
+        if (!std::count(hashes.begin(), hashes.end(), cryptonote::get_transaction_hash(tx)))
+          txs.push_back(cryptonote::tx_to_blob(tx));
+      return true;
+    }
+    bool handle_incoming_tx(const cryptonote::blobdata&, cryptonote::tx_verification_context&, bool, bool, bool)
+    {
+      ++transactions_looked_at;
+      return true;
+    }
     bool fluffy_blocks_enabled() const { return true; }
     bool get_transactions(const std::vector<crypto::hash>& ids, std::vector<cryptonote::transaction>& txs, std::vector<crypto::hash>& missed) const
     {
@@ -2700,8 +2746,70 @@ TEST(cryptonote_protocol_handler, surplus_blocks_that_could_not_be_written_are_n
   }
 }
 
+// Whoever has not shaken hands yet has not even said which network it belongs to. It gets no answer,
+// and what it sends is not looked at.
+TEST(cryptonote_protocol_handler, nothing_is_answered_before_the_handshake)
+{
+  using state = cryptonote::cryptonote_connection_context::state;
+  const std::vector<cryptonote::transaction> txs = make_test_transactions(2);
+  for (const bool before : {true, false})
+  {
+    SCOPED_TRACE(before);
+    surplus_blocks_test_core core;
+    surplus_blocks_test_p2p p2p;
+    surplus_blocks_test_handler handler{core, &p2p, true};
+    cryptonote::cryptonote_connection_context peer;
+    set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+    if (before)
+      peer.m_state = state::state_before_handshake;
+    p2p.connections = {&peer};
+    core.known.data[0] = 1;
+    core.in_chain = {txs[0]};
+    core.in_pool = txs;
+    crypto::hash id;
+    core.side_block = make_test_block(7, crypto::null_hash, 0, id, {cryptonote::get_transaction_hash(txs[0])});
+
+    cryptonote::NOTIFY_GET_TXPOOL_COMPLEMENT::request pool{};
+    pool.hashes.push_back(cryptonote::get_transaction_hash(txs[0]));
+    EXPECT_TRUE(send_to<cryptonote::NOTIFY_GET_TXPOOL_COMPLEMENT>(handler, peer, pool));
+    if (!before)
+    {
+      cryptonote::NOTIFY_NEW_TRANSACTIONS::request answer{};
+      ASSERT_TRUE(read_sent<cryptonote::NOTIFY_NEW_TRANSACTIONS>(std::move(p2p.message), answer));
+      EXPECT_EQ(answer.txs, std::vector<cryptonote::blobdata>{cryptonote::tx_to_blob(txs[1])});
+    }
+    cryptonote::NOTIFY_REQUEST_CHAIN::request chain{};
+    chain.block_ids.push_back(core.known);
+    EXPECT_TRUE(send_to<cryptonote::NOTIFY_REQUEST_CHAIN>(handler, peer, chain));
+    cryptonote::NOTIFY_REQUEST_GET_OBJECTS::request objects{};
+    objects.blocks.push_back(core.known);
+    EXPECT_TRUE(send_to<cryptonote::NOTIFY_REQUEST_GET_OBJECTS>(handler, peer, objects));
+    cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX::request missing{};
+    missing.block_hash = id;
+    missing.missing_tx_indices.push_back(0);
+    EXPECT_TRUE(send_to<cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX>(handler, peer, missing));
+    const std::vector<int> answers{cryptonote::NOTIFY_NEW_TRANSACTIONS::ID, cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY::ID,
+      cryptonote::NOTIFY_RESPONSE_GET_OBJECTS::ID, cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::ID};
+    EXPECT_EQ(p2p.asked, before ? std::vector<int>{} : answers);
+
+    EXPECT_TRUE(announce(handler, peer, true, 1));
+    EXPECT_TRUE(announce(handler, peer, false, 2));
+    cryptonote::NOTIFY_NEW_TRANSACTIONS::request new_txs{};
+    new_txs.txs.push_back(cryptonote::tx_to_blob(txs[0]));
+    EXPECT_TRUE(send_to<cryptonote::NOTIFY_NEW_TRANSACTIONS>(handler, peer, new_txs));
+    cryptonote::NOTIFY_POS_MESSAGES::request votes{};
+    votes.attestations = {"vote"};
+    EXPECT_TRUE(send_to<cryptonote::NOTIFY_POS_MESSAGES>(handler, peer, votes));
+    EXPECT_EQ(core.looked_at, before ? 0u : 2u);
+    EXPECT_EQ(core.transactions_looked_at, before ? 0u : 1u);
+    EXPECT_EQ(core.pos_messages, before ? 0u : 1u);
+  }
+}
+
 // Whichever of its transactions come with an announced block, and in whichever form it comes: it is
-// passed on with all of them. If the node does not have one, it asks the peer for it.
+// passed on with all of them. If the node does not have one, it asks the peer for it. So it does if
+// it has one that a user has just sent, and that is still a secret: the peer could want to find that
+// out.
 TEST(cryptonote_protocol_handler, an_announced_block_is_passed_on_with_all_its_transactions)
 {
   surplus_blocks_test_core core;
@@ -2738,9 +2846,11 @@ TEST(cryptonote_protocol_handler, an_announced_block_is_passed_on_with_all_its_t
   uint64_t slot = 0;
   for (const uint8_t version : {uint8_t(1), uint8_t(HF_VERSION_ETH_POS)})
     for (const bool fluffy : {false, true})
-      for (unsigned int which = 0; which < 8; ++which)
+      for (unsigned int which = 0; which < 16; ++which)
       {
-        SCOPED_TRACE(testing::Message() << "version " << (int)version << ", fluffy: " << fluffy << ", transactions: " << which);
+        const bool secret = which & 8;
+        SCOPED_TRACE(testing::Message() << "version " << (int)version << ", fluffy: " << fluffy << ", transactions: " << (which & 7) << ", secret: " << secret);
+        core.secret = secret ? hashes[1] : crypto::null_hash;
         // the first one is on the main chain, the second one is in the pool, the third one is not here
         core.in_chain = {txs[0]};
         core.in_pool = {txs[1]};
@@ -2756,16 +2866,21 @@ TEST(cryptonote_protocol_handler, an_announced_block_is_passed_on_with_all_its_t
           if (which >> i & 1)
             with.push_back(blobs[i]);
         ASSERT_TRUE(send(fluffy, block, with));
-        if (!(which & 4))
+        const std::vector<uint64_t> not_here = secret ? std::vector<uint64_t>{1, 2} : std::vector<uint64_t>{2};
+        if (std::any_of(not_here.begin(), not_here.end(), [&](uint64_t i) { return !(which >> i & 1); }))
         {
+          // (all of them, since nothing is kept of what has come)
           EXPECT_EQ(core.looked_at, 0u);
           EXPECT_EQ(p2p.passed_on, 0u);
           ASSERT_EQ(p2p.asked, std::vector<int>{cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX::ID});
           cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX::request request{};
           ASSERT_TRUE(read_sent<cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX>(std::move(p2p.message), request));
           EXPECT_EQ(request.block_hash, id);
-          EXPECT_EQ(request.missing_tx_indices, std::vector<uint64_t>{2});
-          ASSERT_TRUE(send(true, block, {blobs[2]}));
+          EXPECT_EQ(request.missing_tx_indices, not_here);
+          with.clear();
+          for (const uint64_t i : not_here)
+            with.push_back(blobs[i]);
+          ASSERT_TRUE(send(true, block, with));
         }
         EXPECT_EQ(core.looked_at, 1u);
         EXPECT_EQ(p2p.passed_on, 1u);

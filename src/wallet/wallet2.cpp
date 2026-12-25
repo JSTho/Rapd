@@ -2125,6 +2125,7 @@ void wallet2::scan_tx(const std::unordered_set<crypto::hash> &txids)
   tx_entry_data txs_to_reprocess = get_tx_entries(tx_hashes_to_reprocess);
 
   process_scan_txs(txs_to_scan, txs_to_reprocess, tx_hashes_to_reprocess, dbd);
+  set_pending_inputs_spent();
   reattach_blockchain(m_blockchain, dbd);
 
   // If the highest scan_tx height exceeds the wallet's known scan height, then
@@ -4772,6 +4773,26 @@ wallet2::detached_blockchain_data wallet2::detach_blockchain(uint64_t height, st
   {
     if(height <= it->second.m_block_height)
     {
+      // A payment that this wallet has made waits for a block once more. Nobody else knows its recipients.
+      // (Without a tx it is one that was found in a block. If it is in the pool, it is found there again.)
+      const confirmed_transfer_details &confirmed = it->second;
+      if (!confirmed.m_tx.vin.empty())
+      {
+        unconfirmed_transfer_details details;
+        details.m_tx = confirmed.m_tx;
+        details.m_amount_in = confirmed.m_amount_in;
+        details.m_amount_out = confirmed.m_amount_out;
+        details.m_change = confirmed.m_change;
+        details.m_sent_time = time(NULL);
+        details.m_dests = confirmed.m_dests;
+        details.m_payment_id = confirmed.m_payment_id;
+        details.m_state = unconfirmed_transfer_details::pending;
+        details.m_timestamp = confirmed.m_timestamp;
+        details.m_subaddr_account = confirmed.m_subaddr_account;
+        details.m_subaddr_indices = confirmed.m_subaddr_indices;
+        details.m_rings = confirmed.m_rings;
+        m_unconfirmed_txs.emplace(it->first, std::move(details));
+      }
       dbd.detached_tx_hashes.insert(it->first);
       dbd.detached_confirmed_txs_dests[it->first] = std::move(it->second.m_dests);
       it = m_confirmed_txs.erase(it);
@@ -4779,6 +4800,14 @@ wallet2::detached_blockchain_data wallet2::detach_blockchain(uint64_t height, st
     else
       ++it;
   }
+  set_pending_inputs_spent();
+
+  // If the chain has changed, what was in these blocks is in the daemon's pool again, but for what does not hold any more.
+  // Look at the whole pool the next time, and also at what was looked at when it was there before.
+  for (const crypto::hash &txid: dbd.detached_tx_hashes)
+    for (std::unordered_set<crypto::hash> &scanned: m_scanned_pool_txs)
+      scanned.erase(txid);
+  reset_pool_info_query_time();
 
   LOG_PRINT_L0("Detached blockchain on height " << height << ", transfers detached " << transfers_detached << ", blocks detached " << blocks_detached);
   return dbd;
@@ -4792,42 +4821,8 @@ void wallet2::handle_reorg(uint64_t height, std::map<std::pair<uint64_t, uint64_
   THROW_WALLET_EXCEPTION_IF(height < m_blockchain.offset() && m_blockchain.size() > m_blockchain.offset(),
       error::wallet_internal_error, "Daemon claims reorg below last checkpoint");
 
-  // The payments that this wallet has made in these blocks wait for a block once more. Nobody else knows their recipients.
-  // (Without a tx it is one that was found in a block. If it is in the pool, it is found there again.)
-  std::vector<std::pair<crypto::hash, unconfirmed_transfer_details>> waiting;
-  for (const auto &tx: m_confirmed_txs)
-  {
-    const confirmed_transfer_details &confirmed = tx.second;
-    if (confirmed.m_block_height < height || confirmed.m_tx.vin.empty())
-      continue;
-    unconfirmed_transfer_details details;
-    details.m_tx = confirmed.m_tx;
-    details.m_amount_in = confirmed.m_amount_in;
-    details.m_amount_out = confirmed.m_amount_out;
-    details.m_change = confirmed.m_change;
-    details.m_sent_time = time(NULL);
-    details.m_dests = confirmed.m_dests;
-    details.m_payment_id = confirmed.m_payment_id;
-    details.m_state = unconfirmed_transfer_details::pending;
-    details.m_timestamp = confirmed.m_timestamp;
-    details.m_subaddr_account = confirmed.m_subaddr_account;
-    details.m_subaddr_indices = confirmed.m_subaddr_indices;
-    details.m_rings = confirmed.m_rings;
-    waiting.emplace_back(tx.first, std::move(details));
-  }
-
   detached_blockchain_data dbd = detach_blockchain(height, output_tracker_cache);
   m_skip_to_height = std::min(m_skip_to_height, height);
-
-  for (auto &tx: waiting)
-    m_unconfirmed_txs.emplace(tx.first, std::move(tx.second));
-  set_pending_inputs_spent();
-  // What was in these blocks is in the daemon's pool again, but for what does not hold any more. Look at the whole pool the
-  // next time, and also at what was looked at when it was there before.
-  for (const crypto::hash &txid: dbd.detached_tx_hashes)
-    for (std::unordered_set<crypto::hash> &scanned: m_scanned_pool_txs)
-      scanned.erase(txid);
-  reset_pool_info_query_time();
 
   if (m_background_syncing && height < m_background_sync_data.start_height)
     m_background_sync_data.start_height = height;
@@ -14404,6 +14399,8 @@ void wallet2::process_background_cache(const background_sync_data_t &background_
       m_confirmed_txs[bgs_tx.first].m_dests = std::move(dbd.detached_confirmed_txs_dests[bgs_tx.first]);
     }
   }
+
+  set_pending_inputs_spent();
 
   m_blockchain = background_synced_chain;
   m_last_block_reward = last_block_reward;

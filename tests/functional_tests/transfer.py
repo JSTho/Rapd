@@ -1597,6 +1597,18 @@ class TransferTest():
             transfers = sender_wallet.get_transfers()
             no_tx = [x for x in transfers.out if x.txid == txid]
             assert len(no_tx) == 0
+            # The payment waits for a block again: another node can still have it, so the wallet gives it up only after some minutes
+            tx = [x for x in transfers.pending if x.txid == txid]
+            assert len(tx) == 1
+            tx = tx[0]
+            assert tx.amount == amount
+            assert len(tx.destinations) == 1 and tx.destinations[0].amount == amount and tx.destinations[0].address == dst['address']
+            assert sender_wallet.get_balance().balance == sender_starting_balance - amount - tx.fee
+
+            # The new chain has nothing of it
+            sender_wallet.rescan_blockchain()
+            transfers = sender_wallet.get_transfers()
+            assert 'pending' not in transfers or len(transfers.pending) == 0
             assert sender_wallet.get_balance().balance == sender_starting_balance
 
         # Clean up

@@ -263,6 +263,7 @@ namespace
             EXPECT_TRUE(crypto::derive_public_key(derivation, i, address.m_spend_public_key, output.key));
             tx.vout.push_back({8, output});
         }
+        tx.signatures.push_back(std::vector<crypto::signature>(1));
         return tx;
     }
 
@@ -1198,6 +1199,7 @@ namespace
         std::vector<crypto::hash> removed, added;       // since the wallet has asked the last time
         size_t blocks_per_answer = 1000;
         bool pool_can_be_read = true;
+        size_t answers_about_transactions = 1000;       // then no more
         std::vector<bool> asked_for_all;                // (each time that it has asked about the pool)
 
         void add_block(const std::vector<cryptonote::transaction> &txs = {},
@@ -1295,6 +1297,29 @@ namespace
                 }
             }
         }
+
+        bool answer_about_transactions(const cryptonote::COMMAND_RPC_GET_TRANSACTIONS::request &request,
+            cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response &response)
+        {
+            if (answers_about_transactions == 0)
+                return false;
+            --answers_about_transactions;
+            for (size_t height = 0; height < chain.size(); ++height)
+                for (const auto &tx : chain[height].txs)
+                {
+                    const std::string id = epee::string_tools::pod_to_hex(cryptonote::get_transaction_hash(tx));
+                    if (!std::count(request.txs_hashes.begin(), request.txs_hashes.end(), id))
+                        continue;
+                    cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry entry = AUTO_VAL_INIT(entry);
+                    entry.tx_hash = id;
+                    entry.as_hex = epee::string_tools::buff_to_hex_nodelimer(cryptonote::tx_to_blob(tx));
+                    entry.block_height = height;
+                    entry.block_timestamp = chain[height].block.timestamp;
+                    entry.output_indices.resize(tx.vout.size());
+                    response.txs.push_back(entry);
+                }
+            return true;
+        }
     };
 
     // a wallet that asks such a node
@@ -1310,7 +1335,9 @@ namespace
         wallet_of_small_node()
             : w(cryptonote::MAINNET, 1, true, std::unique_ptr<epee::net_utils::http::http_client_factory>(
                 new pool_http_client_factory([this](const cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::request &request,
-                    cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::response &response) { node.answer(request, response); }))) {}
+                    cryptonote::COMMAND_RPC_GET_BLOCKS_FAST::response &response) { node.answer(request, response); },
+                [this](const cryptonote::COMMAND_RPC_GET_TRANSACTIONS::request &request,
+                    cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response &response) { return node.answer_about_transactions(request, response); }))) {}
 
         void SetUp() override
         {
@@ -1346,6 +1373,7 @@ namespace
             crypto::generate_keys(public_key, secret_key);
             EXPECT_TRUE(cryptonote::add_tx_pub_key_to_extra(tx, public_key));
             tx.vout.push_back({8, cryptonote::txout_to_key(public_key)});
+            tx.signatures.push_back(std::vector<crypto::signature>(1));
 
             payment &details = wallet_pool_test::unconfirmed_tx(w, cryptonote::get_transaction_hash(tx));
             details.m_tx = tx;
@@ -1718,6 +1746,115 @@ TEST_F(wallet_of_small_node, a_payment_that_did_not_come_back_is_lost_after_a_wh
         refresh();
         EXPECT_FALSE(wallet_pool_test::is_spent(w, output));
         wallet_pool_test::forget_unconfirmed_tx(w, cryptonote::get_transaction_hash(tx));
+    }
+}
+
+// The wallet syncs in the background, without the key to spend, and meanwhile the block with its payment loses. The books of that time
+// are entered when the background sync ends. With a password of its own for it, the wallet comes from its file then.
+TEST_F(wallet_of_small_node, payments_of_a_lost_block_wait_after_a_background_sync)
+{
+    const boost::filesystem::path folder = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+    boost::filesystem::create_directories(folder);
+    const epee::scope_guard cleanup([&] { boost::filesystem::remove_all(folder); });
+    w.store_to((folder / "wallet").string(), "");
+
+    for (const bool own_password : {false, true})
+        for (const bool comes_back : {true, false})
+        {
+            SCOPED_TRACE(own_password);
+            SCOPED_TRACE(comes_back);
+            if (own_password)
+                w.setup_background_sync(tools::wallet2::BackgroundSyncCustomPassword, "", epee::wipeable_string("another one"));
+            else
+                w.setup_background_sync(tools::wallet2::BackgroundSyncReusePassword, "", boost::none);
+            node.add_block({make_pool_payment(w)});
+            refresh();
+            const auto output = wallet_pool_test::newest_output(w);
+            const auto tx = pay(output, LONG_AGO);
+            const payment as_made = waiting(tx);
+            node.add_block({tx});
+            refresh();
+            EXPECT_TRUE(is_confirmed(tx, node.chain.size() - 1, as_made));
+            const uint64_t balance = w.balance_all(false);
+
+            w.start_background_sync();
+            node.remove_blocks(1);
+            node.add_block();
+            if (comes_back)
+                node.add_block({tx});
+            else
+                node.leaves_pool(tx);
+            node.add_block();
+            refresh();
+            w.stop_background_sync("");
+            EXPECT_TRUE(wallet_pool_test::is_spent(w, output));
+            EXPECT_EQ(balance, w.balance_all(false));
+            if (comes_back)
+            {
+                EXPECT_EQ(0, wallet_pool_test::unconfirmed_txs(w));
+                EXPECT_TRUE(is_confirmed(tx, node.chain.size() - 2, as_made));
+                refresh();
+                EXPECT_TRUE(is_confirmed(tx, node.chain.size() - 2, as_made));
+                // and it is one of its own payments still, if the chain changes once more
+                node.remove_blocks(2);
+                node.add_block();
+                node.add_block();
+                node.add_block();
+                refresh();
+                EXPECT_EQ(payment::pending, waiting(tx).m_state);
+                refresh();
+                EXPECT_EQ(payment::pending_in_pool, waiting(tx).m_state);
+                node.leaves_pool(tx);
+            }
+            EXPECT_FALSE(is_confirmed(tx, 0, as_made));
+            EXPECT_EQ(as_made.m_payment_id, waiting(tx).m_payment_id);
+            ASSERT_EQ(1, waiting(tx).m_dests.size());
+            EXPECT_EQ(as_made.m_dests[0].addr, waiting(tx).m_dests[0].addr);
+            refresh();
+            EXPECT_EQ(payment::pending, waiting(tx).m_state);
+            EXPECT_TRUE(wallet_pool_test::is_spent(w, output));
+            // it is nowhere for some minutes
+            waiting(tx).m_sent_time -= LONG_AGO;
+            refresh();
+            EXPECT_EQ(payment::failed, waiting(tx).m_state);
+            EXPECT_FALSE(wallet_pool_test::is_spent(w, output));
+            EXPECT_EQ(balance + as_made.m_amount_in, w.balance_all(false));
+            wallet_pool_test::forget_unconfirmed_tx(w, cryptonote::get_transaction_hash(tx));
+        }
+}
+
+// For the scan of a single transaction, the wallet takes the blocks from there on out of its books and asks for what was in them once
+// more. If it gets no answer, it still knows whom its payments were for.
+TEST_F(wallet_of_small_node, a_scan_that_fails_does_not_forget_the_payments)
+{
+    w.set_trusted_daemon(true);
+    const auto received = make_pool_payment(w);
+    node.add_block({received});
+    refresh();
+    const auto output = wallet_pool_test::newest_output(w);
+    const auto tx = pay(output);
+    const payment as_made = waiting(tx);
+    node.add_block({tx});
+    refresh();
+    const uint64_t height = node.chain.size() - 1;
+    EXPECT_TRUE(is_confirmed(tx, height, as_made));
+    const uint64_t balance = w.balance_all(false);
+
+    for (const size_t answers : {1, 0, 2})
+    {
+        SCOPED_TRACE(answers);
+        node.answers_about_transactions = answers;
+        if (answers < 2)
+        {
+            EXPECT_ANY_THROW(w.scan_tx({cryptonote::get_transaction_hash(received)}));
+            refresh();
+        }
+        else
+            w.scan_tx({cryptonote::get_transaction_hash(received)});
+        EXPECT_EQ(0, wallet_pool_test::unconfirmed_txs(w));
+        EXPECT_TRUE(is_confirmed(tx, height, as_made));
+        EXPECT_TRUE(wallet_pool_test::is_spent(w, output));
+        EXPECT_EQ(balance, w.balance_all(false));
     }
 }
 

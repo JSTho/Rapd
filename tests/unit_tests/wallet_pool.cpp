@@ -49,7 +49,7 @@ public:
         const std::set<uint32_t> &indices)
     {
         wallet.process_unconfirmed(txid, tx, 0);
-        wallet.process_outgoing(txid, tx, 0, 200, spent, received, 0, indices);
+        wallet.process_outgoing(txid, tx, 0, 200, spent, received, 0, indices, 0);
         return wallet.m_confirmed_txs.at(txid);
     }
 

@@ -2134,6 +2134,7 @@ void wallet2::scan_tx(const std::unordered_set<crypto::hash> &txids)
 {
   THROW_WALLET_EXCEPTION_IF(m_background_syncing || m_is_background_wallet, error::wallet_internal_error,
     "cannot scan tx from background wallet");
+  read_pos_tax_before_scan();
 
   // Get the transactions from daemon in batches sorted lowest height to highest
   tx_entry_data txs_to_scan = get_tx_entries(txids);
@@ -3022,6 +3023,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
   // It's a GCC bug with boost::optional, see https://gcc.gnu.org/bugzilla/show_bug.cgi?id=47679
   auto subaddr_account ([]()->boost::optional<uint32_t> {return boost::none;}());
   std::set<uint32_t> subaddr_indices;
+  std::vector<size_t> spent_transfers;
   // check all outputs for spending (compare key images)
   for(auto& in: tx.vin)
   {
@@ -3054,6 +3056,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
         amount = td.amount();
       }
       tx_money_spent_in_ins += amount;
+      spent_transfers.push_back(it->second);
       if (subaddr_account && *subaddr_account != td.m_subaddr_index.major)
         LOG_ERROR("spent funds are from different subaddress accounts; count of incoming/outgoing payments will be incorrect");
       subaddr_account = td.m_subaddr_index.major;
@@ -3149,6 +3152,10 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
   }
 
   uint64_t fee = miner_tx ? 0 : tx.version == 1 ? tx_money_spent_in_ins - get_outs_money_amount(tx) : tx.rct_signatures.txnFee;
+  // A payment of the proof of stake era has no fee: what it pays beyond its outputs is the tax of its inputs, which the
+  // wallet works out for those of its own as the wallet that made it did.
+  const uint64_t tax = miner_tx ? 0 : get_tax_paid(tx, spent_transfers);
+  fee += tax;
 
   if (tx_money_spent_in_ins > 0)
   {
@@ -3157,9 +3164,14 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
       {
         return acc + (p.first.major == *subaddr_account ? p.second : 0);
       });
+    // The tax that a mother wallet pays comes back to it in the payment's last output, which is no change then.
+    const size_t last = tx.vout.size() - 1;
+    if (tax > 0 && !tx.vout.empty() && output_found[last] && tx_scan_info[last].mother_output && tx_scan_info[last].received
+        && tx_scan_info[last].received->index.major == *subaddr_account && tx_scan_info[last].amount <= self_received)
+      self_received -= tx_scan_info[last].amount;
     if (!pool)
     {
-      process_outgoing(txid, tx, height, ts, tx_money_spent_in_ins, self_received, *subaddr_account, subaddr_indices);
+      process_outgoing(txid, tx, height, ts, tx_money_spent_in_ins, self_received, *subaddr_account, subaddr_indices, tax);
       // if sending to yourself at the same subaddress account, set the outgoing payment amount to 0 so that it's less confusing
       if (tx_money_spent_in_ins == self_received + fee)
       {
@@ -3176,7 +3188,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
       auto i = m_unconfirmed_txs.find(txid);
       THROW_WALLET_EXCEPTION_IF(i == m_unconfirmed_txs.end(), error::wallet_internal_error,
         "unconfirmed tx wasn't found: " + string_tools::pod_to_hex(txid));
-      i->second.m_amount_out = get_outgoing_amount(tx, tx_money_spent_in_ins);
+      const uint64_t amount_out = get_outgoing_amount(tx, tx_money_spent_in_ins);
+      i->second.m_amount_out = amount_out > tax ? amount_out - tax : 0;
     }
   }
 
@@ -3268,8 +3281,10 @@ void wallet2::process_unconfirmed(const crypto::hash &txid, const cryptonote::tr
   }
 }
 //----------------------------------------------------------------------------------------------------
-void wallet2::process_outgoing(const crypto::hash &txid, const cryptonote::transaction &tx, uint64_t height, uint64_t ts, uint64_t spent, uint64_t received, uint32_t subaddr_account, const std::set<uint32_t>& subaddr_indices)
+void wallet2::process_outgoing(const crypto::hash &txid, const cryptonote::transaction &tx, uint64_t height, uint64_t ts, uint64_t spent, uint64_t received, uint32_t subaddr_account, const std::set<uint32_t>& subaddr_indices, uint64_t tax)
 {
+  // (the tax: 0 outside the proof of stake era)
+  const uint64_t amount_out = get_outgoing_amount(tx, spent);
   std::pair<std::unordered_map<crypto::hash, confirmed_transfer_details>::iterator, bool> entry = m_confirmed_txs.insert(std::make_pair(txid, confirmed_transfer_details()));
   // fill with the info we know, some info might already be there
   if (entry.second)
@@ -3278,7 +3293,7 @@ void wallet2::process_outgoing(const crypto::hash &txid, const cryptonote::trans
     // wallet (eg, we're a cold wallet and the hot wallet sent it). For RCT transactions,
     // we only see 0 input amounts, so have to deduce amount out from other parameters.
     entry.first->second.m_amount_in = spent;
-    entry.first->second.m_amount_out = get_outgoing_amount(tx, spent);
+    entry.first->second.m_amount_out = amount_out > tax ? amount_out - tax : 0;
     entry.first->second.m_change = received;
 
     std::vector<tx_extra_field> tx_extra_fields;
@@ -3297,7 +3312,7 @@ void wallet2::process_outgoing(const crypto::hash &txid, const cryptonote::trans
     // a previous pool scan or key image import may have missed some spent inputs
     // only raise the totals, since a later scan can have fewer known key images
     entry.first->second.m_amount_in = spent;
-    entry.first->second.m_amount_out = get_outgoing_amount(tx, spent);
+    entry.first->second.m_amount_out = amount_out > tax ? amount_out - tax : 0;
     if (subaddr_account == entry.first->second.m_subaddr_account)
       entry.first->second.m_subaddr_indices.insert(subaddr_indices.begin(), subaddr_indices.end());
   }
@@ -4461,6 +4476,9 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
   std::vector<cryptonote::block_complete_entry> blocks;
   std::vector<parsed_block> parsed_blocks;
   std::shared_ptr<std::map<std::pair<uint64_t, uint64_t>, size_t>> output_tracker_cache;
+
+  // the rules of the network tax, for the payments of this wallet that the blocks hold
+  read_pos_tax_before_scan();
 
   // pull the first set of blocks
   get_short_chain_history(short_chain_history, (m_first_refresh_done || trusted_daemon) ? 1 : FIRST_REFRESH_GRANULARITY);
@@ -13946,6 +13964,54 @@ uint64_t wallet2::estimate_tax(const std::vector<size_t> &selected_transfers, ui
   return total - left;
 }
 //----------------------------------------------------------------------------------------------------
+uint64_t wallet2::get_tax_paid(const cryptonote::transaction &tx, const std::vector<size_t> &spent_transfers) const
+{
+  if (tx.version < 2 || tx.rct_signatures.type != rct::RCTTypeTax || spent_transfers.empty() || !m_pos_tax.era)
+    return 0;
+  // Each input pays what its factor takes, counted to the transaction's slot; the factor of the real ring member is the
+  // one of its output's age, from the slot of the block that the wallet saw it in (transfer_selected_rct checks that
+  // the daemon gives that slot); all of a mother output is left.
+  const uint64_t slot = tx.rct_signatures.taxSlot;
+  std::vector<rct::xmr_amount> amounts;
+  std::vector<rct::tax_factor> factors;
+  uint64_t total = 0;
+  for (size_t idx: spent_transfers)
+  {
+    if (idx >= m_transfers.size())
+      return 0;
+    const transfer_details &td = m_transfers[idx];
+    uint64_t created;
+    if (!get_tax_creation_slot(td, created))
+      return 0;
+    amounts.push_back(td.amount());
+    factors.push_back(is_mother_transfer(td) || created >= slot ? rct::TAX_FACTOR_ONE
+        : pos::tax_factor_after((slot - created) * m_pos_tax.seconds_per_slot, m_pos_tax.rate_per_trillion));
+    if (total + td.amount() < total)
+      return 0;
+    total += td.amount();
+  }
+  uint64_t left;
+  if (!rct::tax_decayed_total(amounts, factors, left) || left > total)
+    return 0;
+  return total - left;
+}
+//----------------------------------------------------------------------------------------------------
+void wallet2::read_pos_tax_before_scan()
+{
+  if (m_offline || m_is_background_wallet || m_pos_tax.era)
+    return;
+  try
+  {
+    std::string tax_error;
+    if (!refresh_pos_tax(tax_error))
+      MWARNING(tax_error);
+  }
+  catch (const std::exception &e)
+  {
+    MDEBUG("Failed to read the network tax from the daemon: " << e.what());
+  }
+}
+//----------------------------------------------------------------------------------------------------
 uint64_t wallet2::balance_after_tax(uint32_t index_major, bool unlocked_only, bool strict) const
 {
   // (what the mother wallet's outputs that are not mother outputs pay comes back to it)
@@ -14696,6 +14762,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
 
     // process each outgoing tx
     PERF_TIMER_START(import_key_images_F);
+    read_pos_tax_before_scan();
     auto spent_txid = spent_txids.begin();
     hw::device &hwdev =  m_account.get_device();
     for (const COMMAND_RPC_GET_TRANSACTIONS::entry& e : gettxs_res.txs)
@@ -14728,6 +14795,8 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
       size_t output_index = 0;
       bool miner_tx = cryptonote::is_coinbase(spent_tx);
       const std::vector<bool> mother_outputs = find_mother_outputs(spent_tx);
+      // (the last output, if it is a mother output of this wallet: the tax that a mother wallet pays comes back in it)
+      boost::optional<std::pair<uint32_t, uint64_t>> last_mother_output;
       for (const cryptonote::tx_out& out : spent_tx.vout)
       {
         tx_scan_info_t tx_scan_info;
@@ -14744,6 +14813,8 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
           THROW_WALLET_EXCEPTION_IF(account_received >= std::numeric_limits<uint64_t>::max() - tx_scan_info.money_transfered,
               error::wallet_internal_error, "Overflow in received amounts");
           account_received += tx_scan_info.money_transfered;
+          if (tx_scan_info.mother_output && output_index + 1 == spent_tx.vout.size())
+            last_mother_output = std::make_pair(tx_scan_info.received->index.major, tx_scan_info.money_transfered);
         }
         ++output_index;
       }
@@ -14752,6 +14823,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
       uint64_t tx_money_spent_in_ins = 0;
       uint32_t subaddr_account = (uint32_t)-1;
       std::set<uint32_t> subaddr_indices;
+      std::vector<size_t> spent_transfers;
       for (const cryptonote::txin_v& in : spent_tx.vin)
       {
         if (in.type() != typeid(cryptonote::txin_to_key))
@@ -14770,6 +14842,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
           }
           amount = td.amount();
           tx_money_spent_in_ins += amount;
+          spent_transfers.push_back(it->second);
 
           LOG_PRINT_L0("Spent money: " << print_money(amount) << ", with tx: " << *spent_txid);
           set_spent(it->second, e.block_height);
@@ -14783,7 +14856,11 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
       }
 
       // create outgoing payment
-      process_outgoing(*spent_txid, spent_tx, e.block_height, e.block_timestamp, tx_money_spent_in_ins, received_by_account[subaddr_account], subaddr_account, subaddr_indices);
+      const uint64_t tax = get_tax_paid(spent_tx, spent_transfers);
+      uint64_t received = received_by_account[subaddr_account];
+      if (tax > 0 && last_mother_output && last_mother_output->first == subaddr_account && last_mother_output->second <= received)
+        received -= last_mother_output->second;
+      process_outgoing(*spent_txid, spent_tx, e.block_height, e.block_timestamp, tx_money_spent_in_ins, received, subaddr_account, subaddr_indices, tax);
 
       // erase incoming payment(s) that were actually just change back to the spending
       // account; a tx can pay more than one of our subaddresses, and payments to other
@@ -14857,6 +14934,7 @@ void wallet2::process_background_cache(const background_sync_data_t &background_
   // We expect the spend key to be in a decrypted state while
   // m_processing_background_cache is true
   m_processing_background_cache = true;
+  read_pos_tax_before_scan();
   const epee::scope_guard done_processing([&, this]() {
     m_processing_background_cache = false;
   });

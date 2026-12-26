@@ -1672,7 +1672,7 @@ private:
     uint64_t select_transfers(uint64_t needed_money, std::vector<size_t> unused_transfers_indices, std::vector<size_t>& selected_transfers) const;
     bool prepare_file_names(const std::string& file_path);
     void process_unconfirmed(const crypto::hash &txid, const cryptonote::transaction& tx, uint64_t height);
-    void process_outgoing(const crypto::hash &txid, const cryptonote::transaction& tx, uint64_t height, uint64_t ts, uint64_t spent, uint64_t received, uint32_t subaddr_account, const std::set<uint32_t>& subaddr_indices);
+    void process_outgoing(const crypto::hash &txid, const cryptonote::transaction& tx, uint64_t height, uint64_t ts, uint64_t spent, uint64_t received, uint32_t subaddr_account, const std::set<uint32_t>& subaddr_indices, uint64_t tax);
     void add_unconfirmed_tx(const crypto::hash &txid, const cryptonote::transaction& tx, uint64_t amount_in, const std::vector<cryptonote::tx_destination_entry> &dests, const crypto::hash &payment_id, uint64_t change_amount, uint32_t subaddr_account, const std::set<uint32_t>& subaddr_indices);
     void generate_genesis(cryptonote::block& b) const;
     void check_genesis(const crypto::hash& genesis_hash) const; //throws
@@ -1688,6 +1688,13 @@ private:
     void check_acc_out_precomp_once(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, const is_out_data *is_out_data, tx_scan_info_t &tx_scan_info, bool &already_seen, bool mother_output = false) const;
     // Which outputs of a transaction are mother outputs of this wallet: none unless it is a mother wallet.
     std::vector<bool> find_mother_outputs(const cryptonote::transaction &tx) const;
+    // What a payment of the proof of stake era paid as the tax of these transfers of this wallet that it spends, as the
+    // wallet that made it worked it out: 0 for another transaction, and when the wallet does not know the rules of the
+    // tax or the age of one of the transfers.
+    uint64_t get_tax_paid(const cryptonote::transaction &tx, const std::vector<size_t> &spent_transfers) const;
+    // Reads the rules of the tax from the daemon before transactions are looked at, unless the wallet knows that the
+    // tax is in force.
+    void read_pos_tax_before_scan();
     // The secret key of a transfer's output and its key image; of a mother output of this wallet from its commitment.
     bool get_transfer_keys(const transfer_details &td, cryptonote::keypair &in_ephemeral, crypto::key_image &ki) const;
     bool get_mother_output_keys(const rct::key &commitment, const crypto::public_key &out_key, cryptonote::keypair &in_ephemeral, crypto::key_image &ki) const;

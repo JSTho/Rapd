@@ -2471,7 +2471,7 @@ static uint64_t decodeRct(const rct::rctSig & rv, const crypto::key_derivation &
   }
 }
 //----------------------------------------------------------------------------------------------------
-void wallet2::scan_output(const cryptonote::transaction &tx, bool miner_tx, const crypto::public_key &tx_pub_key, size_t i, tx_scan_info_t &tx_scan_info, int &num_vouts_received, std::unordered_map<cryptonote::subaddress_index, uint64_t> &tx_money_got_in_outs, std::vector<size_t> &outs, bool pool)
+void wallet2::scan_output(const cryptonote::transaction &tx, bool miner_tx, const crypto::public_key &tx_pub_key, size_t i, tx_scan_info_t &tx_scan_info, int &num_vouts_received, std::unordered_map<cryptonote::subaddress_index, uint64_t> &tx_money_got_in_outs, std::vector<size_t> &outs, bool pool, const rct::key *stake_tax_mask)
 {
   THROW_WALLET_EXCEPTION_IF(i >= tx.vout.size(), error::wallet_internal_error, "Invalid vout index");
 
@@ -2491,6 +2491,14 @@ void wallet2::scan_output(const cryptonote::transaction &tx, bool miner_tx, cons
 
   tx_scan_info.output_public_key = boost::get<cryptonote::txout_to_key>(tx.vout[i].target).key;
 
+  // A miner transaction's mother output is the one with the tax on the coins at stake: its amount is in the clear, and
+  // the mask of its commitment is the public one of its block's height.
+  if (tx_scan_info.mother_output && miner_tx)
+  {
+    THROW_WALLET_EXCEPTION_IF(!stake_tax_mask, error::wallet_internal_error, "A miner transaction's mother output has no mask");
+    tx_scan_info.mask = *stake_tax_mask;
+  }
+
   if (m_multisig || m_background_syncing/*no spend key*/)
   {
     tx_scan_info.ki = rct::rct2ki(rct::zero());
@@ -2503,9 +2511,10 @@ void wallet2::scan_output(const cryptonote::transaction &tx, bool miner_tx, cons
   else if (tx_scan_info.mother_output)
   {
     // x = H_s("Rapd mother output" || C) + b
-    THROW_WALLET_EXCEPTION_IF(i >= tx.rct_signatures.outPk.size(), error::wallet_internal_error, "A mother output has no commitment");
+    THROW_WALLET_EXCEPTION_IF(!miner_tx && i >= tx.rct_signatures.outPk.size(), error::wallet_internal_error, "A mother output has no commitment");
+    const rct::key commitment = miner_tx ? rct::commit(tx.vout[i].amount, tx_scan_info.mask) : tx.rct_signatures.outPk[i].mask;
     cryptonote::keypair in_ephemeral;
-    THROW_WALLET_EXCEPTION_IF(!get_mother_output_keys(tx.rct_signatures.outPk[i].mask, tx_scan_info.output_public_key, in_ephemeral, tx_scan_info.ki),
+    THROW_WALLET_EXCEPTION_IF(!get_mother_output_keys(commitment, tx_scan_info.output_public_key, in_ephemeral, tx_scan_info.ki),
         error::wallet_internal_error, "The key of a mother output does not match the mother wallet's keys");
     memwipe(&in_ephemeral.sec, sizeof(in_ephemeral.sec));
   }
@@ -2619,7 +2628,11 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
   size_t pk_index = 0;
   std::vector<tx_scan_info_t> tx_scan_info(tx.vout.size());
   std::deque<bool> output_found(tx.vout.size(), false);
-  const std::vector<bool> mother_outputs = find_mother_outputs(tx);
+  rct::key stake_tax_mask_value;
+  const rct::key *stake_tax_mask = NULL;
+  const std::vector<bool> mother_outputs = find_mother_outputs(tx, height, block_version, &stake_tax_mask_value);
+  if (miner_tx && std::find(mother_outputs.begin(), mother_outputs.end(), true) != mother_outputs.end())
+    stake_tax_mask = &stake_tax_mask_value;
   uint64_t total_received_1 = 0;
   while (!tx.vout.empty())
   {
@@ -2730,7 +2743,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
           {
             const bool received_with_main_derivation = !memcmp(&tx_scan_info[i].received->derivation, &derivation, sizeof(derivation));
             hwdev.conceal_derivation(tx_scan_info[i].received->derivation, tx_pub_key, additional_tx_pub_keys.data, derivation, additional_derivations);
-            scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs, pool);
+            scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs, pool, stake_tax_mask);
             if (!tx_scan_info[i].error)
             {
               received_with_main_tx_pub_key |= received_with_main_derivation;
@@ -2759,7 +2772,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
         {
           const bool received_with_main_derivation = !memcmp(&tx_scan_info[i].received->derivation, &derivation, sizeof(derivation));
           hwdev.conceal_derivation(tx_scan_info[i].received->derivation, tx_pub_key, additional_tx_pub_keys.data, derivation, additional_derivations);
-          scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs, pool);
+          scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs, pool, stake_tax_mask);
           if (!tx_scan_info[i].error)
           {
             received_with_main_tx_pub_key |= received_with_main_derivation;
@@ -2781,7 +2794,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
           hwdev.set_mode(hw::device::NONE);
           const bool received_with_main_derivation = !memcmp(&tx_scan_info[i].received->derivation, &derivation, sizeof(derivation));
           hwdev.conceal_derivation(tx_scan_info[i].received->derivation, tx_pub_key, additional_tx_pub_keys.data, derivation, additional_derivations);
-          scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs, pool);
+          scan_output(tx, miner_tx, tx_pub_key, i, tx_scan_info[i], num_vouts_received, tx_money_got_in_outs, outs, pool, stake_tax_mask);
           if (!tx_scan_info[i].error)
           {
             received_with_main_tx_pub_key |= received_with_main_derivation;
@@ -2915,7 +2928,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
             }
             else if (miner_tx && tx.version == 2)
             {
-              td.m_mask = rct::identity();
+              // (the output with the tax on the coins at stake has a mask of its own)
+              td.m_mask = tx_scan_info[o].mother_output ? tx_scan_info[o].mask : rct::identity();
               td.m_rct = true;
             }
             else
@@ -3004,7 +3018,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
             }
             else if (miner_tx && tx.version == 2)
             {
-              td.m_mask = rct::identity();
+              // (the output with the tax on the coins at stake has a mask of its own)
+              td.m_mask = tx_scan_info[o].mother_output ? tx_scan_info[o].mask : rct::identity();
               td.m_rct = true;
             }
             else
@@ -3722,8 +3737,8 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
   }
   THROW_WALLET_EXCEPTION_IF(!derivation_waiter.wait(), error::wallet_internal_error, "Exception in thread pool");
 
-  auto geniod = [&](const cryptonote::transaction &tx, size_t n_vouts, size_t txidx) {
-    const std::vector<bool> mother = find_mother_outputs(tx);
+  auto geniod = [&](const cryptonote::transaction &tx, size_t n_vouts, size_t txidx, uint64_t height, uint8_t block_version) {
+    const std::vector<bool> mother = find_mother_outputs(tx, height, block_version);
     for (size_t k = 0; k < n_vouts; ++k)
     {
       const auto &o = tx.vout[k];
@@ -3763,13 +3778,13 @@ void wallet2::process_parsed_blocks(const uint64_t start_height, const std::vect
       THROW_WALLET_EXCEPTION_IF(txidx >= tx_cache_data.size(), error::wallet_internal_error, "txidx out of range");
       const cryptonote::transaction& tx = parsed_blocks[i].block.miner_tx;
       const size_t n_vouts = (m_refresh_type == RefreshType::RefreshOptimizeCoinbase && tx.version < 2 && !tx.vout.empty()) ? 1 : tx.vout.size();
-      tpool.submit(&output_waiter, [&, n_vouts, txidx](){ geniod(tx, n_vouts, txidx); }, true);
+      tpool.submit(&output_waiter, [&, i, n_vouts, txidx](){ geniod(tx, n_vouts, txidx, start_height + i, parsed_blocks[i].block.major_version); }, true);
     }
     ++txidx;
     for (size_t j = 0; j < parsed_blocks[i].txes.size(); ++j)
     {
       THROW_WALLET_EXCEPTION_IF(txidx >= tx_cache_data.size(), error::wallet_internal_error, "txidx out of range");
-      tpool.submit(&output_waiter, [&, i, j, txidx](){ geniod(parsed_blocks[i].txes[j], parsed_blocks[i].txes[j].vout.size(), txidx); }, true);
+      tpool.submit(&output_waiter, [&, i, j, txidx](){ geniod(parsed_blocks[i].txes[j], parsed_blocks[i].txes[j].vout.size(), txidx, start_height + i, parsed_blocks[i].block.major_version); }, true);
       ++txidx;
     }
   }
@@ -13907,12 +13922,34 @@ bool wallet2::is_mother_transfer(const transfer_details &td) const
   return mother;
 }
 //----------------------------------------------------------------------------------------------------
-std::vector<bool> wallet2::find_mother_outputs(const cryptonote::transaction &tx) const
+std::vector<bool> wallet2::find_mother_outputs(const cryptonote::transaction &tx, uint64_t height, uint8_t block_version, rct::key *stake_tax_mask) const
 {
   std::vector<bool> mother(tx.vout.size(), false);
-  if (tx.version < 2 || tx.rct_signatures.type != rct::RCTTypeTax || tx.rct_signatures.outPk.size() != tx.vout.size() || !is_pos_mother())
+  if (tx.version < 2 || !is_pos_mother())
     return mother;
   const crypto::public_key &spend = m_account.get_keys().m_account_address.m_spend_public_key;
+  if (cryptonote::is_coinbase(tx))
+  {
+    // The miner transaction of a proof of stake block: the output with the tax on the coins at stake, which the
+    // transaction's extra names. Its commitment has the public mask of the block's height (cryptonote_format_utils.h).
+    // A node stores that commitment for the blocks of proof of stake only, so the same is asked here. A caller that does
+    // not know the block's version passes 0: then the height decides, if the wallet has read the start of proof of stake
+    // from the daemon (a block of the older rules could name an output in the same way, and the wallet would count coins
+    // that it cannot spend).
+    size_t index = 0;
+    const bool start_known = m_pos_tax_read_time != std::chrono::steady_clock::time_point();
+    const bool pos_block = block_version != 0 ? block_version >= HF_VERSION_ETH_POS : !start_known || (m_pos_tax.era && height > m_pos_tax.anchor_height);
+    if (tx.version != 2 || !pos_block || !cryptonote::get_stake_tax_output_index(tx, index)
+        || tx.vout[index].target.type() != typeid(cryptonote::txout_to_key))
+      return mother;
+    const rct::key mask = cryptonote::get_stake_tax_output_mask(height);
+    mother[index] = cryptonote::is_mother_output(boost::get<cryptonote::txout_to_key>(tx.vout[index].target).key, rct::commit(tx.vout[index].amount, mask), spend);
+    if (mother[index] && stake_tax_mask)
+      *stake_tax_mask = mask;
+    return mother;
+  }
+  if (tx.rct_signatures.type != rct::RCTTypeTax || tx.rct_signatures.outPk.size() != tx.vout.size())
+    return mother;
   for (size_t i = 0; i < tx.vout.size(); ++i)
     if (tx.vout[i].target.type() == typeid(cryptonote::txout_to_key))
       mother[i] = cryptonote::is_mother_output(boost::get<cryptonote::txout_to_key>(tx.vout[i].target).key, tx.rct_signatures.outPk[i].mask, spend);

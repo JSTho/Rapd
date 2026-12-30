@@ -1714,7 +1714,10 @@ private:
     void check_acc_out_precomp(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, const is_out_data *is_out_data, tx_scan_info_t &tx_scan_info, bool mother_output = false) const;
     void check_acc_out_precomp_once(const cryptonote::tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, const is_out_data *is_out_data, tx_scan_info_t &tx_scan_info, bool &already_seen, bool mother_output = false) const;
     // Which outputs of a transaction are mother outputs of this wallet: none unless it is a mother wallet.
-    std::vector<bool> find_mother_outputs(const cryptonote::transaction &tx) const;
+    // (the miner transaction of a proof of stake block, with the block's height and version: the output with the tax on
+    // the coins at stake, and through stake_tax_mask the mask of its commitment. Version 0: the caller does not know it,
+    // and the height tells whether it is a block of proof of stake, once the wallet has read the start from the daemon)
+    std::vector<bool> find_mother_outputs(const cryptonote::transaction &tx, uint64_t height = 0, uint8_t block_version = 0, rct::key *stake_tax_mask = NULL) const;
     // What a payment of the proof of stake era paid as the tax of these transfers of this wallet that it spends, as the
     // wallet that made it worked it out: 0 for another transaction, and when the wallet does not know the rules of the
     // tax or the age of one of the transfers.
@@ -1742,7 +1745,7 @@ private:
     crypto::public_key get_tx_pub_key_from_received_outs(const tools::wallet2::transfer_details &td) const;
     bool should_pick_a_second_output(bool use_rct, size_t n_transfers, const std::vector<size_t> &unused_transfers_indices, const std::vector<size_t> &unused_dust_indices) const;
     std::vector<size_t> get_only_rct(const std::vector<size_t> &unused_dust_indices, const std::vector<size_t> &unused_transfers_indices) const;
-    void scan_output(const cryptonote::transaction &tx, bool miner_tx, const crypto::public_key &tx_pub_key, size_t i, tx_scan_info_t &tx_scan_info, int &num_vouts_received, std::unordered_map<cryptonote::subaddress_index, uint64_t> &tx_money_got_in_outs, std::vector<size_t> &outs, bool pool);
+    void scan_output(const cryptonote::transaction &tx, bool miner_tx, const crypto::public_key &tx_pub_key, size_t i, tx_scan_info_t &tx_scan_info, int &num_vouts_received, std::unordered_map<cryptonote::subaddress_index, uint64_t> &tx_money_got_in_outs, std::vector<size_t> &outs, bool pool, const rct::key *stake_tax_mask = NULL);
     void trim_hashchain();
     crypto::key_image get_multisig_composite_key_image(size_t n) const;
     crypto::key_image get_multisig_composite_key_image(size_t n, const std::vector<multisig_info> &infos) const;

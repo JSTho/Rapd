@@ -1131,6 +1131,7 @@ bool simple_wallet::print_fee_info(const std::vector<std::string> &args/* = std:
     const double left = std::exp(year * std::log1p(-(double)tax.rate_per_trillion / pos::TAX_RATE_DENOMINATOR));
     message_writer() << (boost::format(tr("There are no fees. Every output pays the network tax when it is spent: %.10f%% of it for each second of its age, compounded (%.2f%% a year), to the mother wallet %s")) %
         ((double)tax.rate_per_trillion / 1e10) % (100.0 * (1.0 - left)) % cryptonote::get_account_address_as_str(m_wallet->nettype(), false, tax.mother)).str();
+    message_writer() << tr("Coins at stake pay the same tax: a validator's balance loses it at the end of every epoch.");
     return true;
   }
   const bool per_byte = m_wallet->use_fork_rules(HF_VERSION_PER_BYTE_FEE);
@@ -8644,6 +8645,10 @@ bool simple_wallet::validator_status(const std::vector<std::string> &args)
       message_writer() << boost::format(tr("Proof of stake: started with block %u. Slot %u, epoch %u. Final up to epoch %u (block %u)."))
         % (info.anchor_height + 1) % info.current_slot % info.current_epoch % info.finalized_epoch % info.finalized_height;
       message_writer() << boost::format(tr("Validators: %u, active %u with a stake of %s")) % info.validators % info.active_validators % print_money(info.total_active_balance);
+      // the network tax that the coins at stake pay: a block pays it out to the mother wallet once it is worth an output
+      if (info.stake_tax || info.stake_tax_paid)
+        message_writer() << boost::format(tr("Network tax of the coins at stake: %s paid out to the mother wallet, %s waits (paid out from %s on)"))
+          % print_money(info.stake_tax_paid) % print_money(info.stake_tax) % print_money(info.min_stake_tax_payout);
     }
     if (!m_wallet->get_pos_validators(pubkeys, validators, err))
     {

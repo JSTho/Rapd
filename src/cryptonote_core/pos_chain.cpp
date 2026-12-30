@@ -154,6 +154,9 @@ namespace cryptonote
     m_exit_pool.clear();
     m_proposer_slashing_pool.clear();
     m_attester_slashing_pool.clear();
+    m_exit_kept.clear();
+    m_proposer_slashing_kept.clear();
+    m_attester_slashing_kept.clear();
     m_new_proposer_slashings.clear();
     m_new_attester_slashings.clear();
     m_joined.clear();
@@ -289,6 +292,8 @@ namespace cryptonote
     r.signature = b.pos_signature;
     r.attestations = b.pos_body.attestations;
     r.attester_slashings = b.pos_body.attester_slashings;
+    r.proposer_slashings = b.pos_body.proposer_slashings;
+    r.voluntary_exits = b.pos_body.voluntary_exits;
     const bool final_changed = s->finalized_checkpoint != m_replay_state->finalized_checkpoint;
     m_replay_state = s;
     m_replay.push_back(std::move(r));
@@ -406,6 +411,8 @@ namespace cryptonote
         std::string e;
         m_fc->on_attester_slashing(as, false, e);
       }
+      // kept until they are final, as accept_block() keeps them
+      keep_until_final(r.voluntary_exits, r.proposer_slashings, r.attester_slashings);
     }
     m_head_state.reset();
     m_last_tick_slot = m_fc->current_slot();
@@ -717,9 +724,28 @@ namespace cryptonote
       std::string e;
       m_fc->on_attester_slashing(as, false, e);
     }
+    // The exits and proofs that the block carries are kept until they are final: the block can
+    // leave the chain again, and the chain that comes instead may not have them (see
+    // clean_pools()). Also by a node that never had them in its pools. Their signatures were
+    // checked with the block.
+    keep_until_final(b.pos_body.voluntary_exits, b.pos_body.proposer_slashings, b.pos_body.attester_slashings);
     // votes that waited for this block
     retry_pending_votes();
     return true;
+  }
+  //------------------------------------------------------------------
+  void pos_chain::keep_until_final(const std::vector<pos::signed_voluntary_exit> &exits, const std::vector<pos::proposer_slashing> &proposer_slashings, const std::vector<pos::attester_slashing> &attester_slashings)
+  {
+    // (as many as a pool holds, so that what a node keeps stays bounded)
+    for (const pos::signed_voluntary_exit &e: exits)
+      if (m_exit_kept.size() < MAX_POOLED_EXITS)
+        m_exit_kept.insert(std::make_pair(e.message.validator_index, e));
+    for (const pos::proposer_slashing &ps: proposer_slashings)
+      if (m_proposer_slashing_kept.size() < MAX_POOLED_SLASHINGS)
+        m_proposer_slashing_kept.insert(std::make_pair(ps.signed_header_1.message.proposer_index, ps));
+    for (const pos::attester_slashing &as: attester_slashings)
+      if (m_attester_slashing_kept.size() < MAX_POOLED_SLASHINGS)
+        m_attester_slashing_kept.insert(std::make_pair(pos::hash_object(as), as));
   }
   //------------------------------------------------------------------
   const pos_chain::block_meta *pos_chain::get_block_meta(const crypto::hash &id) const
@@ -1457,29 +1483,108 @@ namespace cryptonote
     while (!m_votes.empty() && m_votes.begin()->first + VOTE_RECORD_EPOCHS <= epoch)
       m_votes.erase(m_votes.begin());
 
-    // exits and proofs that the head of the chain does not take any more: they are on the chain, or out of date
+    // Exits and proofs that the head of the chain does not take any more leave the pools: mostly
+    // a block of the chain carries them. But that block can still leave the chain. The chain that
+    // comes instead may not have them, and then nobody would have them any more to give them to
+    // its next block: the validator that signed two blocks or two votes would not be slashed
+    // there, and the one that asked to leave would stay. (Seen on a test network: a node that had
+    // been cut off came back with a chain that all nodes went over to, two epochs after the
+    // others had slashed a validator. The validator was never slashed on that chain.) So they
+    // are kept beside the pools until the final checkpoint's state has them, which no change of
+    // chains takes back. Every block that this node makes is offered them (make_block_body()
+    // takes what holds on the block's own chain), and those that the head takes again wait in
+    // the pools again, where the counts and what is passed on to other nodes are taken from.
     const std::shared_ptr<const pos::state> s = head_state();
     if (!s)
       return;
+    const std::shared_ptr<const pos::state> final_state = m_fc->get_state(m_fc->finalized_checkpoint().root);
+    // by the final checkpoint's state: the validator is slashed, or past the time in which it can be
+    const auto slashing_done = [this, &final_state](uint64_t index) {
+      if (!final_state || index >= final_state->validators().size())
+        return false;
+      const pos::validator &v = final_state->validators()[index];
+      return v.slashed || v.withdrawable_epoch <= final_state->current_epoch(m_config);
+    };
+    const auto all_done = [&slashing_done](const pos::attester_slashing &as) {
+      for (uint64_t index: common_indices(as.attestation_1, as.attestation_2))
+        if (!slashing_done(index))
+          return false;
+      return true;
+    };
+    // by the final checkpoint's state: the validator is on its way out
+    const auto exit_done = [&final_state](uint64_t index) {
+      return final_state && index < final_state->validators().size() && final_state->validators()[index].exit_epoch != pos::FAR_FUTURE_EPOCH;
+    };
     std::string err;
+    // what is kept: done with when it is final, back into its pool when the head takes it again
+    for (auto it = m_exit_kept.begin(); it != m_exit_kept.end(); )
+    {
+      if (exit_done(it->first))
+        it = m_exit_kept.erase(it);
+      else if (pos::check_voluntary_exit(*s, it->second, m_config, false, err))
+      {
+        m_exit_pool.insert(*it);
+        it = m_exit_kept.erase(it);
+      }
+      else
+        ++it;
+    }
+    for (auto it = m_proposer_slashing_kept.begin(); it != m_proposer_slashing_kept.end(); )
+    {
+      if (slashing_done(it->first))
+        it = m_proposer_slashing_kept.erase(it);
+      else if (pos::check_proposer_slashing(*s, it->second, m_config, false, err))
+      {
+        m_proposer_slashing_pool.insert(*it);
+        it = m_proposer_slashing_kept.erase(it);
+      }
+      else
+        ++it;
+    }
+    for (auto it = m_attester_slashing_kept.begin(); it != m_attester_slashing_kept.end(); )
+    {
+      if (all_done(it->second))
+        it = m_attester_slashing_kept.erase(it);
+      else if (pos::check_attester_slashing(*s, it->second, m_config, false, err))
+      {
+        m_attester_slashing_pool.insert(*it);
+        it = m_attester_slashing_kept.erase(it);
+      }
+      else
+        ++it;
+    }
+    // what waits in the pools: kept, if the head does not take it any more and it is not final
+    // (as many as a pool holds; beyond that they are dropped as before)
     for (auto it = m_exit_pool.begin(); it != m_exit_pool.end(); )
     {
       if (!pos::check_voluntary_exit(*s, it->second, m_config, false, err))
+      {
+        if (!exit_done(it->first) && m_exit_kept.size() < MAX_POOLED_EXITS)
+          m_exit_kept.insert(*it);
         it = m_exit_pool.erase(it);
+      }
       else
         ++it;
     }
     for (auto it = m_proposer_slashing_pool.begin(); it != m_proposer_slashing_pool.end(); )
     {
       if (!pos::check_proposer_slashing(*s, it->second, m_config, false, err))
+      {
+        if (!slashing_done(it->first) && m_proposer_slashing_kept.size() < MAX_POOLED_SLASHINGS)
+          m_proposer_slashing_kept.insert(*it);
         it = m_proposer_slashing_pool.erase(it);
+      }
       else
         ++it;
     }
     for (auto it = m_attester_slashing_pool.begin(); it != m_attester_slashing_pool.end(); )
     {
       if (!pos::check_attester_slashing(*s, it->second, m_config, false, err))
+      {
+        if (!all_done(it->second) && m_attester_slashing_kept.size() < MAX_POOLED_SLASHINGS)
+          m_attester_slashing_kept.insert(*it);
         it = m_attester_slashing_pool.erase(it);
+      }
       else
         ++it;
     }
@@ -1624,22 +1729,31 @@ namespace cryptonote
       // applied. Every signature is checked against this very state: what waits in the pools was
       // checked when it came, against the chain as it looked then, and a block with one part
       // that does not hold on its own chain is no block at all.
+      // The same goes for the exits and proofs that a chain has taken and that are kept until
+      // that is final (clean_pools()): this block's chain may be another one. One that its chain
+      // has already is turned down before any signature is looked at.
       std::string e;
-      for (const auto &p: m_proposer_slashing_pool)
+      for (const auto *proofs: {&m_proposer_slashing_pool, &m_proposer_slashing_kept})
       {
-        if (body.proposer_slashings.size() >= c.max_proposer_slashings)
-          break;
-        if (!pos::process_proposer_slashing(work, p.second, c, true, e))
-          continue;
-        body.proposer_slashings.push_back(p.second);
+        for (const auto &p: *proofs)
+        {
+          if (body.proposer_slashings.size() >= c.max_proposer_slashings)
+            break;
+          if (!pos::process_proposer_slashing(work, p.second, c, true, e))
+            continue;
+          body.proposer_slashings.push_back(p.second);
+        }
       }
-      for (const auto &p: m_attester_slashing_pool)
+      for (const auto *proofs: {&m_attester_slashing_pool, &m_attester_slashing_kept})
       {
-        if (body.attester_slashings.size() >= c.max_attester_slashings)
-          break;
-        if (!pos::process_attester_slashing(work, p.second, c, true, e))
-          continue;
-        body.attester_slashings.push_back(p.second);
+        for (const auto &p: *proofs)
+        {
+          if (body.attester_slashings.size() >= c.max_attester_slashings)
+            break;
+          if (!pos::process_attester_slashing(work, p.second, c, true, e))
+            continue;
+          body.attester_slashings.push_back(p.second);
+        }
       }
 
       // votes: the newest first, and only those that still earn somebody something
@@ -1677,13 +1791,16 @@ namespace cryptonote
       }
       body.deposits = deposits;
 
-      for (const auto &p: m_exit_pool)
+      for (const auto *exits: {&m_exit_pool, &m_exit_kept})
       {
-        if (body.voluntary_exits.size() >= c.max_voluntary_exits)
-          break;
-        if (!pos::process_voluntary_exit(work, p.second, c, true, e))
-          continue;
-        body.voluntary_exits.push_back(p.second);
+        for (const auto &p: *exits)
+        {
+          if (body.voluntary_exits.size() >= c.max_voluntary_exits)
+            break;
+          if (!pos::process_voluntary_exit(work, p.second, c, true, e))
+            continue;
+          body.voluntary_exits.push_back(p.second);
+        }
       }
 
       // The state after the whole block, worked out as every other node will do it, signatures

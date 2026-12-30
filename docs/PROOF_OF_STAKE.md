@@ -344,6 +344,10 @@ its tax is lost, not kept by the sender.
   final again as soon as two thirds of the active stake vote for the chain; the slashed
   validator no longer counts once it has left. A node's log says when this starts and when it
   is over.
+- A request to leave or a proof of an offence that a block carries is kept by the nodes that
+  have seen it until the block is behind the final checkpoint. If the block leaves the chain
+  before that, the next block of the chain that comes instead carries it again. So a change of
+  chains takes back neither a slashing nor a request to leave.
 
 ## Leaving
 

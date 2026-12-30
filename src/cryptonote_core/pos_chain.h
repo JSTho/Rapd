@@ -230,6 +230,13 @@ namespace cryptonote
       exits = m_exit_pool.size();
       proofs = m_proposer_slashing_pool.size() + m_attester_slashing_pool.size();
     }
+    // the exits and proofs that a chain has taken and that are kept until that is final (see
+    // clean_pools())
+    void get_kept_sizes(size_t &exits, size_t &proofs) const
+    {
+      exits = m_exit_kept.size();
+      proofs = m_proposer_slashing_kept.size() + m_attester_slashing_kept.size();
+    }
     // the votes that wait for their block or for their slot (how many of them came from the
     // network and name a block that is not known), and the memory they take
     size_t pending_vote_count() const { return m_pending_votes.size() + m_early_votes.size(); }
@@ -278,6 +285,8 @@ namespace cryptonote
       pos::bls_signature signature;
       std::vector<pos::attestation> attestations;
       std::vector<pos::attester_slashing> attester_slashings;
+      std::vector<pos::proposer_slashing> proposer_slashings;
+      std::vector<pos::signed_voluntary_exit> voluntary_exits;
     };
 
     // a vote that the fork choice cannot count yet: one that a block carries, or one from the
@@ -341,6 +350,8 @@ namespace cryptonote
     void note_proposal(uint64_t slot, uint64_t proposer_index, const crypto::hash &id, const pos::bls_signature &signature);
     void pool_vote(const pos::attestation &a);
     void clean_pools();
+    // keeps the exits and proofs that a block carries until they are final (see clean_pools())
+    void keep_until_final(const std::vector<pos::signed_voluntary_exit> &exits, const std::vector<pos::proposer_slashing> &proposer_slashings, const std::vector<pos::attester_slashing> &attester_slashings);
     // The state after the head of the chain, moved on to the current slot, by which exits and
     // proofs are judged. To find the head is work for all validators' votes, while anybody can
     // send any number of exits and proofs that this state does not allow, and is not blamed for
@@ -405,5 +416,11 @@ namespace cryptonote
     mutable uint64_t m_head_state_slot;                                      // for head_state()
     mutable std::shared_ptr<const pos::state> m_head_state;
     mutable uint64_t m_head_states_made;
+
+    // Exits and proofs that the head of the chain does not take any more, mostly because a
+    // block of the chain carries them, and that are not final yet: see clean_pools().
+    std::map<uint64_t, pos::signed_voluntary_exit> m_exit_kept;              // by validator
+    std::map<uint64_t, pos::proposer_slashing> m_proposer_slashing_kept;     // by validator
+    std::map<crypto::hash, pos::attester_slashing> m_attester_slashing_kept;
   };
 }

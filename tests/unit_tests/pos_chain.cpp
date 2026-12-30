@@ -2749,3 +2749,236 @@ TEST(pos_chain, a_slashing_that_takes_a_justification_back_does_not_stop_the_cha
       ASSERT_EQ(s->validators()[v].slashed, v == cheat) << "validator " << v;
   }
 }
+
+TEST(pos_chain, what_a_block_carried_is_kept_until_it_is_final)
+{
+  chain_sim sim(16);
+  const pos::config &c = sim.c;
+  const pos::fork_choice *fc = sim.chain.fork_choice();
+  std::string err;
+  const auto kept = [&sim]() {
+    size_t exits = 0, proofs = 0;
+    sim.chain.get_kept_sizes(exits, proofs);
+    return std::make_pair(exits, proofs);
+  };
+  const auto none = std::make_pair(size_t(0), size_t(0));
+  const auto all = std::make_pair(size_t(1), size_t(2));
+  for (uint64_t slot = 1; slot <= 3; ++slot)
+    ASSERT_TRUE(sim.step(slot)) << sim.err;
+  // (validators may leave after shard_committee_period epochs)
+  const uint64_t slot = c.start_slot_at_epoch(c.shard_committee_period) + 2;
+  const uint64_t epoch = c.epoch_at_slot(slot);
+  ASSERT_TRUE(sim.step(slot - 1)) << sim.err;
+  ASSERT_TRUE(sim.step(slot, true, false)) << sim.err;
+  const crypto::hash parent = sim.chain.get_head();
+
+  // Two chains part here. The first block of one of them is made now, while nothing waits in the
+  // pools: it carries no exit and no proof.
+  cryptonote::block other;
+  crypto::hash other_id;
+  ASSERT_TRUE(sim.make_block(parent, slot + 1, other, other_id)) << sim.err;
+  ASSERT_EQ(sim.add_block(other, other_id, sim.ms(slot + 1, 100)), block_result::ok) << sim.err;
+  ASSERT_EQ(sim.chain.get_head(), other_id);
+
+  // Three validators: one that leaves, one that signed two blocks for a slot and one that voted
+  // twice. None of them is drawn for the next slots of the epoch (the draw of this epoch and of
+  // the next is the same on both chains).
+  std::vector<uint64_t> chosen;
+  {
+    std::vector<uint64_t> busy;
+    for (uint64_t s = slot + 2; s <= slot + 3; ++s)
+    {
+      const std::shared_ptr<const pos::state> at = sim.chain.get_state_at_slot(parent, s, sim.err);
+      ASSERT_TRUE((bool)at) << sim.err;
+      busy.push_back(pos::get_beacon_proposer_index(*at, c));
+    }
+    for (uint64_t i = 0; i < 16 && chosen.size() < 3; ++i)
+      if (std::find(busy.begin(), busy.end(), i) == busy.end())
+        chosen.push_back(i);
+    ASSERT_EQ(chosen.size(), 3u);
+  }
+  const uint64_t leaver = chosen[0], two_blocks = chosen[1], two_votes = chosen[2];
+  uint64_t now = sim.vote_ms(slot + 1);
+  sim.chain.on_tick(now);
+  {
+    pos::signed_voluntary_exit e;
+    e.message.epoch = epoch;
+    e.message.validator_index = leaver;
+    ASSERT_TRUE(pos::bls::sign(sim.sks[leaver], pos::voluntary_exit_signing_root(e.message, c, sim.anchor), e.signature));
+    ASSERT_EQ(sim.chain.add_voluntary_exit(e, now, err), message_result::accepted) << err;
+    pos::proposer_slashing ps;
+    for (int n = 0; n < 2; ++n)
+    {
+      pos::signed_block_proposal &p = n ? ps.signed_header_2 : ps.signed_header_1;
+      p.message.slot = 7;
+      p.message.proposer_index = two_blocks;
+      p.message.block_root = tag_hash("proposal", n);
+      ASSERT_TRUE(pos::bls::sign(sim.sks[two_blocks], pos::block_signing_root(p.message, c, sim.anchor), p.signature));
+    }
+    ASSERT_EQ(sim.chain.add_proposer_slashing(ps, now, err), message_result::accepted) << err;
+    pos::attester_slashing as;
+    for (int n = 0; n < 2; ++n)
+    {
+      pos::indexed_attestation &a = n ? as.attestation_2 : as.attestation_1;
+      a.attesting_indices = {two_votes};
+      a.data.slot = 9;
+      a.data.beacon_block_root = tag_hash("voted block", n);
+      a.data.source = pos::checkpoint(0, sim.anchor);
+      a.data.target = pos::checkpoint(1, tag_hash("target"));
+      ASSERT_TRUE(pos::bls::sign(sim.sks[two_votes], sim.signing_root(a.data), a.signature));
+    }
+    ASSERT_EQ(sim.chain.add_attester_slashing(as, now, err), message_result::accepted) << err;
+  }
+  ASSERT_EQ(sim.pooled_exits(), 1u);
+  ASSERT_EQ(sim.pooled_proofs(), 2u);
+  ASSERT_EQ(kept(), none);
+
+  // The block of the next slot is made on the other chain, beside the block from before. It
+  // carries all three, and from then on they are kept. The slot's committee votes for it, so it
+  // is the head, and its validators are slashed and on their way out.
+  const auto carried = [](const cryptonote::block &b) {
+    return std::make_pair(b.pos_body.voluntary_exits.size(), b.pos_body.proposer_slashings.size() + b.pos_body.attester_slashings.size());
+  };
+  const auto votes_for = [&](const crypto::hash &block, uint64_t s) -> bool {
+    sim.chain.on_tick(sim.vote_ms(s));
+    pos::attestation_data data;
+    if (!sim.vote_data(block, s, data))
+      return false;
+    const size_t members = sim.committee(block, s).size();
+    for (size_t position = 0; position < members; ++position)
+    {
+      pos::single_attestation vote;
+      if (!sim.sign_vote(data, position, vote))
+        return false;
+      if (sim.chain.add_attestation(vote, sim.vote_ms(s), sim.err) != message_result::accepted)
+        return false;
+    }
+    return members > 0;
+  };
+  cryptonote::block with;
+  crypto::hash with_id;
+  ASSERT_TRUE(sim.make_block(parent, slot + 2, with, with_id)) << sim.err;
+  ASSERT_EQ(carried(with), all);
+  ASSERT_EQ(sim.add_block(with, with_id, sim.ms(slot + 2, 100)), block_result::ok) << sim.err;
+  ASSERT_EQ(kept(), all);
+  ASSERT_TRUE(votes_for(with_id, slot + 2)) << sim.err;
+  sim.chain.on_tick(sim.ms(slot + 3, 10));
+  ASSERT_EQ(sim.chain.get_head(), with_id);
+  {
+    const std::shared_ptr<const pos::state> s = sim.chain.get_state_at_slot(with_id, slot + 3, sim.err);
+    ASSERT_TRUE((bool)s) << sim.err;
+    ASSERT_TRUE(s->validators()[two_blocks].slashed);
+    ASSERT_TRUE(s->validators()[two_votes].slashed);
+    ASSERT_NE(s->validators()[leaver].exit_epoch, pos::FAR_FUTURE_EPOCH);
+  }
+  // a block on top of it does not carry them again, although they are still offered to it
+  ASSERT_TRUE(sim.step(slot + 3, true, false)) << sim.err;
+  ASSERT_EQ(sim.blocks.back().first.prev_id, with_id);
+  ASSERT_EQ(carried(sim.blocks.back().first), none);
+  // At the next epoch they leave the pools, as the head of the chain has them. They stay kept:
+  // nothing of this chain is final.
+  const uint64_t next_epoch = c.start_slot_at_epoch(epoch + 1);
+  sim.chain.on_tick(sim.ms(next_epoch, 10));
+  ASSERT_EQ(sim.pooled_exits(), 0u);
+  ASSERT_EQ(sim.pooled_proofs(), 0u);
+  ASSERT_EQ(kept(), all);
+  ASSERT_EQ(fc->finalized_checkpoint().epoch, pos::GENESIS_EPOCH);
+
+  // A node that starts again now reads the blocks of its chain. It has nothing in its pools, but
+  // it keeps what the blocks carry that are not final: when it gets to know the other chain, a
+  // block that it makes there carries all of it.
+  {
+    std::vector<std::pair<cryptonote::block, crypto::hash>> on_chain(sim.blocks.begin(), sim.blocks.end() - 1);
+    on_chain.push_back(std::make_pair(with, with_id));
+    on_chain.push_back(sim.blocks.back());
+    chain_sim again(16);
+    for (const auto &r: on_chain)
+      ASSERT_TRUE(again.chain.replay_block(r.first, r.second, err)) << err;
+    ASSERT_TRUE(again.chain.replay_done(sim.ms(next_epoch, 10), err)) << err;
+    ASSERT_EQ(again.chain.get_head(), sim.blocks.back().second);
+    ASSERT_EQ(again.pooled_exits(), 0u);
+    ASSERT_EQ(again.pooled_proofs(), 0u);
+    size_t exits = 0, proofs = 0;
+    again.chain.get_kept_sizes(exits, proofs);
+    ASSERT_EQ(std::make_pair(exits, proofs), all);
+    ASSERT_EQ(again.add_block(other, other_id, again.ms(next_epoch, 20)), block_result::ok) << again.err;
+    cryptonote::block b;
+    crypto::hash id;
+    ASSERT_TRUE(again.make_block(other_id, next_epoch + 3, b, id)) << again.err;
+    ASSERT_EQ(carried(b), all);
+  }
+
+  // Now the committees of three slots vote for the block that carries nothing: its chain is the
+  // head, and the block with the exit and the proofs is no longer on the chain. On this chain
+  // nobody is slashed and nobody leaves.
+  for (uint64_t s = next_epoch; s < next_epoch + 3; ++s)
+    ASSERT_TRUE(votes_for(other_id, s)) << "slot " << s << ": " << sim.err;
+  sim.chain.on_tick(sim.ms(next_epoch + 3, 10));
+  ASSERT_EQ(sim.chain.get_head(), other_id);
+  {
+    const std::shared_ptr<const pos::state> s = sim.chain.get_state_at_slot(other_id, next_epoch + 3, sim.err);
+    ASSERT_TRUE((bool)s) << sim.err;
+    ASSERT_FALSE(s->validators()[two_blocks].slashed);
+    ASSERT_FALSE(s->validators()[two_votes].slashed);
+    ASSERT_EQ(s->validators()[leaver].exit_epoch, pos::FAR_FUTURE_EPOCH);
+  }
+  // A block that is made on it is offered what is kept, and takes all of it. (Without what is
+  // kept it would carry nothing: the pools are empty.)
+  ASSERT_EQ(sim.pooled_exits(), 0u);
+  ASSERT_EQ(sim.pooled_proofs(), 0u);
+  {
+    cryptonote::block b;
+    crypto::hash id;
+    ASSERT_TRUE(sim.make_block(other_id, next_epoch + 3, b, id)) << sim.err;
+    ASSERT_EQ(carried(b), all);
+  }
+  // No such block comes in this epoch. At the next one the head takes them again, so they wait
+  // in the pools again, from where they are also passed on to other nodes.
+  const uint64_t third_epoch = c.start_slot_at_epoch(epoch + 2);
+  sim.chain.on_tick(sim.ms(third_epoch, 10));
+  ASSERT_EQ(sim.pooled_exits(), 1u);
+  ASSERT_EQ(sim.pooled_proofs(), 2u);
+  ASSERT_EQ(kept(), none);
+  // the next block carries them, and they are kept again
+  ASSERT_TRUE(sim.step(third_epoch)) << sim.err;
+  ASSERT_EQ(sim.blocks.back().first.prev_id, other_id);
+  ASSERT_EQ(carried(sim.blocks.back().first), all);
+  ASSERT_EQ(kept(), all);
+  const crypto::hash again_id = sim.blocks.back().second;
+  {
+    const std::shared_ptr<const pos::state> s = sim.chain.get_state_at_slot(again_id, third_epoch + 1, sim.err);
+    ASSERT_TRUE((bool)s) << sim.err;
+    ASSERT_TRUE(s->validators()[two_blocks].slashed);
+    ASSERT_TRUE(s->validators()[two_votes].slashed);
+    ASSERT_NE(s->validators()[leaver].exit_epoch, pos::FAR_FUTURE_EPOCH);
+  }
+
+  // The chain goes on with all its validators (a slashed validator makes no block: its slots
+  // stay empty) until the block with the exit and the proofs is behind the final checkpoint.
+  // Then nothing can take them back, and they are kept no longer.
+  uint64_t s = third_epoch + 1;
+  bool was_kept_while_not_final = false;
+  for (; s < third_epoch + 6 * c.slots_per_epoch && kept() != none; ++s)
+  {
+    const std::shared_ptr<const pos::state> at = sim.chain.get_state_at_slot(sim.chain.get_head(), s, sim.err);
+    ASSERT_TRUE((bool)at) << sim.err;
+    const bool with_block = !at->validators()[pos::get_beacon_proposer_index(*at, c)].slashed;
+    ASSERT_TRUE(sim.step(s, with_block)) << "slot " << s << ": " << sim.err;
+    if (with_block)
+    {
+      ASSERT_EQ(carried(sim.blocks.back().first), none) << "slot " << s;
+    }
+    // (the block is the first of its epoch, so it is that epoch's checkpoint)
+    if (fc->finalized_checkpoint().epoch < epoch + 2)
+    {
+      ASSERT_EQ(kept(), all) << "slot " << s;
+      was_kept_while_not_final = true;
+    }
+  }
+  ASSERT_TRUE(was_kept_while_not_final);
+  ASSERT_EQ(kept(), none) << "final epoch " << fc->finalized_checkpoint().epoch << " at slot " << s;
+  ASSERT_GE(fc->finalized_checkpoint().epoch, epoch + 2);
+  ASSERT_TRUE(fc->is_ancestor(sim.chain.get_head(), again_id));
+  ASSERT_EQ(sim.pooled_exits(), 0u);
+  ASSERT_EQ(sim.pooled_proofs(), 0u);
+}

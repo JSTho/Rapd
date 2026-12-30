@@ -111,7 +111,7 @@ namespace cryptonote
       uint64_t proposer_index;
       crypto::hash parent;
       pos::withdrawal_address proposer_address;       // the block's transaction fees go here
-      std::vector<pos::withdrawal> withdrawals;       // the payouts that the block has to make
+      pos::block_payouts payouts;                     // what the block has to pay out: to validators, and the tax on the stakes
       uint64_t arrival;                               // counts the blocks in the order in which they were taken in here
       block_meta(): slot(0), proposer_index(0), parent(crypto::null_hash), arrival(0) { memset(&proposer_address, 0, sizeof(proposer_address)); }
     };

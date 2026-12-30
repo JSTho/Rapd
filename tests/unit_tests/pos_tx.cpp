@@ -448,9 +448,16 @@ TEST(pos_tx, miner_transaction)
   withdrawals[2].address = withdrawals[0].address;
   withdrawals[2].amount = 1;
   const uint64_t fee = 4321;
+  pos::block_payouts payouts;
+  payouts.withdrawals = withdrawals;
+  ASSERT_EQ(payouts.total(), withdrawals[0].amount + withdrawals[1].amount + withdrawals[2].amount);
+  // (the test networks' mother wallet: the tax on the coins at stake goes to it, see below)
+  account_public_address mother_address;
+  ASSERT_TRUE(get_pos_mother_address(TESTNET, mother_address));
+  const pos::withdrawal_address mother = to_withdrawal(mother_address);
 
   transaction tx;
-  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, withdrawals, fee, to_withdrawal(proposer.get_keys().m_account_address), tx));
+  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, payouts, mother, fee, to_withdrawal(proposer.get_keys().m_account_address), tx));
   ASSERT_EQ(tx.version, 2u);
   ASSERT_EQ(tx.unlock_time, height + CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW);
   ASSERT_EQ(tx.vin.size(), 1u);
@@ -492,7 +499,7 @@ TEST(pos_tx, miner_transaction)
 
   // every node builds the same bytes, and they are a transaction
   transaction again;
-  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, withdrawals, fee, to_withdrawal(proposer.get_keys().m_account_address), again));
+  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, payouts, mother, fee, to_withdrawal(proposer.get_keys().m_account_address), again));
   const blobdata blob = tx_to_blob(tx);
   ASSERT_EQ(blob, tx_to_blob(again));
   ASSERT_TRUE(get_transaction_hash(tx) == get_transaction_hash(again));
@@ -503,14 +510,184 @@ TEST(pos_tx, miner_transaction)
 
   // without fees there is no output for the proposer
   transaction no_fee;
-  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, withdrawals, 0, to_withdrawal(proposer.get_keys().m_account_address), no_fee));
+  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, payouts, mother, 0, to_withdrawal(proposer.get_keys().m_account_address), no_fee));
   ASSERT_EQ(no_fee.vout.size(), 3u);
   for (size_t i = 0; i < 3; ++i)
     ASSERT_TRUE(boost::get<txout_to_key>(no_fee.vout[i].target).key == boost::get<txout_to_key>(tx.vout[i].target).key);
 
+  // The tax on the coins at stake, when the state pays it out in the block: one more output, after the payouts to
+  // validators and before the fees. It is a mother output, so the mother wallet holds it free of the tax: its key is
+  // made from its commitment, and that is the one of the public mask of the block's height, not of the identity mask.
+  // The transaction's extra names the output.
+  {
+    size_t index = 99;
+    ASSERT_FALSE(get_stake_tax_output_index(tx, index));
+    ASSERT_FALSE(get_stake_tax_output_index(no_fee, index));
+    pos::block_payouts taxed = payouts;
+    taxed.stake_tax = 50007;
+    ASSERT_EQ(taxed.total(), payouts.total() + 50007);
+    ASSERT_FALSE(taxed == payouts);
+    transaction with_tax;
+    ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, taxed, mother, fee, to_withdrawal(proposer.get_keys().m_account_address), with_tax));
+    ASSERT_EQ(with_tax.vout.size(), 5u);
+    ASSERT_TRUE(get_tx_pub_key_from_extra(with_tax) == tx_pub_key);
+    for (size_t i = 0; i < 3; ++i)
+    {
+      ASSERT_EQ(with_tax.vout[i].amount, tx.vout[i].amount);
+      ASSERT_TRUE(boost::get<txout_to_key>(with_tax.vout[i].target).key == boost::get<txout_to_key>(tx.vout[i].target).key);
+    }
+    ASSERT_EQ(with_tax.vout[3].amount, 50007u);
+    ASSERT_EQ(with_tax.vout[4].amount, fee);
+    ASSERT_TRUE(get_stake_tax_output_index(with_tax, index));
+    ASSERT_EQ(index, 3u);
+    // the extra: the transaction's key and the mark, nothing else
+    std::vector<tx_extra_field> fields;
+    ASSERT_TRUE(parse_tx_extra(with_tax.extra, fields));
+    ASSERT_EQ(fields.size(), 2u);
+    tx_extra_nonce mark;
+    ASSERT_TRUE(find_tx_extra_field_by_type(fields, mark));
+    ASSERT_EQ(mark.nonce, std::string("\x54\x03", 2));
+    ASSERT_EQ(with_tax.extra.size(), tx.extra.size() + 4);
+
+    // the commitment: mask * G + amount * H, with the mask of this height
+    const rct::key mask = get_stake_tax_output_mask(height);
+    const rct::key commitment = get_stake_tax_output_commitment(height, 50007);
+    ASSERT_TRUE(commitment == rct::addKeys(rct::scalarmultBase(mask), rct::scalarmultH(rct::d2h(50007))));
+    ASSERT_FALSE(commitment == rct::zeroCommitVartime(50007));
+    ASSERT_FALSE(mask == rct::identity());
+    ASSERT_FALSE(mask == get_stake_tax_output_mask(height + 1));
+    ASSERT_FALSE(mask == get_stake_tax_output_mask(height + 256));
+    ASSERT_FALSE(mask == get_stake_tax_output_mask(height + (1ull << 56)));
+    ASSERT_TRUE(mask == get_stake_tax_output_mask(height));
+    {
+      // (the mask is the hash of the text and the height's eight bytes, lowest first)
+      std::string data = "Rapd proof of stake: stake tax output mask";
+      for (size_t i = 0; i < 8; ++i)
+        data.push_back((char)((height >> (8 * i)) & 0xff));
+      crypto::secret_key expected_mask;
+      crypto::hash_to_scalar(data.data(), data.size(), expected_mask);
+      ASSERT_TRUE(mask == rct::sk2rct(expected_mask));
+    }
+
+    // the key: the mother wallet's for that commitment, which only the mother wallet's spend key opens
+    crypto::secret_key mother_spend, mother_view;
+    get_pos_test_mother_keys(mother_spend, mother_view);
+    const crypto::public_key tax_key = boost::get<txout_to_key>(with_tax.vout[3].target).key;
+    ASSERT_TRUE(tax_key == get_mother_output_key(commitment, mother_address.m_spend_public_key));
+    ASSERT_TRUE(is_mother_output(tax_key, commitment, mother_address.m_spend_public_key));
+    ASSERT_FALSE(is_mother_output(tax_key, rct::zeroCommitVartime(50007), mother_address.m_spend_public_key));
+    ASSERT_FALSE(is_mother_output(tax_key, get_stake_tax_output_commitment(height + 1, 50007), mother_address.m_spend_public_key));
+    ASSERT_FALSE(is_mother_output(tax_key, get_stake_tax_output_commitment(height, 50008), mother_address.m_spend_public_key));
+    const crypto::secret_key offset = get_mother_output_secret_offset(commitment);
+    crypto::secret_key out_secret_key;
+    sc_add((unsigned char*)&out_secret_key, (const unsigned char*)&offset, (const unsigned char*)&mother_spend);
+    crypto::public_key out_public_key;
+    ASSERT_TRUE(crypto::secret_key_to_public_key(out_secret_key, out_public_key));
+    ASSERT_TRUE(out_public_key == tax_key);
+    // it is not an output that the transaction's key makes for the mother wallet's address
+    crypto::key_derivation derivation;
+    ASSERT_TRUE(crypto::generate_key_derivation(tx_pub_key, mother_view, derivation));
+    crypto::public_key expected;
+    ASSERT_TRUE(crypto::derive_public_key(derivation, 3, mother_address.m_spend_public_key, expected));
+    ASSERT_FALSE(tax_key == expected);
+
+    // The keys of two blocks' outputs differ, the amounts being equal: both can be spent. (The block before does not
+    // matter to the key, the height does.)
+    transaction later;
+    ASSERT_TRUE(construct_pos_miner_tx(height + 1, prev_id, taxed, mother, fee, to_withdrawal(proposer.get_keys().m_account_address), later));
+    ASSERT_FALSE(boost::get<txout_to_key>(later.vout[3].target).key == tax_key);
+    ASSERT_TRUE(is_mother_output(boost::get<txout_to_key>(later.vout[3].target).key, get_stake_tax_output_commitment(height + 1, 50007), mother_address.m_spend_public_key));
+    ASSERT_TRUE(construct_pos_miner_tx(height, other_id, taxed, mother, fee, to_withdrawal(proposer.get_keys().m_account_address), later));
+    ASSERT_TRUE(boost::get<txout_to_key>(later.vout[3].target).key == tax_key);
+    ASSERT_FALSE(get_transaction_hash(later) == get_transaction_hash(with_tax));
+    // another amount at the same height: another key
+    pos::block_payouts taxed_more = taxed;
+    taxed_more.stake_tax = 50008;
+    ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, taxed_more, mother, fee, to_withdrawal(proposer.get_keys().m_account_address), later));
+    ASSERT_FALSE(boost::get<txout_to_key>(later.vout[3].target).key == tax_key);
+
+    // the proposer's fees come after it
+    const account_keys &keys = proposer.get_keys();
+    ASSERT_TRUE(crypto::generate_key_derivation(tx_pub_key, keys.m_view_secret_key, derivation));
+    ASSERT_TRUE(crypto::derive_public_key(derivation, 4, keys.m_account_address.m_spend_public_key, expected));
+    ASSERT_TRUE(boost::get<txout_to_key>(with_tax.vout[4].target).key == expected);
+    // every node builds the same bytes
+    ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, taxed, mother, fee, to_withdrawal(proposer.get_keys().m_account_address), later));
+    ASSERT_EQ(tx_to_blob(later), tx_to_blob(with_tax));
+    ASSERT_TRUE(parse_and_validate_tx_from_blob(tx_to_blob(with_tax), parsed));
+    ASSERT_EQ(tx_to_blob(parsed), tx_to_blob(with_tax));
+    ASSERT_TRUE(get_stake_tax_output_index(parsed, index));
+    ASSERT_EQ(index, 3u);
+
+    // the tax alone: a block without payouts to validators
+    pos::block_payouts only_tax;
+    only_tax.stake_tax = 5;
+    transaction alone;
+    ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, only_tax, mother, 0, to_withdrawal(proposer.get_keys().m_account_address), alone));
+    ASSERT_EQ(alone.vout.size(), 1u);
+    ASSERT_EQ(alone.vout[0].amount, 5u);
+    index = 99;
+    ASSERT_TRUE(get_stake_tax_output_index(alone, index));
+    ASSERT_EQ(index, 0u);
+    ASSERT_TRUE(is_mother_output(boost::get<txout_to_key>(alone.vout[0].target).key, get_stake_tax_output_commitment(height, 5), mother_address.m_spend_public_key));
+    const blobdata alone_blob = tx_to_blob(alone);
+    ASSERT_TRUE(parse_and_validate_tx_from_blob(alone_blob, parsed));
+    ASSERT_EQ(tx_to_blob(parsed), alone_blob);
+    // a mother address that no output can be made for (the view key is not used for it)
+    pos::withdrawal_address bad_mother = mother;
+    bad_mother.spend = not_a_point();
+    ASSERT_FALSE(construct_pos_miner_tx(height, prev_id, only_tax, bad_mother, 0, to_withdrawal(proposer.get_keys().m_account_address), alone));
+    // (which does not matter while there is no tax to pay out)
+    ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, payouts, bad_mother, 0, to_withdrawal(proposer.get_keys().m_account_address), alone));
+    ASSERT_EQ(tx_to_blob(alone), tx_to_blob(no_fee));
+
+    // What names the output: the first nonce of the extra, with the mark's byte and the index of an output that is
+    // there, written in the one way that a varint is written.
+    const auto marked = [&with_tax](const std::string &nonce, size_t &found) {
+      transaction t = with_tax;
+      t.extra.clear();
+      add_tx_pub_key_to_extra(t, get_tx_pub_key_from_extra(with_tax));
+      if (!nonce.empty() && !add_extra_nonce_to_tx_extra(t.extra, nonce))
+        return false;
+      return get_stake_tax_output_index(t, found);
+    };
+    index = 99;
+    ASSERT_TRUE(marked(std::string("\x54\x03", 2), index));
+    ASSERT_EQ(index, 3u);
+    ASSERT_TRUE(marked(std::string("\x54\x00", 2), index));
+    ASSERT_EQ(index, 0u);
+    ASSERT_TRUE(marked(std::string("\x54\x04", 2), index));
+    ASSERT_EQ(index, 4u);
+    index = 99;
+    ASSERT_FALSE(marked(std::string("\x54\x05", 2), index));          // no such output
+    ASSERT_FALSE(marked(std::string("\x54", 1), index));               // no index
+    ASSERT_FALSE(marked(std::string("\x53\x03", 2), index));          // another nonce
+    ASSERT_FALSE(marked(std::string("\x00\x03", 2), index));
+    ASSERT_FALSE(marked(std::string("\x54\x83\x00", 3), index));      // 3, written in two bytes
+    ASSERT_FALSE(marked(std::string("\x54\x03\x00", 3), index));      // a byte after the index
+    ASSERT_FALSE(marked(std::string("\x54\x80", 2), index));          // an index that does not end
+    ASSERT_FALSE(marked(std::string(), index));                       // no nonce
+    ASSERT_EQ(index, 99u);
+    {
+      // a nonce before the mark: the first one counts
+      transaction t = with_tax;
+      t.extra.clear();
+      add_tx_pub_key_to_extra(t, get_tx_pub_key_from_extra(with_tax));
+      ASSERT_TRUE(add_extra_nonce_to_tx_extra(t.extra, std::string("\x01\x02", 2)));
+      ASSERT_TRUE(add_stake_tax_output_mark(t, 3));
+      ASSERT_FALSE(get_stake_tax_output_index(t, index));
+      // an extra that cannot be read: no mark
+      t.extra = with_tax.extra;
+      ASSERT_TRUE(get_stake_tax_output_index(t, index));
+      t.extra.push_back(0x7f);
+      ASSERT_FALSE(get_stake_tax_output_index(t, index));
+    }
+  }
+
   // nothing to pay: a transaction without outputs
+  const pos::block_payouts nothing;
   transaction empty;
-  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, {}, 0, to_withdrawal(proposer.get_keys().m_account_address), empty));
+  ASSERT_TRUE(construct_pos_miner_tx(height, prev_id, nothing, mother, 0, to_withdrawal(proposer.get_keys().m_account_address), empty));
   ASSERT_TRUE(empty.vout.empty());
   const blobdata empty_blob = tx_to_blob(empty);
   ASSERT_TRUE(parse_and_validate_tx_from_blob(empty_blob, parsed));
@@ -520,15 +697,15 @@ TEST(pos_tx, miner_transaction)
 
   // the transactions of two blocks are never the same, also when they pay nothing
   transaction next;
-  ASSERT_TRUE(construct_pos_miner_tx(height + 1, prev_id, {}, 0, to_withdrawal(proposer.get_keys().m_account_address), next));
+  ASSERT_TRUE(construct_pos_miner_tx(height + 1, prev_id, nothing, mother, 0, to_withdrawal(proposer.get_keys().m_account_address), next));
   ASSERT_FALSE(get_transaction_hash(next) == get_transaction_hash(empty));
-  ASSERT_TRUE(construct_pos_miner_tx(height, other_id, {}, 0, to_withdrawal(proposer.get_keys().m_account_address), next));
+  ASSERT_TRUE(construct_pos_miner_tx(height, other_id, nothing, mother, 0, to_withdrawal(proposer.get_keys().m_account_address), next));
   ASSERT_FALSE(get_transaction_hash(next) == get_transaction_hash(empty));
 
   // an address that no output can be made for
-  std::vector<pos::withdrawal> bad = withdrawals;
-  bad[1].address.view = not_a_point();
-  ASSERT_FALSE(construct_pos_miner_tx(height, prev_id, bad, fee, to_withdrawal(proposer.get_keys().m_account_address), next));
+  pos::block_payouts bad = payouts;
+  bad.withdrawals[1].address.view = not_a_point();
+  ASSERT_FALSE(construct_pos_miner_tx(height, prev_id, bad, mother, fee, to_withdrawal(proposer.get_keys().m_account_address), next));
 }
 
 namespace
@@ -542,7 +719,7 @@ namespace
     memset(b.prev_id.data, 0x44, sizeof(b.prev_id.data));
     b.nonce = 0x01020304;
     const account_base proposer = make_account();
-    if (!construct_pos_miner_tx(77, b.prev_id, {}, 5, to_withdrawal(proposer.get_keys().m_account_address), b.miner_tx))
+    if (!construct_pos_miner_tx(77, b.prev_id, pos::block_payouts(), pos::withdrawal_address(), 5, to_withdrawal(proposer.get_keys().m_account_address), b.miner_tx))
       throw std::runtime_error("failed to make a test miner transaction");
     crypto::hash h;
     memset(h.data, 0x55, sizeof(h.data));

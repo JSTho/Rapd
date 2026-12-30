@@ -98,6 +98,16 @@ namespace cryptonote
   void set_encrypted_payment_id_to_tx_extra_nonce(blobdata& extra_nonce, const crypto::hash8& payment_id);
   bool get_payment_id_from_tx_extra_nonce(const blobdata& extra_nonce, crypto::hash& payment_id);
   bool get_encrypted_payment_id_from_tx_extra_nonce(const blobdata& extra_nonce, crypto::hash8& payment_id);
+  // The output with the tax on the coins at stake in the miner transaction of a proof of stake block
+  // (cryptonote_core/pos_tx.h). The miner transaction's extra names it: its first nonce field holds the byte
+  // TX_EXTRA_NONCE_STAKE_TAX and the output's index as a varint. The output's amount is in the clear, as every
+  // miner output's is, but its commitment is not the one of the identity mask: it is the one of a public mask
+  // made from the block's height. So no two of these outputs have the same commitment, which is what the key of
+  // a mother output is made from. BlockchainDB::add_block stores that commitment with the output.
+  bool add_stake_tax_output_mark(transaction& miner_tx, size_t index);
+  bool get_stake_tax_output_index(const transaction& miner_tx, size_t& index);
+  rct::key get_stake_tax_output_mask(uint64_t height);
+  rct::key get_stake_tax_output_commitment(uint64_t height, uint64_t amount);
   
   // Temporary consensus leader metadata helpers
   bool add_leader_info_to_tx_extra(std::vector<uint8_t>& tx_extra, const std::string& leader_id, const crypto::signature& sig);

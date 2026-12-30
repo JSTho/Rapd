@@ -318,13 +318,34 @@ namespace pos
     END_SERIALIZE()
   };
 
+  // What the miner transaction of a block has to pay out: the state names all of it.
+  struct block_payouts
+  {
+    std::vector<withdrawal> withdrawals;      // from the balances of validators, to their withdrawal addresses
+    // The network tax that the coins at stake have paid (state_core::stake_tax), to the mother wallet: one more
+    // output after the withdrawals. 0: none in this block.
+    uint64_t stake_tax;
+
+    block_payouts(): stake_tax(0) {}
+    bool operator==(const block_payouts &o) const { return withdrawals == o.withdrawals && stake_tax == o.stake_tax; }
+    uint64_t total() const
+    {
+      uint64_t sum = stake_tax;
+      for (const withdrawal &w: withdrawals)
+        sum += w.amount;
+      return sum;
+    }
+  };
+
   struct validator
   {
     bls_public_key pubkey;
     withdrawal_address withdrawal;
     // The staked amount: the sum of the validator's deposits, capped at the largest stake that one
     // validator can have. The effective balance never rises above it and what the balance holds
-    // above it is paid out, so rewards do not earn rewards.
+    // above it is paid out, so rewards do not earn rewards. A validator whose staked amount is a
+    // full stake takes its turn to become active (the balance is less by then: it pays the
+    // network tax).
     uint64_t staked;
     uint64_t effective_balance;
     bool slashed;

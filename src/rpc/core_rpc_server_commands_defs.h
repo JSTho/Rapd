@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 16
+#define CORE_RPC_VERSION_MINOR 17
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -2364,6 +2364,12 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
                                         // own count at the start of proof of stake (it stops at MONEY_SUPPLY) and every
                                         // reward credited since. Not the exact number of coins in existence.
       uint64_t rewards_paid;
+      // the network tax on the coins at stake: what the stakes have paid and no block has paid out to the mother
+      // wallet yet (whole atomic units; a block pays them out from min_stake_tax_payout on), and all that blocks
+      // have paid out
+      uint64_t stake_tax;
+      uint64_t stake_tax_paid;
+      uint64_t min_stake_tax_payout;
       uint64_t fork_choice_blocks;      // blocks that are not final yet
       uint64_t pooled_votes;
       uint64_t pooled_exits;
@@ -2407,6 +2413,9 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(pending_deposits)
         KV_SERIALIZE(supply)
         KV_SERIALIZE(rewards_paid)
+        KV_SERIALIZE(stake_tax)
+        KV_SERIALIZE(stake_tax_paid)
+        KV_SERIALIZE(min_stake_tax_payout)
         KV_SERIALIZE(fork_choice_blocks)
         KV_SERIALIZE(pooled_votes)
         KV_SERIALIZE(pooled_exits)

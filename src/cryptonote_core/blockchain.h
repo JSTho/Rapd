@@ -1842,8 +1842,9 @@ namespace cryptonote
     /**
      * @brief checks the miner transaction of a proof of stake block
      *
-     * It has to be exactly the transaction that pays the block's withdrawals and, to the
-     * proposer, the transaction fees less the penalty for the block's weight.
+     * It has to be exactly the transaction that pays the block's withdrawals, the tax on
+     * the coins at stake to the mother wallet when the validators' state pays it out, and,
+     * to the proposer, the transaction fees less the penalty for the block's weight.
      *
      * @param base_reward return-by-reference the amount that the count of the old emission schedule moves on by
      */

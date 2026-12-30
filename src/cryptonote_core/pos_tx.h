@@ -94,15 +94,26 @@ namespace cryptonote
   // ---- payouts ----
 
   // The miner transaction of a proof of stake block. It is fully determined by the chain: one
-  // output for each payout that the validators' state asks for at this block, in that order, and,
-  // if fee_amount is above zero, one more output that pays the block's transaction fees to the
-  // address of the block's proposer. No coins are created by it beyond the payouts.
+  // output for each payout that the validators' state asks for at this block, in that order; if
+  // the state pays out the network tax on the coins at stake in this block (payouts.stake_tax above
+  // zero), one more output with it to the mother wallet's address; and, if fee_amount is above
+  // zero, one more output that pays the block's transaction fees to the address of the block's
+  // proposer. No coins are created by it beyond the payouts.
+  //
+  // The output with the tax on the coins at stake is a mother output (below), so the mother wallet
+  // holds it free of the tax as it holds the tax of the transactions. A mother output's key is made
+  // from its commitment, and the commitment of a miner output is made of its amount alone: two such
+  // outputs of one amount would have one key, and only one of them could be spent. So this one
+  // output's commitment is that of a public mask made from the block's height
+  // (get_stake_tax_output_commitment in cryptonote_format_utils.h) instead of the identity mask's,
+  // and the transaction's extra names the output (add_stake_tax_output_mark), so that the database
+  // stores that commitment with it.
   //
   // The transaction secret key is made from the previous block's id and the height, so every node
   // can build the same transaction and compare it with the one in the block byte by byte. That the
   // key is public gives away only what the validators' state makes public anyway: which address
   // is paid how much.
-  bool construct_pos_miner_tx(uint64_t height, const crypto::hash &prev_id, const std::vector<pos::withdrawal> &withdrawals, uint64_t fee_amount, const pos::withdrawal_address &fee_address, transaction &tx);
+  bool construct_pos_miner_tx(uint64_t height, const crypto::hash &prev_id, const pos::block_payouts &payouts, const pos::withdrawal_address &mother_address, uint64_t fee_amount, const pos::withdrawal_address &fee_address, transaction &tx);
   crypto::secret_key get_pos_miner_tx_key(uint64_t height, const crypto::hash &prev_id);
 
   // ---- the network tax: the mother wallet ----

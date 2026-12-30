@@ -72,7 +72,8 @@ namespace
   // stored_pos_state, and a hash of both. A file of another version is not read: the version
   // changes with the fields of the state and with what a block does to them (pos_state.h).
   const char POS_STATE_FILE_MARK[8] = {'R', 'a', 'p', 'd', 'P', 'o', 'S', '\n'};
-  const uint32_t POS_STATE_FILE_VERSION = 1;
+  // (2: the tax on the coins at stake)
+  const uint32_t POS_STATE_FILE_VERSION = 2;
   // A restart takes in the blocks after the stored state; those of this many seconds cost it
   // well under a second. So the state is not stored more often.
   const uint64_t POS_STATE_STORE_SECONDS = 300;
@@ -95,6 +96,15 @@ namespace
       FIELD(state)
     END_SERIALIZE()
   };
+
+  // the address that a miner transaction pays to
+  pos::withdrawal_address payout_address(const account_public_address &address)
+  {
+    pos::withdrawal_address a;
+    a.spend = address.m_spend_public_key;
+    a.view = address.m_view_public_key;
+    return a;
+  }
 }
 
 //------------------------------------------------------------------
@@ -1175,9 +1185,10 @@ bool Blockchain::validate_pos_miner_transaction(const block &b, const pos_chain:
     return false;
 
   // a proof of stake block creates no coins of its own: its miner transaction pays out what the
-  // validators' state says, and the fees. Nothing in it is the proposer's choice.
+  // validators' state says (to validators, and the tax on the coins at stake to the mother
+  // wallet), and the fees. Nothing in it is the proposer's choice.
   transaction expected;
-  if (!construct_pos_miner_tx(m_db->height(), b.prev_id, meta.withdrawals, fee_amount, meta.proposer_address, expected))
+  if (!construct_pos_miner_tx(m_db->height(), b.prev_id, meta.payouts, payout_address(m_pos_mother_address), fee_amount, meta.proposer_address, expected))
   {
     MERROR("Failed to construct the miner transaction that the block has to have");
     m_pos_fail_reason = pos_fail_internal;
@@ -1185,7 +1196,8 @@ bool Blockchain::validate_pos_miner_transaction(const block &b, const pos_chain:
   }
   if (tx_to_blob(expected) != tx_to_blob(b.miner_tx))
   {
-    MERROR_VER("the miner transaction is not the one that pays the block's " << meta.withdrawals.size() << " withdrawal(s) and " << print_money(fee_amount) << " of fees to the proposer");
+    MERROR_VER("the miner transaction is not the one that pays the block's " << meta.payouts.withdrawals.size() << " withdrawal(s), " << print_money(meta.payouts.stake_tax)
+        << " of tax on the coins at stake to the mother wallet and " << print_money(fee_amount) << " of fees to the proposer");
     return false;
   }
   return true;
@@ -1434,9 +1446,10 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
     b.tx_hashes.swap(kept);
   }
 
-  // The miner transaction pays the withdrawals that the state names and the fees less the
-  // weight penalty. Its own size is part of the block's weight, so the fee amount is found by
-  // trying; if the fees do not cover the penalty the last transaction is left out.
+  // The miner transaction pays the withdrawals that the state names, the tax on the coins at
+  // stake when the state pays it out, and the fees less the weight penalty. Its own size is part
+  // of the block's weight, so the fee amount is found by trying; if the fees do not cover the
+  // penalty the last transaction is left out.
   for (;;)
   {
     std::vector<pos::deposit> deposits;
@@ -1461,7 +1474,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
     uint64_t fee_amount = fee;
     for (size_t tries = 0; tries < 10 && !done; ++tries)
     {
-      if (!construct_pos_miner_tx(height, parent, meta.withdrawals, fee_amount, meta.proposer_address, b.miner_tx))
+      if (!construct_pos_miner_tx(height, parent, meta.payouts, payout_address(m_pos_mother_address), fee_amount, meta.proposer_address, b.miner_tx))
       {
         err = "failed to construct the miner transaction";
         return false;

@@ -4475,10 +4475,9 @@ leave:
   uint64_t paid = base_reward, paid_fees = fee_summary;
   if (pos_block)
   {
-    // no subsidy: a proof of stake block pays out what the validators' state says, and the fees less the penalty for its weight
-    paid = 0;
-    for (const pos::withdrawal &w: pos_meta.withdrawals)
-      paid += w.amount;
+    // no subsidy: a proof of stake block pays out what the validators' state says (with the tax on the coins at stake,
+    // when that goes to the mother wallet), and the fees less the penalty for its weight
+    paid = pos_meta.payouts.total();
     paid_fees = get_outs_money_amount(bl.miner_tx) - paid;
   }
   MINFO("+++++ BLOCK SUCCESSFULLY ADDED" << std::endl << "id:\t" << id << std::endl << "PoW:\t" << proof_of_work << std::endl << "HEIGHT " << new_height-1 << ", difficulty:\t" << current_diffic << std::endl << "block reward: " << print_money(paid + paid_fees) << "(" << print_money(paid) << " + " << print_money(paid_fees) << "), coinbase_weight: " << coinbase_weight << ", cumulative weight: " << cumulative_block_weight << ", " << block_processing_time << "(" << target_calculating_time << "/" << longhash_calculating_time << ")ms");

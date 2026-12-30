@@ -2469,6 +2469,7 @@ namespace cryptonote
       res.min_genesis_validators = c.min_genesis_active_validator_count;
       res.tax_rate_per_trillion = c.tax_rate_per_trillion;
       res.tax_window_slots = c.tax_window_slots;
+      res.min_stake_tax_payout = c.min_partial_withdrawal;
       res.deposits_before_start = p.old_deposit_count();
       res.validators_before_start = p.old_validator_count();
       if (!p.started())
@@ -2498,6 +2499,8 @@ namespace cryptonote
         res.pending_deposits = s.pending_deposits.size();
         res.rewards_paid = s.rewards_paid;
         res.supply = s.genesis_supply + s.rewards_paid;
+        res.stake_tax = s.stake_tax;
+        res.stake_tax_paid = s.stake_tax_paid;
       }
       size_t votes = 0, exits = 0, proofs = 0;
       p.get_pool_sizes(votes, exits, proofs);

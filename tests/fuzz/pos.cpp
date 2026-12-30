@@ -499,8 +499,8 @@ namespace
       for (const bool verify: {false, true})
       {
         pos::state after = *s;
-        std::vector<pos::withdrawal> withdrawals;
-        if (pos::process_block(after, info, c, verify, &withdrawals, err))
+        pos::block_payouts payouts;
+        if (pos::process_block(after, info, c, verify, &payouts, err))
         {
           after.root();
           ++taken;

@@ -665,6 +665,53 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------
+  bool add_stake_tax_output_mark(transaction& miner_tx, size_t index)
+  {
+    blobdata nonce(1, (char)TX_EXTRA_NONCE_STAKE_TAX);
+    nonce += tools::get_varint_data(index);
+    return add_extra_nonce_to_tx_extra(miner_tx.extra, nonce);
+  }
+  //---------------------------------------------------------------
+  bool get_stake_tax_output_index(const transaction& miner_tx, size_t& index)
+  {
+    std::vector<tx_extra_field> fields;
+    if (!parse_tx_extra(miner_tx.extra, fields))
+      return false;
+    tx_extra_nonce nonce;
+    if (!find_tx_extra_field_by_type(fields, nonce))
+      return false;
+    const std::string &data = nonce.nonce;
+    if (data.size() < 2 || (uint8_t)data[0] != TX_EXTRA_NONCE_STAKE_TAX)
+      return false;
+    uint64_t value = 0;
+    const int read = tools::read_varint(data.begin() + 1, data.end(), value);
+    if (read <= 0 || (size_t)read != data.size() - 1 || value >= miner_tx.vout.size())
+      return false;
+    // (one way to write an index only)
+    if (tools::get_varint_data(value) != data.substr(1))
+      return false;
+    index = value;
+    return true;
+  }
+  //---------------------------------------------------------------
+  rct::key get_stake_tax_output_mask(uint64_t height)
+  {
+    // (changing this text changes the rules of the chain)
+    static const char text[] = "Rapd proof of stake: stake tax output mask";
+    unsigned char data[sizeof(text) - 1 + 8];
+    memcpy(data, text, sizeof(text) - 1);
+    for (size_t i = 0; i < 8; ++i)
+      data[sizeof(text) - 1 + i] = (unsigned char)((height >> (8 * i)) & 0xff);
+    crypto::secret_key mask;
+    crypto::hash_to_scalar(data, sizeof(data), mask);
+    return rct::sk2rct(mask);
+  }
+  //---------------------------------------------------------------
+  rct::key get_stake_tax_output_commitment(uint64_t height, uint64_t amount)
+  {
+    return rct::commit(amount, get_stake_tax_output_mask(height));
+  }
+  //---------------------------------------------------------------
   bool remove_field_from_tx_extra(std::vector<uint8_t>& tx_extra, const std::type_info &type)
   {
     if (tx_extra.empty())

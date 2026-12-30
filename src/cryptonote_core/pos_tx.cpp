@@ -236,7 +236,7 @@ namespace cryptonote
     return key;
   }
   //---------------------------------------------------------------
-  bool construct_pos_miner_tx(uint64_t height, const crypto::hash &prev_id, const std::vector<pos::withdrawal> &withdrawals, uint64_t fee_amount, const pos::withdrawal_address &fee_address, transaction &tx)
+  bool construct_pos_miner_tx(uint64_t height, const crypto::hash &prev_id, const pos::block_payouts &payouts, const pos::withdrawal_address &mother_address, uint64_t fee_amount, const pos::withdrawal_address &fee_address, transaction &tx)
   {
     tx.set_null();
     tx.version = 2;
@@ -268,8 +268,27 @@ namespace cryptonote
       return true;
     };
 
-    for (const pos::withdrawal &w: withdrawals)
+    for (const pos::withdrawal &w: payouts.withdrawals)
       CHECK_AND_ASSERT_MES(add_output(w.address, w.amount), false, "failed to make the output of payout " << w.index << " to validator " << w.validator_index);
+    if (payouts.stake_tax > 0)
+    {
+      // a mother output, whose commitment has the public mask of this height
+      txout_to_key target;
+      try
+      {
+        target.key = get_mother_output_key(get_stake_tax_output_commitment(height, payouts.stake_tax), mother_address.spend);
+      }
+      catch (const std::exception &e)
+      {
+        LOG_ERROR("failed to make the output with the tax on the coins at stake: " << e.what());
+        return false;
+      }
+      CHECK_AND_ASSERT_MES(add_stake_tax_output_mark(tx, tx.vout.size()), false, "failed to name the output with the tax on the coins at stake");
+      tx_out out;
+      out.amount = payouts.stake_tax;
+      out.target = target;
+      tx.vout.push_back(out);
+    }
     if (fee_amount > 0)
       CHECK_AND_ASSERT_MES(add_output(fee_address, fee_amount), false, "failed to make the fee output of a proof of stake miner transaction");
 

@@ -66,7 +66,7 @@ void BlockchainDB::init_options(boost::program_options::options_description& des
   command_line::add_arg(desc, arg_db_salvage);
 }
 
-void BlockchainDB::add_transaction(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash* tx_hash_ptr, const crypto::hash* tx_prunable_hash_ptr)
+void BlockchainDB::add_transaction(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash* tx_hash_ptr, const crypto::hash* tx_prunable_hash_ptr, const std::pair<size_t, rct::key>* miner_commitment)
 {
   bool miner_tx = false;
   crypto::hash tx_hash, tx_prunable_hash;
@@ -116,10 +116,11 @@ void BlockchainDB::add_transaction(const crypto::hash& blk_hash, const transacti
   {
     // miner v2 txes have their coinbase output in one single out to save space,
     // and we store them as rct outputs with an identity mask
+    // (but for the one output that comes with a commitment of its own)
     if (miner_tx && tx.version == 2)
     {
       cryptonote::tx_out vout = tx.vout[i];
-      rct::key commitment = rct::zeroCommitVartime(vout.amount);
+      rct::key commitment = miner_commitment && miner_commitment->first == i ? miner_commitment->second : rct::zeroCommitVartime(vout.amount);
       vout.amount = 0;
       amount_output_indices[i] = add_output(tx_hash, vout, i, tx.unlock_time,
         &commitment);
@@ -158,7 +159,14 @@ uint64_t BlockchainDB::add_block( const block& blk
   time1 = epee::misc_utils::get_tick_count();
 
   uint64_t num_rct_outs = 0;
-  add_transaction(blk_hash, blk.miner_tx);
+  // A proof of stake block's output with the tax on the coins at stake has the commitment of a public mask made from
+  // the block's height (cryptonote_format_utils.h), every other miner output the one of the identity mask.
+  std::pair<size_t, rct::key> stake_tax_commitment;
+  const bool stake_tax_output = blk.major_version >= HF_VERSION_ETH_POS && blk.miner_tx.version == 2
+      && get_stake_tax_output_index(blk.miner_tx, stake_tax_commitment.first);
+  if (stake_tax_output)
+    stake_tax_commitment.second = get_stake_tax_output_commitment(prev_height, blk.miner_tx.vout[stake_tax_commitment.first].amount);
+  add_transaction(blk_hash, blk.miner_tx, NULL, NULL, stake_tax_output ? &stake_tax_commitment : NULL);
   if (blk.miner_tx.version == 2)
     num_rct_outs += blk.miner_tx.vout.size();
   int tx_i = 0;

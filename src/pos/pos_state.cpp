@@ -38,6 +38,7 @@
 #include <iterator>
 #include <openssl/sha.h>
 #include "pos_state.h"
+#include "pos_tax.h"
 
 #ifdef __SIZEOF_INT128__
 typedef unsigned __int128 u128;
@@ -79,11 +80,6 @@ namespace pos
       return (flags >> flag_index) & 1;
     }
 
-    void increase_balance(state &s, uint64_t index, uint64_t delta)
-    {
-      s.balances[index] += delta;
-    }
-
     // (a balance that has less than delta loses its fraction of an atomic unit as well)
     void decrease_balance(state &s, uint64_t index, uint64_t delta)
     {
@@ -92,31 +88,40 @@ namespace pos
       s.balances[index] = s.balances[index] > delta ? s.balances[index] - delta : 0;
     }
 
-    // Credits newly made coins. Not in Ethereum, which has no supply limit: a reward that would
-    // lift the count of coins issued above the limit is cut down to what is left below it.
-    void pay_reward(state &s, uint64_t index, uint64_t amount, const config &c)
-    {
-      const uint64_t issued = s.genesis_supply + s.rewards_paid;
-      const uint64_t room = issued >= c.max_supply ? 0 : c.max_supply - issued;
-      if (amount > room)
-        amount = room;
-      s.balances[index] += amount;
-      s.rewards_paid += amount;
-    }
-
-    uint64_t saturate64(const u128 &v)
-    {
-      return v > (u128)UINT64_MAX ? UINT64_MAX : low64(v);
-    }
-
-    // Credits an exact reward, in units of 1 / fraction_denominator(): the whole atomic units
-    // through pay_reward, the rest to the balance's fraction.
-    void pay_exact_reward(state &s, uint64_t index, const u128 &units, const config &c)
+    // Credits coins that are no reward, in units of 1 / fraction_denominator().
+    void increase_balance_exact(state &s, uint64_t index, const u128 &units, const config &c)
     {
       const uint64_t d = c.fraction_denominator();
       const u128 total = (u128)s.balance_fractions[index] + units;
-      s.balance_fractions[index] = low64(total % d);
-      pay_reward(s, index, saturate64(total / d), c);
+      const u128 whole = total / d;
+      s.balances[index] += low64(whole);
+      s.balance_fractions[index] = low64(total - whole * d);
+    }
+
+    // Credits newly made coins, in units of 1 / fraction_denominator(), and counts them: rewards_paid
+    // and rewards_paid_fraction hold the exact sum of all rewards. (The count has its own fraction: a
+    // balance's fraction is also what a penalty or the network tax has left of an atomic unit, so
+    // the atomic units that rewards make whole there are not the rewards.) Not in Ethereum, which
+    // has no supply limit: a reward that would lift the count of coins issued above the limit is
+    // cut down to what is left below it.
+    void pay_exact_reward(state &s, uint64_t index, u128 units, const config &c)
+    {
+      const uint64_t d = c.fraction_denominator();
+      const uint64_t issued = s.genesis_supply + s.rewards_paid;
+      const u128 room = issued >= c.max_supply ? (u128)0 : (u128)(c.max_supply - issued) * d - s.rewards_paid_fraction;
+      if (units > room)
+        units = room;
+      const u128 counted = (u128)s.rewards_paid_fraction + units;
+      const u128 whole = counted / d;
+      s.rewards_paid += low64(whole);
+      s.rewards_paid_fraction = low64(counted - whole * d);
+      increase_balance_exact(s, index, units, c);
+    }
+
+    // the same for a whole number of atomic units
+    void pay_reward(state &s, uint64_t index, uint64_t amount, const config &c)
+    {
+      pay_exact_reward(s, index, (u128)amount * c.fraction_denominator(), c);
     }
 
     // Takes an exact penalty, in units of 1 / fraction_denominator(), from the balance and its
@@ -128,6 +133,24 @@ namespace pos
       const u128 left = held > units ? held - units : 0;
       s.balances[index] = low64(left / d);
       s.balance_fractions[index] = low64(left % d);
+    }
+
+    // floor(v * keep / 2^64) for v below 2^116: what the network tax leaves of an amount of which it keeps the
+    // share keep / 2^64. The two halves of v apart: the product has more than 128 bits.
+    u128 keep_share(const u128 &v, uint64_t keep)
+    {
+      return (v >> 64) * keep + (((v & UINT64_MAX) * keep) >> 64);
+    }
+
+    // What the coins at stake have paid of the network tax, in units of 1 / fraction_denominator(): owed to the
+    // mother wallet until a block pays it out.
+    void add_stake_tax(state &s, const u128 &units, const config &c)
+    {
+      const uint64_t d = c.fraction_denominator();
+      const u128 owed = (u128)s.stake_tax * d + s.stake_tax_fraction + units;
+      const u128 whole = owed / d;
+      s.stake_tax = low64(whole);
+      s.stake_tax_fraction = low64(owed - whole * d);
     }
 
     // a * 3 >= b * 2
@@ -632,6 +655,11 @@ namespace pos
     return withdrawals;
   }
 
+  uint64_t get_expected_stake_tax_payout(const state &s, const config &c)
+  {
+    return s.stake_tax >= c.min_partial_withdrawal ? s.stake_tax : 0;
+  }
+
   //---------------------------------------------------------------------------
   crypto::hash state::root() const
   {
@@ -664,6 +692,8 @@ namespace pos
     for (uint64_t f: s.balance_fractions)
       if (f >= d)
         return false;
+    if (s.stake_tax_fraction >= d || s.rewards_paid_fraction >= d)
+      return false;
     if (s.block_roots.size() != c.slots_per_historical_root || s.randao_mixes.size() != c.epochs_per_historical_vector)
       return false;
     for (size_t i = 0; i < s.slashings.size(); ++i)
@@ -904,7 +934,11 @@ namespace pos
       for (size_t index = 0; index < n; ++index)
       {
         const validator &v = s.validators()[index];
-        if (v.activation_eligibility_epoch == FAR_FUTURE_EPOCH && v.effective_balance >= c.min_activation_balance)
+        // Ethereum asks for an effective balance of a full stake here. The network tax takes a little of a balance
+        // in every epoch that it waits, so the coins of a full stake that were deposited in two parts, or that waited
+        // long for their turn, are a little less than a full stake when they are all there, and a step less in
+        // effective balance: such a validator would wait for good. What counts is what was deposited.
+        if (v.activation_eligibility_epoch == FAR_FUTURE_EPOCH && v.staked >= c.min_activation_balance)
         {
           // is_eligible_for_activation_queue
           s.validators_mut()[index].activation_eligibility_epoch = current_epoch + 1;
@@ -945,16 +979,21 @@ namespace pos
       }
     }
 
-    void add_validator_to_registry(state &s, const bls_public_key &pubkey, const withdrawal_address &withdrawal, uint64_t amount, const config &c)
+    // `credited` is what the network tax of the deposit's waiting time has left of `amount`, in units of
+    // 1 / fraction_denominator(). The staked amount and the effective balance are those of the deposit: a balance
+    // that is a little below its effective balance keeps that (process_effective_balance_updates).
+    void add_validator_to_registry(state &s, const bls_public_key &pubkey, const withdrawal_address &withdrawal, uint64_t amount, const u128 &credited, const config &c)
     {
+      const uint64_t d = c.fraction_denominator();
       validator v;
       v.pubkey = pubkey;
       v.withdrawal = withdrawal;
       v.staked = std::min(amount, c.max_effective_balance);
       v.effective_balance = std::min(amount - amount % c.effective_balance_increment, v.max_effective_balance(c));
       s.validators_mut().push_back(v);
-      s.balances.push_back(amount);
-      s.balance_fractions.push_back(0);
+      const u128 whole = credited / d;
+      s.balances.push_back(low64(whole));
+      s.balance_fractions.push_back(low64(credited - whole * d));
       s.previous_epoch_participation.push_back(0);
       s.current_epoch_participation.push_back(0);
       s.inactivity_scores.push_back(0);
@@ -980,8 +1019,15 @@ namespace pos
       }
     };
 
-    void apply_deposit(state &s, pubkey_index &registry, const bls_public_key &pubkey, const withdrawal_address &withdrawal, uint64_t amount, const bls_signature &signature, const config &c)
+    // Not in Ethereum: `waited_seconds`, the time from the slot of the deposit's block to the end of the epoch that
+    // credits it. The coins pay the network tax for it as an output of that age does (pos_tax.h), to the mother
+    // wallet (add_stake_tax): the balance gets what is left, the staked amount is the deposit. (A deposit that makes
+    // no validator, its signature being none, is lost as it was: there is nothing to tax.)
+    void apply_deposit(state &s, pubkey_index &registry, const bls_public_key &pubkey, const withdrawal_address &withdrawal, uint64_t amount, const bls_signature &signature, uint64_t waited_seconds, const config &c)
     {
+      const u128 deposited = (u128)amount * c.fraction_denominator();
+      const tax_factor factor = tax_factor_after(waited_seconds, c.tax_rate_per_trillion);
+      const u128 credited = factor < TAX_FACTOR_ONE ? keep_share(deposited, (uint64_t)factor) : deposited;
       uint64_t index;
       if (!registry.find(pubkey, index))
       {
@@ -991,16 +1037,18 @@ namespace pos
         d.withdrawal = withdrawal;
         d.amount = amount;
         d.signature = signature;
-        if (is_valid_deposit_signature(d, c))
-          add_validator_to_registry(s, pubkey, withdrawal, amount, c);
+        if (!is_valid_deposit_signature(d, c))
+          return;
+        add_validator_to_registry(s, pubkey, withdrawal, amount, credited, c);
       }
       else
       {
-        increase_balance(s, index, amount);
+        increase_balance_exact(s, index, credited, c);
         // not in Ethereum: the deposit adds to the staked amount that rewards are paid on
         validator &v = s.validators_mut()[index];
         v.staked = c.max_effective_balance - v.staked < amount ? c.max_effective_balance : v.staked + amount;
       }
+      add_stake_tax(s, deposited - credited, c);
     }
 
     void process_pending_deposits(state &s, const config &c)
@@ -1017,6 +1065,11 @@ namespace pos
       std::vector<pending_deposit> deposits_to_postpone;
       bool is_churn_limit_reached = false;
       const uint64_t finalized_slot = c.start_slot_at_epoch(s.finalized_checkpoint.epoch);
+      // (not in Ethereum) a deposit has waited from the slot of its block to the end of this epoch
+      const uint64_t epoch_end_slot = c.start_slot_at_epoch(next_epoch);
+      const auto waited = [&c, epoch_end_slot](const pending_deposit &deposit) {
+        return epoch_end_slot > deposit.slot ? (epoch_end_slot - deposit.slot) * c.seconds_per_slot : 0;
+      };
       pubkey_index registry(s);
 
       for (const pending_deposit &deposit: s.pending_deposits)
@@ -1042,7 +1095,7 @@ namespace pos
         if (is_validator_withdrawn)
         {
           // Deposited balance will never become active. Increase balance but do not consume churn
-          apply_deposit(s, registry, deposit.pubkey, deposit.withdrawal, deposit.amount, deposit.signature, c);
+          apply_deposit(s, registry, deposit.pubkey, deposit.withdrawal, deposit.amount, deposit.signature, waited(deposit), c);
         }
         else if (is_validator_exited)
         {
@@ -1057,7 +1110,7 @@ namespace pos
             break;
           // Consume churn and apply deposit.
           processed_amount += deposit.amount;
-          apply_deposit(s, registry, deposit.pubkey, deposit.withdrawal, deposit.amount, deposit.signature, c);
+          apply_deposit(s, registry, deposit.pubkey, deposit.withdrawal, deposit.amount, deposit.signature, waited(deposit), c);
         }
 
         // Regardless of how the deposit was handled, we move on in the queue.
@@ -1086,9 +1139,16 @@ namespace pos
       {
         const validator &v = s.validators()[index];
         const uint64_t balance = s.balances[index];
-        if (balance + downward_threshold < v.effective_balance || v.effective_balance + upward_threshold < balance)
+        // Not in Ethereum: a stake counts in full again as soon as the balance covers it. By the rule above a
+        // balance has to climb a step and a quarter over the stake that counts, which it cannot do at the top:
+        // what it holds above the stake is paid out long before. And with the network tax a balance can lie a
+        // little under the stake through no fault of the validator: a stake that came in several deposits, or
+        // a deposit that waited long for its turn.
+        const uint64_t ceiling = v.max_effective_balance(c);
+        if (balance + downward_threshold < v.effective_balance || v.effective_balance + upward_threshold < balance
+            || (v.effective_balance < ceiling && balance >= ceiling))
         {
-          const uint64_t effective_balance = std::min(balance - balance % c.effective_balance_increment, v.max_effective_balance(c));
+          const uint64_t effective_balance = std::min(balance - balance % c.effective_balance_increment, ceiling);
           if (effective_balance != v.effective_balance)
             s.validators_mut()[index].effective_balance = effective_balance;
         }
@@ -1164,12 +1224,44 @@ namespace pos
     weigh_justification_and_finalization(s, total_active_balance, previous_target_balance, current_target_balance, c);
   }
 
+  // Not in Ethereum: the network tax on the coins at stake. A balance loses in an epoch what an output loses in the
+  // seconds of an epoch, and the mother wallet gets it (get_expected_stake_tax_payout). The balance and its fraction
+  // of an atomic unit are taxed as one number and what is left is rounded down to a unit of the fraction, so a balance
+  // pays at most one such unit an epoch more than the exact share, and nothing is lost between the balances and
+  // what the mother wallet is owed.
+  void process_stake_tax(state &s, const config &c)
+  {
+    const tax_factor factor = tax_factor_after(c.seconds_per_epoch(), c.tax_rate_per_trillion);
+    if (factor >= TAX_FACTOR_ONE)
+      return;                                           // no tax
+    const uint64_t keep = (uint64_t)factor;             // the share that is left, in units of 2^-64
+    const uint64_t d = c.fraction_denominator();
+    u128 taken = 0;
+    const size_t n = s.balances.size();
+    for (size_t index = 0; index < n; ++index)
+    {
+      // (below 2^116: a balance has 64 bits and the unit of the fractions is below 2^52, see check_config)
+      const u128 held = (u128)s.balances[index] * d + s.balance_fractions[index];
+      if (held == 0)
+        continue;
+      const u128 left = keep_share(held, keep);
+      const u128 whole = left / d;
+      s.balances[index] = low64(whole);
+      s.balance_fractions[index] = low64(left - whole * d);
+      taken += held - left;
+    }
+    add_stake_tax(s, taken, c);
+  }
+
   // Ethereum's epoch processing without the steps for its execution layer votes, consolidations,
-  // historical summaries and sync committees.
+  // historical summaries and sync committees, and with the network tax on the coins at stake. The
+  // tax comes before the rewards: it is for the epoch that the balances were at stake, the
+  // rewards are credited at its end.
   void process_epoch(state &s, const config &c, bool draw_proposers)
   {
     process_justification_and_finalization(s, c);
     process_inactivity_updates(s, c);
+    process_stake_tax(s, c);
     process_rewards_and_penalties(s, c);
     process_registry_updates(s, c);
     process_slashings(s, c);
@@ -1269,8 +1361,12 @@ namespace pos
       return true;
     }
 
-    void process_withdrawals(state &s, const config &c, std::vector<withdrawal> *out)
+    void process_withdrawals(state &s, const config &c, block_payouts *out)
     {
+      // Not in Ethereum: the tax that the coins at stake have paid leaves the state for the mother wallet
+      const uint64_t stake_tax = get_expected_stake_tax_payout(s, c);
+      s.stake_tax -= stake_tax;
+      s.stake_tax_paid += stake_tax;
       const std::vector<withdrawal> expected = get_expected_withdrawals(s, c);
       // apply_withdrawals
       for (const withdrawal &w: expected)
@@ -1294,7 +1390,10 @@ namespace pos
         }
       }
       if (out)
-        *out = expected;
+      {
+        out->withdrawals = expected;
+        out->stake_tax = stake_tax;
+      }
     }
 
     bool process_randao(state &s, const block_info &b, const config &c, bool verify, std::string &err)
@@ -1558,7 +1657,7 @@ namespace pos
 
   // Ethereum's block processing without the execution payload, the votes on the old chain's
   // deposits, the sync committee's signature and the requests that come from its contracts.
-  bool process_block(state &s, const block_info &b, const config &c, bool verify, std::vector<withdrawal> *withdrawals, std::string &err)
+  bool process_block(state &s, const block_info &b, const config &c, bool verify, block_payouts *payouts, std::string &err)
   {
     POS_CHECK(b.body != NULL, "the block has no proof of stake part");
     const block_body &body = *b.body;
@@ -1566,7 +1665,7 @@ namespace pos
     {
       if (!process_block_header(s, b, c, err))
         return false;
-      process_withdrawals(s, c, withdrawals);
+      process_withdrawals(s, c, payouts);
       if (!process_randao(s, b, c, verify, err))
         return false;
 
@@ -1609,7 +1708,7 @@ namespace pos
     return true;
   }
 
-  bool state_transition(state &s, const block_info &b, const config &c, bool verify, std::vector<withdrawal> *withdrawals, std::string &err)
+  bool state_transition(state &s, const block_info &b, const config &c, bool verify, block_payouts *payouts, std::string &err)
   {
     // Process slots (including those with no blocks) since block
     if (!process_slots(s, b.slot, c, err))
@@ -1625,7 +1724,7 @@ namespace pos
       POS_CHECK(bls::verify(s.validators()[b.proposer_index].pubkey, block_signing_root(proposal, c, s.genesis_root), b.signature), "bad block signature");
     }
     // Process block
-    if (!process_block(s, b, c, verify, withdrawals, err))
+    if (!process_block(s, b, c, verify, payouts, err))
       return false;
     // Verify state root
     if (verify)
@@ -1650,8 +1749,9 @@ namespace pos
     uint64_t apply_genesis_deposits(state &s, const std::vector<deposit> &deposits, const config &c)
     {
       pubkey_index registry(s);
+      // (the tax starts with proof of stake: these deposits have not waited under it)
       for (const deposit &d: deposits)
-        apply_deposit(s, registry, d.pubkey, d.withdrawal, d.amount, d.signature, c);
+        apply_deposit(s, registry, d.pubkey, d.withdrawal, d.amount, d.signature, 0, c);
       uint64_t active = 0;
       std::vector<validator> &validators = s.validators_mut();
       for (size_t index = 0; index < validators.size(); ++index)

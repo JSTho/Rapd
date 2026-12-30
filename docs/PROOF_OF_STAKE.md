@@ -2,8 +2,10 @@
 
 Rapd can replace the delegated proof of stake that it inherited from upstream with a proof of stake
 that follows Ethereum's consensus rules: validators stake coins, take turns in proposing blocks,
-vote on the chain every epoch, and are penalised or slashed for breaking the rules. One thing is
-not Ethereum's: the reward. A validator that does all its duties earns twice its stake per year.
+vote on the chain every epoch, and are penalised or slashed for breaking the rules. Two things are
+not Ethereum's: the reward, and the network tax. A validator that does all its duties earns twice
+its stake per year, and coins at stake pay the network tax as coins in wallets do (see "No fees:
+the network tax").
 
 This file describes what the code does. The rules were ported from the Ethereum consensus
 specification v1.7.2 (the Fulu rules), with BLS signatures from the `blst` library
@@ -74,26 +76,40 @@ trusted daemon.
    file's path must not hold one.) Whoever reads it can get the validator slashed, but cannot take the
    stake: the stake is only ever paid out to the wallet that made the first deposit. Keep a copy of
    the file where no node uses it. Without its key a validator does no duties, cannot be told to
-   leave and gets no more stake. It loses its balance bit by bit, and only when 5 coins are left
-   is it made to leave and paid out: a stake of 10 coins gets there in half a year, one of 100
-   coins in less than two and a half years. A stake that is too small for the validator to start
-   (see 2.) stays where it is for good.
+   leave and gets no more stake. It loses its balance bit by bit, to the penalties for the votes
+   that it misses and to the network tax, and only when 5 coins are left is it made to leave and
+   paid out: a stake of 10 coins gets there in a little under six months, one of 100 coins in
+   a little more than two years. A stake that is too small for the validator to start (see 2.)
+   stays where it is for good, and pays the network tax there.
 2. Stake: `stake <amount> <key_file>`. This sends a private transaction to the stake address
    with the validator's public key, the wallet's main address as the payout address, and
    a signature of the validator key. The wallet shows the fee (once proof of stake has started:
    the network tax, see "No fees: the network tax") and asks before it sends.
-   - The smallest deposit is 1 coin. A validator becomes active once 10 coins are staked. More
+   - The smallest deposit is 1 coin. A validator becomes active once its deposits add up to
+     10 coins. More
      deposits add to the stake, up to 100 coins per validator. Stake counts in whole steps of
      0.3125 coins (a 32nd of a full stake): of a stake of 11 coins, 10.9375 count, of one of
      11.25 coins all of it. What does not fill a step stays in the balance, and is paid out
      when the validator leaves. A further deposit starts to count when the balance is more than
      0.390625 coins (one and a quarter steps) above the stake that counts so far.
+   - A balance that falls more than 0.078125 coins (a quarter of a step) below the stake that
+     counts makes the stake count less: only the whole steps of the balance count then. The
+     stake counts in full again as soon as the balance covers its whole steps. (This is not
+     Ethereum's rule, by which the balance would have to be a step and a quarter above: at the
+     top it never is, because what it holds above the stake is paid out.)
+   - The balance pays the network tax from the first deposit on, and a deposit pays it for the
+     time that it waits (3.). So a stake that comes in several deposits, or that has waited more
+     than 27 days for its turn, holds a little less than was deposited when it is all there, and
+     counts one step less at first. The validator starts all the same, and its rewards fill
+     the balance up: until the balance is back at the stake nothing is paid out, and from then
+     on the stake counts in full.
    - The payout address is fixed by the first deposit and cannot be changed.
    - Coins sent to the stake address in any other way are lost.
 3. Wait. A deposit counts once its block is final; the validator then waits for its turn to
    become active (one full stake may join per epoch; more once all stake together is above
    655,360 coins, up to two from 1,310,720 coins on) and starts five epochs later. With no queue this takes about ten epochs,
-   five minutes. `validator_status [<key_file>]` shows where it
+   five minutes. While it waits a deposit pays the network tax: what is credited is what an
+   output of that age would be worth. `validator_status [<key_file>]` shows where it
    stands: `deposited`, `pending`, `active`, `exiting`, `exited`, `withdrawn`, with `slashed`
    added where it applies.
 
@@ -205,6 +221,11 @@ takes about an hour for every year of the chain.
   paid out to the payout address once it is at least 0.05 coins, about a day's reward of a
   full stake, so rewards do not compound.
   Payouts are outputs of a block's miner transaction and unlock like any miner output.
+- The balance pays the network tax (see "No fees: the network tax"): at the end of every epoch
+  it loses what an output loses in 32 seconds, 1.07 atomic units for 10 coins, against the 20.28
+  that a validator with that stake earns in the epoch. The tax comes out of the balance before
+  rewards are paid out, so the stake stays whole and the payouts are that much smaller: over a
+  year a validator that does all its duties is paid out about 1.9 times its stake.
 - Proof of stake blocks carry no block subsidy, and their transactions pay no fees (see "No fees:
   the network tax"). A block above 300 kB is invalid: it would have to pay out of its fees the
   penalty that blocks above the median weight have always paid (the median of the last 100
@@ -230,12 +251,36 @@ when it is spent, to the mother wallet:
   is kept is a 64-bit fraction made by squaring, rounded down at each step (`pos/pos_tax.cpp`); a
   transaction's outputs other than the tax get `floor(sum of amount x share / 2^64)` of its inputs,
   and its last output, the tax, gets the rest.
-- Coins at stake are in no wallet and pay nothing until they are paid out; a payout counts from
-  its block like any output.
+- Coins at stake pay the tax as well. At the end of every epoch the balance of every validator,
+  active or not, keeps `(1 - 0.000000003359)^32` of what it holds, the share that an output
+  keeps in the 32 seconds of an epoch; balances are counted to a fraction of an atomic unit (in
+  units of 1/113,102,438,400 of one), and what is left is rounded down to such a unit. A deposit
+  that waits for its turn pays when it is credited: the balance gets what an output would be
+  worth after the time from the slot of the deposit's block to the end of the epoch that credits
+  it. (A deposit with a wrong signature for a new validator is lost as before, and nothing of it
+  is tax.) A payout counts from its block like any output; for the seconds between the end of
+  the last epoch and the block that pays out, fewer than 32, the coins pay nothing.
+- What the stakes pay is owed to the mother wallet by the validators' state (`stake_tax` in
+  `get_pos_info`). The first block after it has gathered to 0.05 coins (`min_stake_tax_payout`,
+  the amount from which a validator's rewards are paid out too) pays out all whole atomic units
+  of it, with one more output of its miner transaction, after the payouts to validators. With
+  5 validators of 10 coins that is every 9,300 epochs (three and a half days), with 1,000 of
+  them every 47 epochs (25 minutes), and from about 47,000 full stakes on in the first block of
+  every epoch. This output has the tax-free form described next, like the tax of a transaction.
 - The tax is the last output of every transaction, in a form that only the mother wallet can
   spend and that anyone can recognise from the output's key and commitment (the key is made from
   the commitment and the mother wallet's spend key). The mother wallet's own outputs of that form,
   including its change, pay no tax. What other wallets send it pays the tax like any payment.
+- The output with the tax on the coins at stake has that form too. The commitment of a miner
+  transaction's output is made of its amount alone, so two such outputs of one amount would have
+  the same key and only one could be spent. This one output's commitment is therefore made with
+  a public mask of its block's height, `H_s("Rapd proof of stake: stake tax output mask" || height)`
+  (the height as 8 bytes, lowest first), in place of the mask 1 of other miner outputs: the
+  commitment is `mask x G + amount x H`. The miner transaction's extra names the output, with a
+  nonce field of the byte `0x54` and the output's index, and a node stores that commitment with
+  the output, for the ring signatures that it is a member of. This holds for the blocks of proof
+  of stake only: the miner transaction of an older block can hold the same bytes, and its outputs
+  keep the mask 1.
 - The network checks this with a new kind of ring signature (`RCTTypeTax`, type 4): for every
   ring member the rules know the share that its age leaves, and the signature proves, without
   telling which member is spent, that the outputs other than the tax add up to that share of the
@@ -295,16 +340,17 @@ its tax is lost, not kept by the sender.
 it has been active for 3,072 epochs (27 hours). It keeps its duties until its exit epoch (five
 epochs later or more, as one full stake may leave per epoch, up to two as all stake together
 grows), and its balance is paid out to the payout address 3,072 epochs (27 hours) after that.
+The balance pays the network tax until it is paid out.
 
 If every validator leaves, no block can be made any more. Where the deposit of a new validator
 is in a block already, the chain stands still until that validator becomes active and goes on
 with its blocks. Where there is none, the chain stops for good.
 
-## Daemon RPC (JSON RPC, version 2.16)
+## Daemon RPC (JSON RPC, version 2.17)
 
 | Method | |
 |---|---|
-| `get_pos_info` | whether proof of stake is on and has started, the rules (with the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block |
+| `get_pos_info` | whether proof of stake is on and has started, the rules (with the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`) |
 | `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout |
 | `submit_pos_exit` | hands in a signed exit (`validator_index`, `epoch`, `signature`) |
 

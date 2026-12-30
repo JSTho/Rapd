@@ -51,7 +51,16 @@
 //  - the coin amounts: a full stake is 10 coins where Ethereum has 32 ETH, the smallest deposit
 //    1 coin, the largest stake 100 coins, and a validator is made to leave at 5 coins;
 //  - one committee per slot. Ethereum splits the validators of a slot into up to 64 committees to
-//    spread the load of its gossip network, which Rapd does not have.
+//    spread the load of its gossip network, which Rapd does not have;
+//  - the network tax (pos_tax.h). Coins at stake pay it as coins in wallets do: at the end of
+//    every epoch each balance loses what an output loses in the seconds of an epoch, and a deposit
+//    loses, when it is credited, what an output loses in the time that the deposit has waited. The
+//    mother wallet gets it with a block's miner transaction once it is worth an output. A validator
+//    takes its turn to become active when its deposits add up to a full stake, whatever the tax has
+//    left of them by then;
+//  - a stake counts in full again as soon as the balance covers it. By Ethereum's rule a balance has
+//    to be a step and a quarter above the stake that counts before more of it counts, which a
+//    balance at the top never is, as what it holds above the stake is paid out.
 
 namespace pos
 {

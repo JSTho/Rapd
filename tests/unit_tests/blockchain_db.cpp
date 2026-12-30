@@ -42,6 +42,9 @@
 #include "blockchain_db/blockchain_db.h"
 #include "blockchain_db/lmdb/db_lmdb.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
+#include "cryptonote_basic/account.h"
+#include "cryptonote_core/pos_tx.h"
+#include "ringct/rctOps.h"
 
 using namespace cryptonote;
 using epee::string_tools::pod_to_hex;
@@ -324,6 +327,132 @@ TYPED_TEST(BlockchainDBTest, AddBlock)
 
     ASSERT_HASH_EQ(h, get_transaction_hash(tx));
   }
+}
+
+// The output with the tax on the coins at stake in the miner transaction of a proof of stake block is stored with the
+// commitment of the public mask of the block's height, which its key is made from. Every other miner output, and that
+// output in a block of an older version, is stored with the commitment of the identity mask.
+TYPED_TEST(BlockchainDBTest, TheStakeTaxOutputIsStoredWithItsOwnCommitment)
+{
+  boost::filesystem::path tempPath = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+  std::string dirPath = tempPath.string();
+
+  this->set_prefix(dirPath);
+  ASSERT_NO_THROW(this->m_db->open(dirPath));
+  this->get_filenames();
+  this->init_hard_fork();
+  ASSERT_NO_THROW(this->m_db->add_block(this->m_blocks[0], t_sizes[0], t_diffs[0], t_coins[0], this->m_txs[0]));
+  ASSERT_NO_THROW(this->m_db->add_block(this->m_blocks[1], t_sizes[1], t_diffs[1], t_coins[1], this->m_txs[1]));
+
+  account_public_address mother_address;
+  ASSERT_TRUE(get_pos_mother_address(TESTNET, mother_address));
+  const pos::withdrawal_address mother{mother_address.m_spend_public_key, mother_address.m_view_public_key};
+  account_base validator;
+  validator.generate();
+  const account_public_address &validator_address = validator.get_keys().m_account_address;
+  // a payout of the same amount as the tax
+  pos::block_payouts payouts;
+  pos::withdrawal w;
+  w.index = 0;
+  w.validator_index = 3;
+  w.address = pos::withdrawal_address{validator_address.m_spend_public_key, validator_address.m_view_public_key};
+  w.amount = 50007;
+  payouts.withdrawals.push_back(w);
+  payouts.stake_tax = 50007;
+
+  const auto make_block = [&](uint8_t version, uint64_t height, const crypto::hash &prev, const pos::block_payouts &paid, block &b) {
+    b = block();
+    b.major_version = version;
+    b.minor_version = version;
+    b.timestamp = 1000 + height;
+    b.prev_id = prev;
+    b.nonce = 0;
+    b.pos_slot = height;
+    b.pos_proposer_index = 0;
+    b.pos_state_root = crypto::null_hash;
+    return construct_pos_miner_tx(height, prev, paid, mother, 0, mother, b.miner_tx);
+  };
+  const auto stored = [this](uint64_t index) { return this->m_db->get_output_key(0, index); };
+
+  // a proof of stake block at height 2
+  uint64_t outs = this->m_db->get_num_outputs(0);
+  block pos_block;
+  ASSERT_TRUE(make_block(HF_VERSION_ETH_POS, 2, get_block_hash(this->m_blocks[1]), payouts, pos_block));
+  ASSERT_EQ(pos_block.miner_tx.vout.size(), 2u);
+  ASSERT_NO_THROW(this->m_db->add_block(pos_block, 1000, t_diffs[1], t_coins[1], std::vector<transaction>()));
+  ASSERT_EQ(this->m_db->height(), 3u);
+  ASSERT_EQ(this->m_db->get_num_outputs(0), outs + 2);
+  const rct::key own = get_stake_tax_output_commitment(2, 50007);
+  ASSERT_FALSE(own == rct::zeroCommitVartime(50007));
+  ASSERT_TRUE(stored(outs).commitment == rct::zeroCommitVartime(50007));
+  ASSERT_TRUE(stored(outs + 1).commitment == own);
+  ASSERT_TRUE(stored(outs).pubkey == boost::get<txout_to_key>(pos_block.miner_tx.vout[0].target).key);
+  ASSERT_TRUE(stored(outs + 1).pubkey == boost::get<txout_to_key>(pos_block.miner_tx.vout[1].target).key);
+  ASSERT_EQ(stored(outs + 1).height, 2u);
+  ASSERT_TRUE(is_mother_output(stored(outs + 1).pubkey, stored(outs + 1).commitment, mother_address.m_spend_public_key));
+  ASSERT_FALSE(is_mother_output(stored(outs).pubkey, stored(outs).commitment, mother_address.m_spend_public_key));
+  {
+    // read together, as the rings of a transaction are
+    std::vector<output_data_t> outputs;
+    const std::vector<uint64_t> amounts{0, 0}, offsets{outs, outs + 1};
+    this->m_db->get_output_key(epee::span<const uint64_t>(amounts.data(), amounts.size()), offsets, outputs);
+    ASSERT_EQ(outputs.size(), 2u);
+    ASSERT_TRUE(outputs[0].commitment == rct::zeroCommitVartime(50007));
+    ASSERT_TRUE(outputs[1].commitment == own);
+  }
+
+  // the next block's has the mask of its height: the same amount, another commitment and another key
+  outs += 2;
+  block next_block;
+  ASSERT_TRUE(make_block(HF_VERSION_ETH_POS, 3, get_block_hash(pos_block), payouts, next_block));
+  ASSERT_NO_THROW(this->m_db->add_block(next_block, 1000, t_diffs[1], t_coins[1], std::vector<transaction>()));
+  ASSERT_TRUE(stored(outs).commitment == rct::zeroCommitVartime(50007));
+  ASSERT_TRUE(stored(outs + 1).commitment == get_stake_tax_output_commitment(3, 50007));
+  ASSERT_FALSE(stored(outs + 1).commitment == own);
+  ASSERT_FALSE(stored(outs + 1).pubkey == stored(outs - 1).pubkey);
+  ASSERT_TRUE(is_mother_output(stored(outs + 1).pubkey, stored(outs + 1).commitment, mother_address.m_spend_public_key));
+
+  // the tax alone, and a block that pays validators only
+  outs += 2;
+  pos::block_payouts only_tax, only_validators;
+  only_tax.stake_tax = 7;
+  only_validators.withdrawals = payouts.withdrawals;
+  block third, fourth;
+  ASSERT_TRUE(make_block(HF_VERSION_ETH_POS, 4, get_block_hash(next_block), only_tax, third));
+  ASSERT_NO_THROW(this->m_db->add_block(third, 1000, t_diffs[1], t_coins[1], std::vector<transaction>()));
+  ASSERT_EQ(this->m_db->get_num_outputs(0), outs + 1);
+  ASSERT_TRUE(stored(outs).commitment == get_stake_tax_output_commitment(4, 7));
+  ASSERT_TRUE(make_block(HF_VERSION_ETH_POS, 5, get_block_hash(third), only_validators, fourth));
+  ASSERT_NO_THROW(this->m_db->add_block(fourth, 1000, t_diffs[1], t_coins[1], std::vector<transaction>()));
+  ASSERT_EQ(this->m_db->get_num_outputs(0), outs + 2);
+  ASSERT_TRUE(stored(outs + 1).commitment == rct::zeroCommitVartime(50007));
+
+  // a block of an older version with such a miner transaction: every output has the identity mask's commitment
+  outs += 2;
+  block old_block;
+  ASSERT_TRUE(make_block(HF_VERSION_ETH_POS - 1, 6, get_block_hash(fourth), payouts, old_block));
+  size_t index = 0;
+  ASSERT_TRUE(get_stake_tax_output_index(old_block.miner_tx, index));
+  ASSERT_EQ(index, 1u);
+  ASSERT_NO_THROW(this->m_db->add_block(old_block, 1000, t_diffs[1], t_coins[1], std::vector<transaction>()));
+  ASSERT_EQ(this->m_db->get_num_outputs(0), outs + 2);
+  ASSERT_TRUE(stored(outs).commitment == rct::zeroCommitVartime(50007));
+  ASSERT_TRUE(stored(outs + 1).commitment == rct::zeroCommitVartime(50007));
+
+  // a block that is taken off and put on again is stored as before
+  outs += 2;
+  block last;
+  ASSERT_TRUE(make_block(HF_VERSION_ETH_POS, 7, get_block_hash(old_block), payouts, last));
+  ASSERT_NO_THROW(this->m_db->add_block(last, 1000, t_diffs[1], t_coins[1], std::vector<transaction>()));
+  ASSERT_TRUE(stored(outs + 1).commitment == get_stake_tax_output_commitment(7, 50007));
+  block popped;
+  std::vector<transaction> popped_txs;
+  ASSERT_NO_THROW(this->m_db->pop_block(popped, &popped_txs));
+  ASSERT_EQ(this->m_db->get_num_outputs(0), outs);
+  ASSERT_NO_THROW(this->m_db->add_block(last, 1000, t_diffs[1], t_coins[1], std::vector<transaction>()));
+  ASSERT_EQ(this->m_db->get_num_outputs(0), outs + 2);
+  ASSERT_TRUE(stored(outs).commitment == rct::zeroCommitVartime(50007));
+  ASSERT_TRUE(stored(outs + 1).commitment == get_stake_tax_output_commitment(7, 50007));
 }
 
 TYPED_TEST(BlockchainDBTest, RetrieveBlockData)

@@ -110,12 +110,20 @@ namespace pos
     uint64_t earliest_exit_epoch;
     shared_queue<pending_deposit> pending_deposits;     // shared between the copies of a state
     std::vector<uint64_t> proposer_lookahead;     // the proposers of the slots of this epoch and the next
-    uint64_t rewards_paid;                        // all rewards ever credited (what penalties took is not taken off);
-                                                  // genesis_supply + rewards_paid <= max_supply
+    // All rewards ever credited (what penalties took is not taken off), in whole atomic units and, below
+    // one, in units of 1 / config::fraction_denominator(); genesis_supply + rewards_paid <= max_supply.
+    uint64_t rewards_paid;
+    uint64_t rewards_paid_fraction;
+    // Not in Ethereum. The network tax on the coins at stake (process_stake_tax): what the balances and the deposits
+    // that waited have lost to it and no block has paid out to the mother wallet yet, in whole atomic units and,
+    // below one, in units of 1 / config::fraction_denominator(); and everything that blocks have paid out of it.
+    uint64_t stake_tax;
+    uint64_t stake_tax_fraction;
+    uint64_t stake_tax_paid;
 
     state_core(): genesis_time(0), genesis_root(crypto::null_hash), genesis_supply(0), slot(0), latest_block_root(crypto::null_hash), latest_block_slot(0),
       justification_bits(0), next_withdrawal_index(0), next_withdrawal_validator_index(0), deposit_balance_to_consume(0), exit_balance_to_consume(0),
-      earliest_exit_epoch(0), rewards_paid(0) {}
+      earliest_exit_epoch(0), rewards_paid(0), rewards_paid_fraction(0), stake_tax(0), stake_tax_fraction(0), stake_tax_paid(0) {}
 
     BEGIN_SERIALIZE_OBJECT()
       VARINT_FIELD(genesis_time)
@@ -144,6 +152,10 @@ namespace pos
       FIELD(pending_deposits)
       FIELD(proposer_lookahead)
       VARINT_FIELD(rewards_paid)
+      VARINT_FIELD(rewards_paid_fraction)
+      VARINT_FIELD(stake_tax)
+      VARINT_FIELD(stake_tax_fraction)
+      VARINT_FIELD(stake_tax_paid)
     END_SERIALIZE()
   };
 
@@ -258,6 +270,9 @@ namespace pos
   uint64_t get_activation_exit_churn_limit(const state &s, const config &c);
   // the payouts that the next block has to make
   std::vector<withdrawal> get_expected_withdrawals(const state &s, const config &c);
+  // The tax on the coins at stake that the next block has to pay out to the mother wallet: all whole atomic units
+  // that have gathered, once they are worth an output (min_partial_withdrawal, as a validator's payout). 0: none.
+  uint64_t get_expected_stake_tax_payout(const state &s, const config &c);
 
   // ---- the state transition ----
 
@@ -276,9 +291,9 @@ namespace pos
 
   // Applies a block to the state of its parent, moved to the block's slot. With verify false the
   // signatures and the state root are taken as checked (blocks from the node's own database).
-  // `withdrawals`, if given, receives the payouts that the block's miner transaction has to make.
-  bool process_block(state &s, const block_info &b, const config &c, bool verify, std::vector<withdrawal> *withdrawals, std::string &err);
-  bool state_transition(state &s, const block_info &b, const config &c, bool verify, std::vector<withdrawal> *withdrawals, std::string &err);
+  // `payouts`, if given, receives what the block's miner transaction has to pay out.
+  bool process_block(state &s, const block_info &b, const config &c, bool verify, block_payouts *payouts, std::string &err);
+  bool state_transition(state &s, const block_info &b, const config &c, bool verify, block_payouts *payouts, std::string &err);
   // The state root that a block names: the root of the state after the block, taken with the
   // field for the newest block's root set to zero. That root is the block's own id, which covers
   // the state root that the block names, so it cannot be part of it. (Ethereum leaves the state
@@ -287,6 +302,14 @@ namespace pos
 
   // Parts of the transition that the fork choice and the block producer use on their own.
   void process_justification_and_finalization(state &s, const config &c);
+  // Not in Ethereum. The network tax on the coins at stake, a step of process_epoch: every balance, of a validator
+  // that is active or not, loses what an output loses in the seconds of an epoch (pos_tax.h: the balance and its
+  // fraction of an atomic unit together are multiplied by tax_factor_after(seconds_per_epoch(), tax_rate_per_trillion)
+  // and rounded down to a unit of the fraction). What the balances lose is added to stake_tax and stake_tax_fraction.
+  // A deposit pays for the time that it waits when it is credited, in the same way: for the seconds from the slot of
+  // its block to the end of the epoch that credits it. So coins pay the tax from the block that takes them to stake
+  // to the end of the last epoch before the block that pays them out.
+  void process_stake_tax(state &s, const config &c);
   // (a state that refuses an attestation, a proof or an exit is left as it was)
   bool process_attestation(state &s, const attestation &a, const config &c, bool verify, std::string &err);
   // Whether a block of this state's slot that carried the attestation would give a validator a

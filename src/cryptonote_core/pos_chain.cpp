@@ -276,7 +276,7 @@ namespace cryptonote
     r.meta.parent = b.prev_id;
     std::shared_ptr<pos::state> s = std::make_shared<pos::state>(*m_replay_state);
     const pos::block_info info = make_block_info(b, id);
-    if (!pos::state_transition(*s, info, m_config, false, &r.meta.withdrawals, err))
+    if (!pos::state_transition(*s, info, m_config, false, &r.meta.payouts, err))
       return false;
     // signatures are not checked again, but the outcome is: it tells if the rules are still the ones that the block was made under
     if (b.pos_state_root != pos::state_root_for_block(*s))
@@ -667,7 +667,7 @@ namespace cryptonote
     p.meta.proposer_index = b.pos_proposer_index;
     p.meta.parent = b.prev_id;
     const pos::block_info info = make_block_info(b, id);
-    if (!pos::process_block(*s, info, m_config, true, &p.meta.withdrawals, err))
+    if (!pos::process_block(*s, info, m_config, true, &p.meta.payouts, err))
       return block_result::invalid;
     if (b.pos_state_root != pos::state_root_for_block(*s))
     {
@@ -1694,7 +1694,7 @@ namespace cryptonote
       meta.proposer_index = proposer_index;
       meta.parent = parent;
       meta.proposer_address = base->validators()[proposer_index].withdrawal;
-      if (!pos::process_block(after, info, c, true, &meta.withdrawals, err))
+      if (!pos::process_block(after, info, c, true, &meta.payouts, err))
       {
         // Cannot be: each part was checked against the state that it is applied to. The chain
         // needs the block more than the block needs them, so it is made without them.
@@ -1704,9 +1704,9 @@ namespace cryptonote
         body.attestations.clear();
         body.voluntary_exits.clear();
         after = *base;
-        meta.withdrawals.clear();
+        meta.payouts = pos::block_payouts();
         err.clear();
-        if (!pos::process_block(after, info, c, true, &meta.withdrawals, err))
+        if (!pos::process_block(after, info, c, true, &meta.payouts, err))
           return false;
       }
       state_root = pos::state_root_for_block(after);

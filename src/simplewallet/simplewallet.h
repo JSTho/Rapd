@@ -49,6 +49,9 @@
 #include "common/i18n.h"
 #include "common/password.h"
 #include "crypto/crypto.h"  // for definition of crypto::secret_key
+#include "savings/savings_wallet.h"
+#include "savings/swap_engine.h"
+#include "savings/haveno_client.h"
 
 #undef RAPIDLY_DEFAULT_LOG_CATEGORY
 #define RAPIDLY_DEFAULT_LOG_CATEGORY "wallet.simplewallet"
@@ -440,6 +443,48 @@ namespace cryptonote
     std::atomic<time_t> m_last_activity_time;
     std::atomic<bool> m_locked;
     std::atomic<bool> m_in_command;
+
+    // The savings account (Monero) and the swaps between it and the Rapd of the wallet: savings_commands.inl
+    bool savings_cmd(const std::vector<std::string> &args);
+    bool swap_cmd(const std::vector<std::string> &args);
+    bool to_savings_cmd(const std::vector<std::string> &args);
+    bool to_checking_cmd(const std::vector<std::string> &args);
+    bool handle_savings_command_line(const boost::program_options::variables_map& vm);
+    bool savings_possible(bool quiet);
+    savings::savings_config make_savings_config() const;
+    bool start_savings(bool create, uint64_t restore_height, std::string &err);
+    void stop_savings();
+    void open_savings_with_wallet(const epee::wipeable_string &password);
+    bool savings_ready();
+    bool refuse_savings_address(const std::string &address);
+    void show_savings_balance();
+    bool parse_monero_restore_height(const std::string &arg, uint64_t &height);
+    std::string swaps_file() const;
+    bool read_swaps_file(std::string &blob);
+    void write_swaps_file(const std::string &blob);
+    bool connect_swaps();
+    void print_swap(const swaps::swap_record &r);
+    void run_swaps(uint32_t only_number, bool follow);
+    bool start_swap(swaps::direction dir, const std::vector<std::string> &args);
+
+    std::unique_ptr<savings::savings_wallet> m_savings;
+    std::unique_ptr<swaps::haveno_api> m_haveno;
+    std::unique_ptr<swaps::checking_api> m_swap_checking;
+    std::unique_ptr<swaps::savings_api> m_swap_savings;
+    std::unique_ptr<swaps::swap_engine> m_swap_engine;
+    std::string m_monero_wallet_rpc;
+    std::string m_monero_daemon_address;
+    std::string m_monero_wallet_rpc_config;
+    std::string m_program_dir;            // where this program is: Monero's wallet program is looked for there first
+    std::string m_haveno_address;
+    epee::wipeable_string m_haveno_password;
+    bool m_haveno_allow_remote;
+    bool m_haveno_foreign_account_told;
+    uint64_t m_swap_confirmations;
+    uint64_t m_swap_keep;
+    boost::optional<epee::wipeable_string> m_swap_password;   // while a swap command runs: see on_get_password
+    std::atomic<bool> m_in_swap_watch;    // a swap is being followed: Ctrl-C ends the following only
+    std::atomic<bool> m_swap_interrupted;
 
     epee::math_helper::once_a_time_seconds<1> m_inactivity_checker;
     boost::posix_time::ptime m_next_refresh; // Rapidly: auto refresh slots at random 80-100 s steps

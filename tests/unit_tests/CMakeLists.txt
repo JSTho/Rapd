@@ -108,6 +108,8 @@ set(unit_tests_sources
   is_hdd.cpp
   aligned.cpp
   rpc_version_str.cpp
+  savings.cpp
+  swap_engine.cpp
   zmq_rpc.cpp
   i2p_sam.cpp)
 
@@ -130,6 +132,7 @@ target_link_libraries(unit_tests
     net
     serialization
     wallet
+    savings
     p2p
     pos
     version

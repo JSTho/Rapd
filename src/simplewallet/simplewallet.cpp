@@ -80,6 +80,10 @@
 #include <stdexcept>
 #include "common/send_and_receive_data.h"
 #include "wallet/message_store.h"
+#include <tuple>
+#include "time_helper.h"
+#include "savings/amounts.h"
+#include "savings/files.h"
 #include "QrCode.hpp"
 #include "net/parse.h"
 
@@ -203,9 +207,22 @@ namespace
   const command_line::arg_descriptor<bool> arg_create_address_file = {"create-address-file", sw::tr("Create a main address file for new wallets (does not work with multisig wallets)"), false};
   const command_line::arg_descriptor<std::string> arg_subaddress_lookahead = {"subaddress-lookahead", tools::wallet2::tr("Set subaddress lookahead sizes to <major>:<minor>"), ""};
   const command_line::arg_descriptor<bool> arg_use_english_language_names = {"use-english-language-names", sw::tr("Display English language names"), false};
+  // the savings account (Monero) and the swaps between it and the Rapd of the wallet
+  const command_line::arg_descriptor<std::string> arg_monero_wallet_rpc = {"monero-wallet-rpc", sw::tr("Monero's wallet program, which keeps the savings account: its path, or its name if it is beside this program or on the PATH"), "monero-wallet-rpc"};
+  const command_line::arg_descriptor<std::string> arg_monero_daemon_address = {"monero-daemon-address", sw::tr("The Monero node of the savings account as <host>:<port> (default: a Monero node on this computer)"), ""};
+  const command_line::arg_descriptor<std::string> arg_monero_wallet_rpc_config = {"monero-wallet-rpc-config", sw::tr("A file with more options for Monero's wallet program, one name=value a line (such as proxy or daemon-login)"), ""};
+  const command_line::arg_descriptor<std::string> arg_haveno_address = {"haveno-address", sw::tr("The API of the Haveno daemon that swaps go through, as <host>:<port>"), "127.0.0.1:9998"};
+  const command_line::arg_descriptor<std::string> arg_haveno_password_file = {"haveno-password-file", sw::tr("A file that holds the API password of the Haveno daemon (or set RAPIDLY_HAVENO_PASSWORD)"), ""};
+  const command_line::arg_descriptor<bool> arg_haveno_allow_remote = {"haveno-allow-remote", sw::tr("Accept a Haveno daemon that is not on this computer (its API is not encrypted)"), false};
+  const command_line::arg_descriptor<uint64_t> arg_swap_confirmations = {"swap-confirmations", sw::tr("Before proof of stake: how many blocks deep a Rapd payment must be before a swap counts it as received"), 10};
+  const command_line::arg_descriptor<std::string> arg_swap_keep_xmr = {"swap-keep-xmr", sw::tr("Monero that stays in the swap wallet after a swap, as the deposit of the next one (default: all goes back to savings)"), ""};
 
   const command_line::arg_descriptor< std::vector<std::string> > arg_command = {"command", sw::tr("Run built-in wallet command and exit")};
 
+  const char* USAGE_SAVINGS("savings [enable [<height>|<YYYY-MM-DD>] | restore <height>|<YYYY-MM-DD> | address [new [<label>]] | history | send <Monero address> (<amount>|all) | seed | refresh]");
+  const char* USAGE_SWAP("swap [list [all] | offers [to_savings|to_checking] | offer (to_savings|to_checking) <XMR amount> <Rapd per XMR> [min=<XMR amount>] [deposit=<percent>] [nodeposit] [private] | resume [<number>] | step | cancel <number> | abandon <number> | repay <number> | dispute <number> | sweep | wallet]");
+  const char* USAGE_TO_SAVINGS("to_savings <XMR amount> [<offer id> [<passphrase of a private offer>]]");
+  const char* USAGE_TO_CHECKING("to_checking <XMR amount> [<offer id> [<passphrase of a private offer>]]");
   const char* USAGE_START_MINING("start_mining [<number_of_threads>] [bg_mining] [ignore_battery]");
   const char* USAGE_SET_DAEMON("set_daemon <host>[:<port>] [trusted|untrusted|this-is-probably-a-spy-node] [login=<username>[:<password>]] [proxy=<proxy>]");
   const char* USAGE_SHOW_BALANCE("balance [detail]");
@@ -3952,6 +3969,8 @@ bool simple_wallet::help(const std::vector<std::string> &args/* = std::vector<st
     message_writer() << tr("\"transfer <address> <amount>\" - Send RAPIDLY to an address.");
     message_writer() << tr("\"show_transfers [in|out|pending|failed|pool]\" - Show transactions.");
     message_writer() << tr("\"sweep_all <address>\" - Send whole balance to another wallet.");
+    message_writer() << tr("\"savings\" - The savings account of this wallet, which holds Monero (\"help savings\").");
+    message_writer() << tr("\"to_savings <XMR amount>\", \"to_checking <XMR amount>\" - Swap between Rapd (checking) and Monero (savings).");
     message_writer() << tr("\"seed\" - Show secret 25 words that can be used to recover this wallet.");
     message_writer() << tr("\"refresh\" - Synchronize wallet with the Rapd network.");
     message_writer() << tr("\"status\" - Check current status of wallet.");
@@ -4057,7 +4076,49 @@ simple_wallet::simple_wallet()
   , m_last_activity_time(time(NULL))
   , m_locked(false)
   , m_in_command(false)
+  , m_haveno_allow_remote(false)
+  , m_haveno_foreign_account_told(false)
+  , m_swap_confirmations(10)
+  , m_swap_keep(0)
+  , m_in_swap_watch(false)
+  , m_swap_interrupted(false)
 {
+  m_cmd_binder.set_handler("savings",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::savings_cmd, _1),
+                           tr(USAGE_SAVINGS),
+                           tr("The savings account of this wallet. The Rapd of the wallet is its checking account; the savings account holds Monero, in a Monero wallet whose keys are made from this wallet's keys, so that this wallet's seed restores both. Monero's own wallet program (monero-wallet-rpc) keeps it, started and stopped by this wallet.\n"
+                              "  savings: its address, balance and how far it has read the Monero chain\n"
+                              "  savings enable: makes the account (once). With a height or a date it reads the Monero chain from there\n"
+                              "  savings restore <height>|<YYYY-MM-DD>: reads the Monero chain again from an earlier time, for a wallet that was restored from its seed\n"
+                              "  savings address [new [<label>]]: the address to pay Monero to, or a new one\n"
+                              "  savings history: what came in and went out\n"
+                              "  savings send <Monero address> (<amount>|all): pays Monero out of savings\n"
+                              "  savings seed: the 25 words that open the account in any Monero wallet\n"
+                              "  savings refresh: reads the Monero chain now\n"
+                              "Value moves between checking and savings with to_savings and to_checking."));
+  m_cmd_binder.set_handler("to_savings",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::to_savings_cmd, _1),
+                           tr(USAGE_TO_SAVINGS),
+                           tr("Swap Rapd of the checking account for Monero in the savings account. The swap is a trade on a Haveno network: the wallet takes the offer with the best price that fits the amount (or the offer named), pays the Rapd when the seller's Monero is locked in the trade, and moves the Monero to savings when the trade is done. It needs a running Haveno daemon (see docs/SAVINGS.md)."));
+  m_cmd_binder.set_handler("to_checking",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::to_checking_cmd, _1),
+                           tr(USAGE_TO_CHECKING),
+                           tr("Swap Monero of the savings account for Rapd in the checking account. The swap is a trade on a Haveno network: the wallet takes the offer with the best price that fits the amount (or the offer named), locks the Monero in the trade, and releases it to the buyer when their Rapd has come in and is settled. It needs a running Haveno daemon (see docs/SAVINGS.md)."));
+  m_cmd_binder.set_handler("swap",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::swap_cmd, _1),
+                           tr(USAGE_SWAP),
+                           tr("The swaps between checking (Rapd) and savings (Monero).\n"
+                              "  swap, swap list [all]: the swaps that run, or all\n"
+                              "  swap offers: the offers on the Haveno network that to_savings and to_checking can take\n"
+                              "  swap offer ...: makes an offer of your own, which waits for somebody to take it. The price is Rapd for one Monero\n"
+                              "  swap resume [<number>]: goes on with the swaps and follows them (Ctrl-C stops following, not the swaps)\n"
+                              "  swap step: goes on with the swaps as far as they can go now, and returns\n"
+                              "  swap cancel <number>: gives up a swap that has not traded yet\n"
+                              "  swap abandon <number>: ends the wallet's work on a swap whose trade has started, and leaves the trade to you and Haveno\n"
+                              "  swap repay <number>: lets a swap pay again whose payment never reached the network\n"
+                              "  swap dispute <number>: hands a trade to the arbitrator of the Haveno network\n"
+                              "  swap sweep: moves what is free in the swap wallet to savings\n"
+                              "  swap wallet: the swap wallet (the Haveno daemon's own Monero wallet)"));
   m_cmd_binder.set_handler("set_daemon",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::set_daemon, _1),
                            tr(USAGE_SET_DAEMON),
@@ -5605,6 +5666,8 @@ bool simple_wallet::handle_command_line(const boost::program_options::variables_
   m_do_not_relay                  = command_line::get_arg(vm, arg_do_not_relay);
   m_subaddress_lookahead          = command_line::get_arg(vm, arg_subaddress_lookahead);
   m_use_english_language_names    = command_line::get_arg(vm, arg_use_english_language_names);
+  if (!handle_savings_command_line(vm))
+    return false;
   m_restoring                     = !m_generate_from_view_key.empty() ||
                                     !m_generate_from_spend_key.empty() ||
                                     !m_generate_from_keys.empty() ||
@@ -6084,6 +6147,8 @@ bool simple_wallet::open_wallet(const boost::program_options::variables_map& vm)
     }
     return false;
   }
+  // the wallet's savings account is opened with it
+  open_savings_with_wallet(password);
   success_msg_writer() <<
     "**********************************************************************\n" <<
     tr("Use the \"help\" command to see a simplified list of available commands.\n") <<
@@ -6105,6 +6170,9 @@ bool simple_wallet::close_wallet()
     }
     m_idle_thread.join();
   }
+
+  // the savings account is saved and Monero's wallet program ended
+  stop_savings();
 
   bool r = m_wallet->deinit();
   if (!r)
@@ -6459,6 +6527,9 @@ boost::optional<epee::wipeable_string> simple_wallet::on_get_password(const char
 {
   if (m_locked)
     return boost::none;
+  // a swap command was given the password when it started, and reads the chain for as long as it follows its swaps
+  if (m_swap_password)
+    return m_swap_password;
   // can't ask for password from a background thread
   if (!m_in_manual_refresh.load(std::memory_order_relaxed))
   {
@@ -6635,6 +6706,8 @@ bool simple_wallet::show_balance_unlocked(bool detailed)
   if (m_wallet->get_pos_tax().era && !m_wallet->is_pos_mother())
     success_msg_writer() << tr("After the network tax so far: balance ") << print_money(m_wallet->balance_after_tax(m_current_subaddress_account, false, false)) << ", "
       << tr("unlocked balance ") << print_money(m_wallet->balance_after_tax(m_current_subaddress_account, true, false));
+  // the lines above are the checking account (Rapd); the savings account (Monero), if the wallet has one
+  show_savings_balance();
   std::map<uint32_t, uint64_t> balance_per_subaddress = m_wallet->balance_per_subaddress(m_current_subaddress_account, false);
   std::map<uint32_t, std::pair<uint64_t, std::pair<uint64_t, uint64_t>>> unlocked_balance_per_subaddress = m_wallet->unlocked_balance_per_subaddress(m_current_subaddress_account, false);
   if (!detailed || balance_per_subaddress.empty())
@@ -7410,6 +7483,8 @@ bool simple_wallet::transfer_main(int transfer_type, const std::vector<std::stri
       fail_msg_writer() << tr("failed to parse address");
       return false;
     }
+    if (refuse_savings_address(has_uri ? address_uri : de.original))
+      return false;
     de.addr = info.address;
     de.is_subaddress = info.is_subaddress;
     de.is_integrated = info.has_payment_id;
@@ -7993,6 +8068,8 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, bool locked, co
     print_usage();
     return true;
   }
+  if (refuse_savings_address(local_args[0]))
+    return true;
 
   if (info.has_payment_id)
   {
@@ -8228,6 +8305,8 @@ bool simple_wallet::sweep_single(const std::vector<std::string> &args_)
     fail_msg_writer() << tr("failed to parse address");
     return true;
   }
+  if (refuse_savings_address(local_args[1]))
+    return true;
 
   if (info.has_payment_id)
   {
@@ -11502,7 +11581,12 @@ bool simple_wallet::process_command(const std::vector<std::string> &args)
 //----------------------------------------------------------------------------------------------------
 void simple_wallet::interrupt()
 {
-  if (m_in_manual_refresh.load(std::memory_order_relaxed))
+  if (m_in_swap_watch.load(std::memory_order_relaxed))
+  {
+    // a swap is being followed: Ctrl-C ends the following, not the wallet and not the swap
+    m_swap_interrupted.store(true, std::memory_order_relaxed);
+  }
+  else if (m_in_manual_refresh.load(std::memory_order_relaxed))
   {
     m_wallet->stop();
   }
@@ -11540,6 +11624,9 @@ void simple_wallet::commit_or_save(std::vector<tools::wallet2::pending_tx>& ptx_
     ptx_vector.pop_back();
   }
 }
+//----------------------------------------------------------------------------------------------------
+// the savings account and the swaps
+#include "savings_commands.inl"
 //----------------------------------------------------------------------------------------------------
 int main(int argc, char* argv[])
 {
@@ -11579,6 +11666,14 @@ int main(int argc, char* argv[])
   command_line::add_arg(desc_params, arg_create_address_file);
   command_line::add_arg(desc_params, arg_subaddress_lookahead);
   command_line::add_arg(desc_params, arg_use_english_language_names);
+  command_line::add_arg(desc_params, arg_monero_wallet_rpc);
+  command_line::add_arg(desc_params, arg_monero_daemon_address);
+  command_line::add_arg(desc_params, arg_monero_wallet_rpc_config);
+  command_line::add_arg(desc_params, arg_haveno_address);
+  command_line::add_arg(desc_params, arg_haveno_password_file);
+  command_line::add_arg(desc_params, arg_haveno_allow_remote);
+  command_line::add_arg(desc_params, arg_swap_confirmations);
+  command_line::add_arg(desc_params, arg_swap_keep_xmr);
 
   po::positional_options_description positional_options;
   positional_options.add(arg_command.name, -1);

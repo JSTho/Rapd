@@ -149,6 +149,10 @@ their form alone, without a list.
 - **multisig** wallets (N of M) with the message system `mms`, and **Ledger** hardware wallets
   (both until proof of stake starts, see [Limits to know](#limits-to-know));
 - all the proofs named under [Private payments](#private-payments);
+- **checking and savings**: beside its Rapd the command line wallet keeps a Monero savings
+  account, which the same seed restores, and swaps between the two through a
+  [Haveno](https://github.com/haveno-dex/haveno) network (`savings`, `to_savings`,
+  `to_checking`, `swap`); see [docs/SAVINGS.md](docs/SAVINGS.md);
 - control over the decoys (`print_ring`, `set_ring`) and over single outputs (`freeze`, `thaw`);
 - background sync with the view key only;
 - the commands of X-Cash's delegated proof of stake (`vote`, `delegate_register` and others),
@@ -202,6 +206,10 @@ make release -j$(nproc)        # the programs are in build/release/bin
 
 `make release-static` builds programs that do not need the system's libraries. A `Dockerfile`
 is at the top of the repository.
+
+The wallet's swaps between Rapd and Monero ([docs/SAVINGS.md](docs/SAVINGS.md)) also need gRPC
+and protobuf when the wallet is built (`libgrpc++-dev protobuf-compiler-grpc libprotobuf-dev`).
+Without them the wallet builds without the swaps.
 
 ## Running
 
@@ -271,11 +279,17 @@ of December 2026.
   third of a second to reach the other validators.
 - Some names in the program are still X-Cash's: the address prefix `XCA`, the seed nodes and the
   DNS names for checkpoints and updates, and the address that `donate` pays.
+- The wallet's swaps between Rapd and Monero are trades on a Haveno network, and no Haveno
+  network lists Rapd yet. They were tested against a stand-in for Haveno, not against Haveno
+  itself ([docs/SAVINGS.md](docs/SAVINGS.md)).
+- A Rapd subaddress is written like a Monero subaddress (both start with `8`), and no program
+  can tell the two apart.
 
 ## Tests
 
 - `tests/unit_tests`: the unit tests. The proof of stake rules, the fork choice, the validator
-  service and the tax are the `pos_*` and `tax*` tests.
+  service and the tax are the `pos_*` and `tax*` tests, the savings account and the swaps the
+  `savings*` and `swap_engine*` tests.
 - `tests/functional_tests`: scripts that drive a node and wallets over RPC.
 - `tests/core_tests`, `tests/performance_tests`, `tests/fuzz`: chain tests, timings and fuzz
   harnesses.
@@ -291,6 +305,8 @@ build/release/tests/unit_tests/unit_tests --gtest_filter='pos_*:tax*'
 
 - [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md): proof of stake, rewards, the network tax,
   the RPC calls and wallet commands that belong to them
+- [docs/SAVINGS.md](docs/SAVINGS.md): the wallet's Monero savings account and the swaps between
+  Rapd and Monero; [contrib/haveno](contrib/haveno) has what a Haveno network needs to list Rapd
 - [docs/build.md](docs/build.md): building on each system
 - [docs/start.md](docs/start.md), [docs/deployment.md](docs/deployment.md): the migration network
   of the rules before proof of stake

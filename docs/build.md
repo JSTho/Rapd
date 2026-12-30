@@ -19,6 +19,7 @@ This guide provides detailed instructions for building Rapidly Tech Core on vari
 | libsodium | 1.0+ | `libsodium-dev` | `libsodium` | Ed25519 signatures |
 | libzmq | 4.2.0 | `libzmq3-dev` | `zeromq` | ZeroMQ messaging |
 | libunbound | 1.4.16 | `libunbound-dev` | `unbound` | DNS resolution |
+| gRPC and protobuf (optional) | protobuf 3.15 (tested: gRPC 1.51, protobuf 3.21) | `libgrpc++-dev protobuf-compiler-grpc libprotobuf-dev` | `grpc` | the wallet's swaps through Haveno ([SAVINGS.md](SAVINGS.md)); without them the wallet builds without swaps |
 
 ## Build Instructions
 

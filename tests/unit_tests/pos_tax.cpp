@@ -496,3 +496,48 @@ TEST(pos_tax, the_mother_wallet_spends_its_mother_outputs_untaxed)
   EXPECT_EQ(mother_outputs, 2u);
   EXPECT_EQ(to_mother, 5000000000u);
 }
+
+TEST(pos_tax, a_mother_wallet_without_its_spend_key_prepares_the_spend_of_a_mother_output)
+{
+  // a view-only wallet builds the transaction for the wallet that has the spend key (cold signing): its signature cannot hold,
+  // but the transaction is made, with the outputs and the size of the one that the signing wallet makes from the same data
+  cryptonote::account_base bob;
+  bob.generate();
+  const cryptonote::account_base mother = mother_account();
+  const cryptonote::account_public_address &M = mother.get_keys().m_account_address;
+  const owned_output o = make_mother_output(M.m_spend_public_key, 7000000000);
+  const std::vector<cryptonote::tx_source_entry> sources = {make_source(o, rct::TAX_FACTOR_ONE, true, 50)};
+  const cryptonote::tx_tax_data tax_data = {1234, M};
+  const std::vector<cryptonote::tx_destination_entry> destinations = {
+    cryptonote::tx_destination_entry(2000000000, bob.get_keys().m_account_address, false),
+    cryptonote::tx_destination_entry(5000000000, M, false),
+    cryptonote::tx_destination_entry(0, M, false)};
+  cryptonote::account_keys view_only = mother.get_keys();
+  view_only.m_spend_secret_key = crypto::null_skey;
+  const made_tx prepared = make(view_only, sources, destinations, M, &tax_data);
+  ASSERT_TRUE(prepared.ok);
+  EXPECT_FALSE(verify(prepared.tx));
+  const made_tx signed_tx = make(mother.get_keys(), sources, destinations, M, &tax_data);
+  ASSERT_TRUE(signed_tx.ok);
+  EXPECT_TRUE(verify(signed_tx.tx));
+  EXPECT_EQ(prepared.tx.vout.size(), signed_tx.tx.vout.size());
+  EXPECT_EQ(prepared.tx.rct_signatures.type, signed_tx.tx.rct_signatures.type);
+  EXPECT_EQ(cryptonote::get_transaction_weight(prepared.tx), cryptonote::get_transaction_weight(signed_tx.tx));
+  // the key image of the prepared one is not the output's: only the wallet with the spend key can make that
+  crypto::secret_key x;
+  const crypto::secret_key offset = cryptonote::get_mother_output_secret_offset(o.commitment);
+  sc_add((unsigned char*)&x, (const unsigned char*)&offset, (const unsigned char*)&mother.get_keys().m_spend_secret_key);
+  crypto::key_image ki;
+  crypto::generate_key_image(o.key, x, ki);
+  EXPECT_EQ(boost::get<cryptonote::txin_to_key>(signed_tx.tx.vin[0]).k_image, ki);
+  EXPECT_NE(boost::get<cryptonote::txin_to_key>(prepared.tx.vin[0]).k_image, ki);
+  // an output of the other kind, prepared without the spend key, as before
+  cryptonote::account_base alice;
+  alice.generate();
+  const owned_output a = make_owned(alice.get_keys(), 7000000000);
+  cryptonote::account_keys alice_view_only = alice.get_keys();
+  alice_view_only.m_spend_secret_key = crypto::null_skey;
+  const std::vector<cryptonote::tx_destination_entry> none = {cryptonote::tx_destination_entry(7000000000, bob.get_keys().m_account_address, false),
+    cryptonote::tx_destination_entry(0, M, false)};
+  EXPECT_TRUE(make(alice_view_only, {make_source(a, rct::TAX_FACTOR_ONE, false, 50)}, none, alice.get_keys().m_account_address, &tax_data).ok);
+}

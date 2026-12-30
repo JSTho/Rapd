@@ -360,12 +360,22 @@ namespace cryptonote
           LOG_ERROR("A mother output is spent in a transaction without the network tax");
           return false;
         }
-        const crypto::secret_key offset = get_mother_output_secret_offset(src_entr.outputs[src_entr.real_output].second.mask);
-        sc_add((unsigned char*)&in_ephemeral.sec, (const unsigned char*)&offset, (const unsigned char*)&sender_account_keys.m_spend_secret_key);
-        if (!crypto::secret_key_to_public_key(in_ephemeral.sec, in_ephemeral.pub))
+        if (sender_account_keys.m_spend_secret_key == crypto::null_skey)
         {
-          LOG_ERROR("Key image generation failed!");
-          return false;
+          // a view-only wallet, which prepares the transaction for the wallet that has the spend key: the known
+          // key of the output, as generate_key_image_helper takes it for an output of the other kind
+          in_ephemeral.pub = out_key;
+          in_ephemeral.sec = crypto::null_skey;
+        }
+        else
+        {
+          const crypto::secret_key offset = get_mother_output_secret_offset(src_entr.outputs[src_entr.real_output].second.mask);
+          sc_add((unsigned char*)&in_ephemeral.sec, (const unsigned char*)&offset, (const unsigned char*)&sender_account_keys.m_spend_secret_key);
+          if (!crypto::secret_key_to_public_key(in_ephemeral.sec, in_ephemeral.pub))
+          {
+            LOG_ERROR("Key image generation failed!");
+            return false;
+          }
         }
         crypto::generate_key_image(in_ephemeral.pub, in_ephemeral.sec, img);
       }

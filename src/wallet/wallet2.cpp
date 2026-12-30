@@ -3153,7 +3153,11 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
 
   uint64_t fee = miner_tx ? 0 : tx.version == 1 ? tx_money_spent_in_ins - get_outs_money_amount(tx) : tx.rct_signatures.txnFee;
   // A payment of the proof of stake era has no fee: what it pays beyond its outputs is the tax of its inputs, which the
-  // wallet works out for those of its own as the wallet that made it did.
+  // wallet works out for those of its own as the wallet that made it did. A payment with the tax shows that the era
+  // has begun: a wallet whose node had not come that far when it was asked (the wallet follows a node that is still
+  // reading the chain) asks again before it books the payment.
+  if (!miner_tx && !m_pos_tax.era && tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax && !spent_transfers.empty())
+    read_pos_tax_before_scan();
   const uint64_t tax = miner_tx ? 0 : get_tax_paid(tx, spent_transfers);
   fee += tax;
 

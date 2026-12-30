@@ -1339,6 +1339,7 @@ namespace cryptonote
     bool m_pos_config_set;                  // set_pos_config() has been called
     std::atomic<bool> m_pos_started;        // m_pos.started(), readable without the lock
     bool m_pos_switching;                   // update_pos_head() is moving the chain
+    bool m_pos_head_behind;                 // the log has said that no chain has the fork choice's justified checkpoint
     std::atomic<bool> m_pos_rebuild_needed; // proof of stake blocks left the chain behind the fork choice's back, or the state could not be worked out
     std::atomic<bool> m_reload_needed;      // reload_after_lost_batch() was not finished
     std::chrono::steady_clock::time_point m_next_reload; // retry_reload() does nothing before
@@ -1802,6 +1803,17 @@ namespace cryptonote
      * @return true if the chain's top block changed
      */
     bool update_pos_head();
+
+    /**
+     * @brief tells the log when no chain has the fork choice's justified checkpoint, and when that is over
+     *
+     * A slashing can take a justification back that the fork choice has noted. The head is then
+     * one by Rapd's own rule (compute_viable in pos/fork_choice.cpp), and no block becomes final
+     * until the chain has justified an epoch again. To be called with the chain's lock held.
+     *
+     * @param head the fork choice's head
+     */
+    void note_pos_head_source(const crypto::hash &head);
 
     /**
      * @brief update_pos_head() in a database transaction of its own

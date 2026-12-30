@@ -1203,6 +1203,24 @@ bool Blockchain::validate_pos_miner_transaction(const block &b, const pos_chain:
   return true;
 }
 //------------------------------------------------------------------
+void Blockchain::note_pos_head_source(const crypto::hash &head)
+{
+  const pos::fork_choice *fc = m_pos.fork_choice();
+  if (!fc)
+    return;
+  uint64_t source = 0;
+  const bool behind = fc->is_head_without_justified(head, &source);
+  if (behind == m_pos_head_behind)
+    return;
+  m_pos_head_behind = behind;
+  const pos::checkpoint &justified = fc->justified_checkpoint();
+  if (behind)
+    MWARNING("Proof of stake: the fork choice has epoch " << justified.epoch << " as justified, and no chain has that in its state (a slashing can take a justification back)."
+        " The chain goes on from its own justified checkpoint, epoch " << source << ". No block becomes final until two thirds of the stake vote for it again");
+  else
+    MGINFO("Proof of stake: the chain has the fork choice's justified checkpoint again (epoch " << justified.epoch << ")");
+}
+//------------------------------------------------------------------
 bool Blockchain::pos_tick()
 {
   if (!m_pos_started)
@@ -1212,9 +1230,11 @@ bool Blockchain::pos_tick()
     if (!m_pos.started())
       return false;
     m_pos.on_tick(pos_now_ms());
-    if (m_pos.get_head() == get_tail_id() && m_pos.fork_choice()->finalized_checkpoint() == m_pos_pruned_checkpoint)
+    const crypto::hash head = m_pos.get_head();
+    note_pos_head_source(head);
+    if (head == get_tail_id() && m_pos.fork_choice()->finalized_checkpoint() == m_pos_pruned_checkpoint)
       return false;
-    if (m_pos.fork_choice()->finalized_checkpoint().epoch == pos::GENESIS_EPOCH && m_pos.get_head() == get_tail_id())
+    if (m_pos.fork_choice()->finalized_checkpoint().epoch == pos::GENESIS_EPOCH && head == get_tail_id())
       return false;
   }
   // the pool's lock comes before the chain's

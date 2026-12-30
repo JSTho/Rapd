@@ -27,7 +27,8 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // The functions below follow the functions of the same name in ethereum/consensus-specs v1.7.2,
-// specs/phase0/fork-choice.md (with the changes of the later forks up to fulu).
+// specs/phase0/fork-choice.md (with the changes of the later forks up to fulu). Where they do
+// more than the specification, a comment that starts with "Rapd" says so.
 
 #include <algorithm>
 #include <cstring>
@@ -417,6 +418,22 @@ namespace pos
     return n.post_state->current_justified_checkpoint;
   }
 
+  // Rapd, not Ethereum: see compute_viable. Ethereum's rule takes a leaf whose voting source is
+  // the store's justified epoch or at most two epochs old; a head on top of the justified block
+  // for which neither holds is one by Rapd's rule.
+  bool fork_choice::is_head_without_justified(const crypto::hash &head, uint64_t *source) const
+  {
+    const auto it = m_nodes.find(head);
+    if (it == m_nodes.end())
+      return false;
+    const uint64_t voting_source = get_voting_source(it->second).epoch;
+    if (source)
+      *source = voting_source;
+    return m_justified_checkpoint.epoch != GENESIS_EPOCH && head != m_justified_checkpoint.root
+        && voting_source != m_justified_checkpoint.epoch && voting_source + 2 < current_epoch()
+        && is_ancestor(head, m_justified_checkpoint.root);
+  }
+
   std::vector<const fork_choice::node*> fork_choice::sorted_nodes() const
   {
     std::vector<const node*> sorted;
@@ -429,8 +446,8 @@ namespace pos
   }
 
   // filter_node_tree: the blocks that are, or lead to, a leaf whose state agrees with the store's
-  // justified and final checkpoints
-  void fork_choice::compute_viable(const std::vector<const node*> &sorted, std::unordered_set<crypto::hash> &viable) const
+  // justified and final checkpoints. `start` is the block that the choice of the head starts from.
+  void fork_choice::compute_viable(const std::vector<const node*> &sorted, const crypto::hash &start, std::unordered_set<crypto::hash> &viable) const
   {
     viable.clear();
     const uint64_t epoch = current_epoch();
@@ -486,6 +503,57 @@ namespace pos
         has_viable_child.insert(n->parent_root);
       }
       has_children.insert(n->parent_root);
+    }
+
+    // Rapd, not Ethereum. When that leaves none of the blocks on top of the block that the choice
+    // starts from, the store's justified checkpoint is one that no chain has in its state. The
+    // store knows it from a block's pulled up state (what would be justified if the epoch ended
+    // with that block), and a later block of the same epoch took it back: it slashed a validator,
+    // whose votes then no longer count for a justification. By Ethereum's rule the head is then
+    // the justified block itself, and stays that: a block made on top of it has too old a voting
+    // source as well, so it never becomes the head, the next block is made beside it and not on
+    // it, and the slashing never gets into a chain that goes on. With few validators, where one
+    // validator's votes can decide a justification, the chain stops and does not start again by
+    // itself, as the nodes do not forget what they have noted (seen on a test network of five
+    // validators, one of them offline). In that case the leaves with the newest voting source
+    // are viable: no chain is closer to the store's justified checkpoint, and they are the
+    // chains that every validator can vote on. (Who has voted from a checkpoint commits an
+    // offence, a vote that surrounds its own, by voting later from an older one.)
+    if (!has_children.count(start) || has_viable_child.count(start))
+      return;
+    viable.clear();
+    has_viable_child.clear();
+    std::unordered_set<crypto::hash> above;
+    bool any = false;
+    uint64_t newest = 0;
+    above.insert(start);
+    for (const node *n: sorted)
+    {
+      if (n->root == start || !above.count(n->parent_root))
+        continue;
+      above.insert(n->root);
+      if (has_children.count(n->root) || (m_finalized_checkpoint.epoch != GENESIS_EPOCH && !on_finalized.count(n->root)))
+        continue;
+      const uint64_t source = get_voting_source(*n).epoch;
+      if (!any || source > newest)
+        newest = source;
+      any = true;
+    }
+    for (auto it = sorted.rbegin(); it != sorted.rend(); ++it)
+    {
+      const node *n = *it;
+      if (!above.count(n->root))
+        continue;
+      bool is_viable;
+      if (has_children.count(n->root))
+        is_viable = has_viable_child.count(n->root) != 0;
+      else
+        is_viable = any && get_voting_source(*n).epoch == newest && (m_finalized_checkpoint.epoch == GENESIS_EPOCH || on_finalized.count(n->root) != 0);
+      if (is_viable)
+      {
+        viable.insert(n->root);
+        has_viable_child.insert(n->parent_root);
+      }
     }
   }
 
@@ -570,9 +638,10 @@ namespace pos
     if (m_nodes.empty())
       return crypto::null_hash;
     const std::vector<const node*> sorted = sorted_nodes();
+    const crypto::hash start = m_nodes.count(m_justified_checkpoint.root) ? m_justified_checkpoint.root : m_finalized_checkpoint.root;
     // Get filtered node tree that only includes viable branches
     std::unordered_set<crypto::hash> viable;
-    compute_viable(sorted, viable);
+    compute_viable(sorted, start, viable);
     std::unordered_map<crypto::hash, uint64_t> weights;
     compute_weights(sorted, weights);
     std::unordered_map<crypto::hash, std::vector<const node*>> children;
@@ -581,7 +650,7 @@ namespace pos
         children[n->parent_root].push_back(n);
 
     // Execute the LMD-GHOST fork choice
-    crypto::hash head = m_nodes.count(m_justified_checkpoint.root) ? m_justified_checkpoint.root : m_finalized_checkpoint.root;
+    crypto::hash head = start;
     while (true)
     {
       const auto c = children.find(head);

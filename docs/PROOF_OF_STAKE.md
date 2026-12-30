@@ -333,6 +333,17 @@ its tax is lost, not kept by the sender.
   out after 36 days. The proposer of the block that carries the proof earns 1/4096 of the
   slashed validator's stake.
 - A validator whose balance falls to 5 coins is made to leave.
+- A slashing can take a justification back. Whether an epoch is justified is counted from the
+  votes of validators that are not slashed. So a block that slashes a validator can leave the
+  epoch before it unjustified, although an earlier block of the same epoch, taken alone, had it
+  justified, and nodes have taken note of that. Ethereum's rule for the head of the chain then
+  accepts no block on top of the justified one, and a chain with few validators, where the votes
+  of one validator can decide, would stop and not start again by itself. Here Rapd differs from
+  Ethereum: of the chains on top of the justified block it goes on with those whose state has
+  the newest justified checkpoint, and chooses among them by weight as always. Blocks become
+  final again as soon as two thirds of the active stake vote for the chain; the slashed
+  validator no longer counts once it has left. A node's log says when this starts and when it
+  is over.
 
 ## Leaving
 

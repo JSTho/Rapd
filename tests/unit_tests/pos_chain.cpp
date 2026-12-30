@@ -2483,3 +2483,269 @@ TEST(pos_chain, a_restart_from_a_stored_state_ends_where_one_from_the_start_does
   ASSERT_TRUE(early.chain.replay_block(sim.blocks[at + 1].first, sim.blocks[at + 1].second, err)) << err;
   ASSERT_FALSE(early.chain.replay_done(now, err));
 }
+
+// A network of few validators, where the votes of one validator decide whether an epoch is
+// justified. A block's pulled up state shows an epoch as justified, and a later block of the same
+// epoch slashes one of the validators that voted for it: no chain justifies that epoch then,
+// although the store has seen it justified.
+TEST(pos_chain, a_slashing_that_takes_a_justification_back_does_not_stop_the_chain)
+{
+  chain_sim sim(5);
+  const pos::config &c = sim.c;
+  const pos::fork_choice *fc = sim.chain.fork_choice();
+  // Validator 0 is offline. So all of the other four have to vote for an epoch to be justified:
+  // three of five are fewer than two thirds. The votes of validator 1 reach the others an epoch
+  // late, so that an epoch is justified only by a block of the next epoch. Validator 4 votes
+  // twice in one slot. Validators 2 and 3 are away in the epoch in which that happens, and in
+  // the next one they vote for a block beside the chain.
+  const uint64_t offline = 0, late = 1, cheat = 4;
+  const std::set<uint64_t> away = {2, 3};
+  std::vector<pos::single_attestation> held;
+  bool hold = true, are_away = false, with_beside = false;
+  crypto::hash beside = crypto::null_hash;
+  uint64_t slashing_epoch = 0;
+
+  // One slot: what was held back, in the second slot of an epoch (so the first block of an epoch
+  // never has it), the block of the validator drawn for the slot unless that one is offline or
+  // slashed, and the votes of the slot's committee for the head. With `twice` the cheat votes for
+  // the block before the head as well. With `with_beside` a block is made on the store's
+  // justified block, beside the chain, and the validators that are away vote for it.
+  const auto run_slot = [&](uint64_t slot, bool twice) -> bool {
+    sim.chain.on_tick(sim.ms(slot));
+    if (slot % c.slots_per_epoch == 1)
+    {
+      for (const pos::single_attestation &vote: held)
+        if (sim.chain.add_attestation(vote, sim.ms(slot), sim.err) != message_result::accepted)
+          return false;
+      held.clear();
+    }
+    const crypto::hash head = sim.chain.get_head();
+    const std::shared_ptr<const pos::state> s = sim.chain.get_state_at_slot(head, slot, sim.err);
+    if (!s)
+      return false;
+    const uint64_t proposer = pos::get_beacon_proposer_index(*s, c);
+    const bool with_block = proposer != offline && !s->validators()[proposer].slashed;
+    if (with_block)
+    {
+      cryptonote::block b;
+      crypto::hash id;
+      if (!sim.make_block(head, slot, b, id))
+        return false;
+      if (sim.add_block(b, id, sim.ms(slot, 100)) != block_result::ok)
+        return false;
+      sim.blocks.push_back(std::make_pair(b, id));
+    }
+    if (with_beside && beside == crypto::null_hash)
+    {
+      // (not in a slot whose block on the chain is of the same validator: two blocks for one
+      // slot would get that validator slashed)
+      const crypto::hash base = fc->justified_checkpoint().root;
+      const std::shared_ptr<const pos::state> at = sim.chain.get_state_at_slot(base, slot, sim.err);
+      if (!at)
+        return false;
+      if (!with_block || pos::get_beacon_proposer_index(*at, c) != proposer)
+      {
+        cryptonote::block b;
+        if (!sim.make_block(base, slot, b, beside))
+          return false;
+        if (sim.add_block(b, beside, sim.ms(slot, 200)) != block_result::ok)
+          return false;
+      }
+    }
+    sim.chain.on_tick(sim.vote_ms(slot));
+    if (with_beside && beside != crypto::null_hash)
+    {
+      for (uint64_t member: sim.committee(beside, slot))
+      {
+        if (!away.count(member))
+          continue;
+        pos::attestation_data other;
+        pos::single_attestation vote;
+        if (!sim.vote_data(beside, slot, other) || !sim.sign_vote_of(member, other, vote))
+          return false;
+        if (sim.chain.add_attestation(vote, sim.vote_ms(slot), sim.err) != message_result::accepted)
+          return false;
+      }
+    }
+    pos::attestation_data data;
+    if (!sim.chain.make_attestation_data(slot, data, sim.err))
+      return false;
+    for (uint64_t member: sim.committee(data.beacon_block_root, slot))
+    {
+      if (member == offline || s->validators()[member].slashed || (are_away && away.count(member)))
+        continue;
+      pos::single_attestation vote;
+      if (!sim.sign_vote_of(member, data, vote))
+        return false;
+      if (member == late && hold)
+      {
+        held.push_back(vote);
+        continue;
+      }
+      if (sim.chain.add_attestation(vote, sim.vote_ms(slot), sim.err) != message_result::accepted)
+        return false;
+      if (member == cheat && twice)
+      {
+        pos::attestation_data other;
+        pos::single_attestation second;
+        if (!sim.vote_data(sim.blocks.back().first.prev_id, slot, other) || other == data || !sim.sign_vote_of(cheat, other, second))
+          return false;
+        if (sim.chain.add_attestation(second, sim.vote_ms(slot), sim.err) != message_result::accepted)
+          return false;
+      }
+    }
+    return true;
+  };
+
+  // The epoch in which the cheat is slashed is chosen when it starts: the chain's state has
+  // justified the epoch before the last one, the cheat's slot comes after a block that has the
+  // late votes for the last epoch (any block from the second slot on), and a validator that is
+  // online makes a block after that slot, which carries the proof.
+  uint64_t slot = 1, twice_slot = 0;
+  for (; slot < 24 * c.slots_per_epoch && !slashing_epoch; ++slot)
+  {
+    const uint64_t epoch = c.epoch_at_slot(slot);
+    if (epoch >= 3 && slot == c.start_slot_at_epoch(epoch))
+    {
+      sim.chain.on_tick(sim.ms(slot));
+      const crypto::hash head = sim.chain.get_head();
+      uint64_t justified = 0, first_block = 0, vote = 0;
+      bool block_after = false;
+      for (uint64_t t = slot; t < slot + c.slots_per_epoch; ++t)
+      {
+        const std::shared_ptr<const pos::state> at = sim.chain.get_state_at_slot(head, t, sim.err);
+        ASSERT_TRUE((bool)at) << sim.err;
+        justified = at->current_justified_checkpoint.epoch;
+        const bool block = pos::get_beacon_proposer_index(*at, c) != offline;
+        const std::vector<uint64_t> members = sim.committee(head, t);
+        if (block && vote)
+          block_after = true;
+        if (std::find(members.begin(), members.end(), cheat) != members.end())
+          vote = t;
+        if (block && t > slot && !first_block)
+          first_block = t;
+      }
+      if (justified + 2 == epoch && first_block && vote > first_block && block_after)
+      {
+        twice_slot = vote;
+        are_away = true;
+      }
+    }
+    const bool twice = slot == twice_slot;
+    if (twice)
+    {
+      // the head's state has not justified the last epoch, its pulled up state has
+      const crypto::hash head = sim.chain.get_head();
+      const pos::fork_choice::node *n = fc->get_node(head);
+      ASSERT_TRUE(n != NULL);
+      ASSERT_EQ(c.epoch_at_slot(n->slot), epoch);
+      ASSERT_EQ(n->post_state->current_justified_checkpoint.epoch + 2, epoch);
+      ASSERT_EQ(n->unrealized_justification.epoch + 1, epoch);
+    }
+    ASSERT_TRUE(run_slot(slot, twice)) << "slot " << slot << ": " << sim.err;
+    if (twice)
+    {
+      ASSERT_EQ(sim.pooled_proofs(), 1u);
+      slashing_epoch = epoch;
+    }
+  }
+  ASSERT_NE(slashing_epoch, 0u) << "no epoch in which the slashing takes a justification back";
+  for (; slot < c.start_slot_at_epoch(slashing_epoch + 1); ++slot)
+    ASSERT_TRUE(run_slot(slot, false)) << "slot " << slot << ": " << sim.err;
+
+  // The cheat is slashed in the chain. The newest block's state, pulled up, no longer has the
+  // epoch before this one justified ...
+  const crypto::hash leaf = sim.blocks.back().second;
+  ASSERT_EQ(sim.chain.get_head(), leaf) << "before the next epoch starts";
+  ASSERT_FALSE(fc->is_head_without_justified(leaf));
+  {
+    const std::shared_ptr<const pos::state> s = sim.chain.get_state_at_slot(leaf, slot - 1, sim.err);
+    ASSERT_TRUE((bool)s) << sim.err;
+    ASSERT_TRUE(s->validators()[cheat].slashed);
+    ASSERT_EQ(fc->get_node(leaf)->unrealized_justification.epoch + 2, slashing_epoch);
+  }
+  // ... but the store has it justified when the next epoch starts, from the blocks before the
+  // slashing. The voting source of the chain is more than two epochs old then, and it is not
+  // the store's: by Ethereum's rule no block on top of the justified one could be the head.
+  sim.chain.on_tick(sim.ms(slot));
+  ASSERT_EQ(fc->justified_checkpoint().epoch + 1, slashing_epoch);
+  ASSERT_NE(fc->justified_checkpoint().root, leaf);
+  ASSERT_TRUE(fc->is_ancestor(leaf, fc->justified_checkpoint().root));
+  // The chain is the head all the same,
+  ASSERT_EQ(sim.chain.get_head(), leaf) << "the head is " << (sim.chain.get_head() == fc->justified_checkpoint().root ? "the justified block" : "another block");
+  // by Rapd's rule, which a node's log tells by this (the justified block itself would be the
+  // head by Ethereum's rule)
+  {
+    uint64_t source = 0;
+    ASSERT_TRUE(fc->is_head_without_justified(leaf, &source));
+    ASSERT_EQ(source + 2, slashing_epoch);
+    ASSERT_FALSE(fc->is_head_without_justified(fc->justified_checkpoint().root));
+    ASSERT_FALSE(fc->is_head_without_justified(crypto::null_hash));
+  }
+
+  // and it goes on, block on block.
+  hold = false;
+  const uint64_t final_before = fc->finalized_checkpoint().epoch;
+  ASSERT_LT(final_before, slashing_epoch);
+  const auto go_on = [&](uint64_t until_epoch) {
+    for (; slot < c.start_slot_at_epoch(until_epoch); ++slot)
+    {
+      const size_t blocks = sim.blocks.size();
+      ASSERT_TRUE(run_slot(slot, false)) << "slot " << slot << ": " << sim.err;
+      ASSERT_EQ(sim.chain.get_head(), sim.blocks.back().second) << "slot " << slot;
+      if (sim.blocks.size() > blocks)
+      {
+        ASSERT_EQ(sim.blocks.back().first.prev_id, sim.blocks[blocks - 1].second) << "slot " << slot;
+      }
+    }
+  };
+
+  // In this epoch a block is made on the justified block, beside the chain: what a node makes
+  // that takes the justified block for the head. The two validators that were away vote for it
+  // (they can: who voted on the chain in the last epoch would be slashed for a vote from the
+  // older justified checkpoint that this block's state has). So it has more weight than the
+  // chain. The chain stays the head: its state has the newer justified checkpoint, and every
+  // validator can vote for it without an offence.
+  with_beside = true;
+  go_on(slashing_epoch + 2);
+  ASSERT_FALSE(HasFatalFailure());
+  with_beside = false;
+  are_away = false;
+  {
+    const pos::fork_choice::node *side = fc->get_node(beside);
+    ASSERT_TRUE(side != NULL) << "no block beside the chain was made";
+    ASSERT_EQ(side->parent_root, fc->justified_checkpoint().root);
+    ASSERT_FALSE(fc->has_children(beside));
+    const pos::fork_choice::node *top = fc->get_node(sim.chain.get_head());
+    ASSERT_TRUE(top != NULL);
+    ASSERT_EQ(c.epoch_at_slot(side->slot), fc->current_epoch());
+    ASSERT_EQ(c.epoch_at_slot(top->slot), fc->current_epoch());
+    ASSERT_LT(side->post_state->current_justified_checkpoint.epoch, top->post_state->current_justified_checkpoint.epoch);
+    crypto::hash first = crypto::null_hash;
+    for (const auto &b: sim.blocks)
+      if (b.first.prev_id == fc->justified_checkpoint().root)
+        first = b.second;
+    ASSERT_NE(first, crypto::null_hash);
+    ASSERT_TRUE(fc->is_ancestor(sim.chain.get_head(), first));
+    ASSERT_GT(fc->get_weight(beside), fc->get_weight(first));
+    ASSERT_EQ(sim.pooled_proofs(), 0u);
+    ASSERT_TRUE(fc->is_head_without_justified(sim.chain.get_head()));
+  }
+
+  // Three of five validators vote, which justifies nothing, until the slashed validator has
+  // left: then they are three of four, and epochs become final again.
+  go_on(slashing_epoch + 14);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_GT(fc->justified_checkpoint().epoch, slashing_epoch);
+  ASSERT_GT(fc->finalized_checkpoint().epoch, slashing_epoch);
+  ASSERT_TRUE(fc->is_ancestor(sim.chain.get_head(), fc->finalized_checkpoint().root));
+  ASSERT_TRUE(fc->is_ancestor(sim.chain.get_head(), leaf));
+  // (the head is one by Ethereum's rule again)
+  ASSERT_FALSE(fc->is_head_without_justified(sim.chain.get_head()));
+  {
+    const std::shared_ptr<const pos::state> s = sim.chain.get_state_at_slot(sim.chain.get_head(), slot - 1, sim.err);
+    ASSERT_TRUE((bool)s) << sim.err;
+    for (uint64_t v = 0; v < 5; ++v)
+      ASSERT_EQ(s->validators()[v].slashed, v == cheat) << "validator " << v;
+  }
+}

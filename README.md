@@ -102,7 +102,10 @@ What is different from Ethereum on purpose:
 - one committee per slot, no sync committees, no execution layer;
 - the network tax on the coins at stake (next section);
 - a validator takes its turn to become active when its deposits add up to a full stake, and a
-  stake counts in full again as soon as its balance covers it.
+  stake counts in full again as soon as its balance covers it;
+- the head of the chain after a slashing that takes a justification back: Ethereum's rule can
+  then leave no block to build on, and a chain of few validators stops and does not start again
+  by itself. Rapidly goes on with the chain whose state has the newest justified checkpoint.
 
 Staking is done from the wallet: `validator_new_key`, `stake`, `validator_status` and
 `validator_exit` on the command line, and the same as calls of the wallet RPC. A node does a

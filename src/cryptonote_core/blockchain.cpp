@@ -204,6 +204,7 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_pos_config_set = false;
   m_pos_started = false;
   m_pos_switching = false;
+  m_pos_head_behind = false;
   m_pos_rebuild_needed = false;
   m_reload_needed = false;
   m_pos_in_batch = false;

@@ -46,6 +46,9 @@
 // head is found by going, block after block, to the child with the most weight. Blocks that do
 // not descend from the newest final checkpoint are never considered, so a final block is never
 // replaced.
+//
+// One rule is not Ethereum's: which blocks may be the head when no chain has the justified
+// checkpoint in its state (compute_viable in fork_choice.cpp says why).
 
 namespace pos
 {
@@ -149,6 +152,11 @@ namespace pos
     bool has_children(const crypto::hash &root) const;
     // the weight of the block as the head search sees it
     uint64_t get_weight(const crypto::hash &root) const;
+    // Whether this block, an answer of get_head(), is the head by Rapd's own rule and not by
+    // Ethereum's (compute_viable): a block on top of the justified block whose voting source
+    // Ethereum's rule does not take, when no chain has the justified checkpoint in its state.
+    // `source`, if given, gets the epoch of the justified checkpoint that the chain goes on from.
+    bool is_head_without_justified(const crypto::hash &head, uint64_t *source = NULL) const;
     size_t block_count() const { return m_nodes.size(); }
     std::vector<crypto::hash> get_block_roots() const;
 
@@ -181,7 +189,7 @@ namespace pos
     void compute_weights(const std::vector<const node*> &sorted, std::unordered_map<crypto::hash, uint64_t> &weights) const;
     void clean_let_go();
     void clean_worked_out();
-    void compute_viable(const std::vector<const node*> &sorted, std::unordered_set<crypto::hash> &viable) const;
+    void compute_viable(const std::vector<const node*> &sorted, const crypto::hash &start, std::unordered_set<crypto::hash> &viable) const;
 
     const config m_config;
     uint64_t m_time_ms;

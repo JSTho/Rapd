@@ -60,7 +60,14 @@
 //    left of them by then;
 //  - a stake counts in full again as soon as the balance covers it. By Ethereum's rule a balance has
 //    to be a step and a quarter above the stake that counts before more of it counts, which a
-//    balance at the top never is, as what it holds above the stake is paid out.
+//    balance at the top never is, as what it holds above the stake is paid out;
+//  - the head of the chain when no chain has the justified checkpoint that the fork choice knows.
+//    That checkpoint can come from the state of a block as it would be at the end of its epoch,
+//    and a later block of the epoch can take the justification back by slashing a validator that
+//    voted for it. Ethereum's rule then lets no block on top of the justified one be the head,
+//    and with few validators the chain stops and does not start again by itself. Rapd goes on
+//    with the chains on top of the justified block whose state has the newest justified
+//    checkpoint (fork_choice.cpp, compute_viable).
 
 namespace pos
 {

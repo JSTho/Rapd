@@ -29,10 +29,12 @@ Swap 2: the swap is done, and moved to savings
 ```
 
 > **State of this code.** The savings account was run against Monero's own programs (v0.18.5.4)
-> on a test chain. The swaps were run against a stand-in that speaks Haveno's interface, not yet
-> against Haveno itself, and **no Haveno network lists Rapd today**: until one does, `to_savings`
-> and `to_checking` find no offers. See [A Haveno network that trades Rapd](#a-haveno-network-that-trades-rapd)
-> and [Limits to know](#limits-to-know).
+> on a test chain. The swaps were run against Haveno itself (version 1.15.0, built with the Rapd
+> file of [contrib/haveno](../contrib/haveno)) on a local test network: two traders, a seed node
+> and an arbitrator on one computer. They were not run on a public network, because **no Haveno
+> network lists Rapd today**: until one does, `to_savings` and `to_checking` find no offers. See
+> [A Haveno network that trades Rapd](#a-haveno-network-that-trades-rapd) and
+> [Limits to know](#limits-to-know).
 
 ## Contents
 
@@ -197,8 +199,11 @@ deposits go from savings to the swap wallet before a trade, and what a trade pay
 the swap wallet to savings after it. Each move is a Monero payment with Monero's fee, and what
 arrives is free after 10 blocks.
 
-`swap wallet` shows it. `--swap-keep-xmr <amount>` keeps that much in it after a swap, so that the
-next swap does not wait 20 minutes for its deposit.
+`swap wallet` shows it. When a swap ends, the wallet moves all that is free in the swap wallet to
+savings. What stays: the Monero that another offer or trade of yours holds, the deposit of a swap
+that has not begun, and outputs that are worth less than the fee to move them (about 0.002 XMR
+stayed in the tests, where fees are high). `--swap-keep-xmr <amount>` keeps that much in it after
+a swap as well, so that the next swap does not wait 20 minutes for its deposit.
 
 If the Haveno daemon has no account when the wallet first connects, the wallet makes one whose
 swap wallet comes from the Rapidly wallet's keys too (`kind` 1 above), and the Rapidly wallet's
@@ -206,13 +211,23 @@ seed restores it. A daemon that has an account already keeps it, with a seed of 
 Haveno knows: the wallet says so when it connects. Start the daemon with `--passwordRequired=true`
 to have the wallet make the account (see [The daemon](#the-daemon)).
 
+A swap wallet that the wallet makes reads the Monero chain from the block that the savings
+account reads it from: the height or date of `savings enable` or `savings restore`, or the day
+the savings account was made. So a wallet that was restored from its seed, or whose Haveno data
+folder was lost, finds the Monero that was left in the swap wallet, as long as the savings account
+is read from early enough. What was locked in a trade at that moment is not in the swap wallet but
+in the trade's own wallet, which only Haveno's data folder has: keep that folder until its trades
+have ended.
+
 ### What a swap costs and how long it takes
 
 - **Haveno's fee**, in Monero: 0.5 % of the amount for the side that takes an offer, 0.15 % for
   the side that made it. (An offer with `nodeposit` costs its maker 0.65 % and its taker nothing.)
   These are the figures of Haveno's code today; a network can set others.
 - **Monero's fees** for the moves between savings and the swap wallet and for the trade's own
-  transactions.
+  transactions. Haveno takes the fee of the payout from both sides in halves, out of what each
+  gets back. The taker of a `nodeposit` offer has no deposit to take it from and so gets a little
+  less Monero than the amount (0.001 XMR less in the tests).
 - **The Rapd payment**, which costs what any Rapd payment costs.
 - **A buyer of Monero needs Monero first**: the deposit. Somebody with no Monero at all can only
   take an offer that was made with `nodeposit`.
@@ -222,6 +237,9 @@ to have the wallet make the account (see [The daemon](#the-daemon)).
 
 The wallet has to be open and following the swap (`swap resume`), and the Haveno daemon has to
 run, for a swap to go on. Nothing happens while they are closed.
+
+An offer reaches the other traders a few seconds after it is made, and leaves their lists a few
+seconds after it is taken or taken back: `swap offers` can be that much behind.
 
 ### Offers of your own
 
@@ -249,6 +267,16 @@ payment that it may have sent before it sends another.
 
 Ctrl-C ends the following, not the swap.
 
+The Haveno daemon can stop too. While it is away, or is starting, the wallet waits and ends no
+swap. A daemon that was started again has its account closed: the wallet opens it again by
+itself, at the next swap command or while it follows a swap, and goes on. An offer of yours that
+was open is listed on the network again once the daemon has reached the network's price service,
+which Haveno waits for after a start.
+
+The Monero node can be away or not ready as well (a node that is still synchronizing takes no
+transactions). A deposit that it does not take is not sent: the wallet says so and makes it again
+when the node is ready.
+
 ### When a swap does not go well
 
 `swap list all` shows every swap with its state and, if it stopped, why.
@@ -256,14 +284,16 @@ Ctrl-C ends the following, not the swap.
 | State | Meaning | What to do |
 |---|---|---|
 | failed, canceled | it ended without a trade, or the trade was called off before anything was paid | nothing: the deposit goes back to savings (`swap sweep` if it did not) |
-| needs you | the wallet met something that it will not decide: a trade that is not what the swap agreed, a payment that it cannot find, a dispute | read the reason. `swap resume` does not touch such a swap |
+| needs you | the wallet met something that it will not decide: a trade that is not what the swap agreed, a payment that it cannot find, a dispute | read the reason. `swap resume` does nothing for such a swap (for a dispute it says how the dispute stands) |
 
 - `swap repay <number>`: the wallet made a payment, and neither it nor its node knows the
   transaction after 15 minutes. It looks once more and pays again only if the payment is still
   unknown.
 - `swap dispute <number>`: opens a dispute. The talk with the arbitrator is in Haveno itself, and
-  the wallet does nothing more for the swap. What the arbitrator awards you arrives in the swap
-  wallet: `swap sweep` moves it to savings, and `swap abandon` takes the swap off the list.
+  the wallet does nothing more for the swap, whichever side opened the dispute. `swap step` (or
+  `swap resume`) says how the dispute stands and, when the arbitrator has decided, how much
+  Monero the trade paid out to you. That Monero arrives in the swap wallet: `swap sweep` moves it
+  to savings, and `swap abandon` takes the swap off the list.
 - `swap cancel <number>`: takes back an offer that nobody took, or gives up a swap that waits for
   its deposit.
 - `swap abandon <number>`: for a trade that the Haveno daemon has lost (its data folder is gone),
@@ -326,9 +356,9 @@ The wallet reaches the daemon at `127.0.0.1:9998` unless `--haveno-address` says
 ## Limits to know
 
 - **No Haveno network trades Rapd yet**, so no swap can be made on a real network today.
-- The swaps were tested against a stand-in for Haveno that was written for these tests from
-  Haveno's interface files and code (the version is named below). They were not yet run against
-  Haveno itself.
+- The swaps were run against Haveno itself only on a local test network on one computer, with
+  Monero's test chain and blocks every second: not over Tor, not with real waiting times, and
+  with a Haveno that was built for the test (the version is named below).
 - The Windows and macOS parts of starting `monero-wallet-rpc` are written and were not run.
 - The wallet speaks the API of one Haveno version. A network that runs a changed Haveno may need
   the interface file changed (see below).
@@ -364,7 +394,7 @@ release-static`) leaves them out unless `-DBUILD_SWAPS=ON` is given, and was not
 `proto/haveno_api.proto` was written for this wallet. It holds the calls and fields that the
 wallet uses, under the names and numbers that a Haveno daemon expects, and nothing else. A script
 compared it with the interface files of Haveno's master branch at commit `63ca3fb` (version
-1.15.0, December 2026): its 27 calls and 158 fields are there with the same numbers and types.
+1.15.0, December 2026): its 27 calls and 160 fields are there with the same numbers and types.
 (Two enumerations are plain numbers in it, and the two kinds of crypto account share one
 message; both read the same on the wire.) Haveno itself is under the GNU Affero General Public
 License; the wallet does not contain it and talks to it as a separate program.
@@ -376,4 +406,11 @@ build/release/tests/unit_tests/unit_tests --gtest_filter='savings*:swap_engine*'
 The swap tests run the engine against a Haveno, a Rapd wallet and a savings account that are
 written into the test, and stop and reopen it at every step: a payment is on disk before it is
 sent, a lost answer does not make a second payment or a second deposit, a trade that is not the
-swap's is not paid.
+swap's is not paid, and a daemon that is not ready ends no swap.
+
+Beyond the unit tests, two whole wallets swapped through Haveno 1.15.0 on a local network
+(Monero's regtest chain, a seed node, an arbitrator and two trader daemons): in both directions,
+out of a larger offer, from a private offer without a deposit, with the wallets stopped hard and
+opened again, with a Haveno daemon killed in the middle of a trade and one restarted under an
+open offer, an offer taken back, and a dispute that the arbitrator decided. Those runs need
+Haveno's programs and are not part of this repository's tests.

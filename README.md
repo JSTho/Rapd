@@ -280,8 +280,8 @@ of December 2026.
 - Some names in the program are still X-Cash's: the address prefix `XCA`, the seed nodes and the
   DNS names for checkpoints and updates, and the address that `donate` pays.
 - The wallet's swaps between Rapd and Monero are trades on a Haveno network, and no Haveno
-  network lists Rapd yet. They were tested against a stand-in for Haveno, not against Haveno
-  itself ([docs/SAVINGS.md](docs/SAVINGS.md)).
+  network lists Rapd yet. They were tested against Haveno on a local test network on one
+  computer, not on a public one ([docs/SAVINGS.md](docs/SAVINGS.md)).
 - A Rapd subaddress is written like a Monero subaddress (both start with `8`), and no program
   can tell the two apart.
 

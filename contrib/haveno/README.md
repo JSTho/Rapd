@@ -36,16 +36,22 @@ Haveno that you build for a network of your own
 
 ## What was checked
 
-- `Rapidly.java` was compiled together with Haveno's own address code (`CryptoNoteUtils`,
-  `CryptoNoteAddressValidator`, `Coin`) at Haveno's commit `63ca3fb` (version 1.15.0), and it
-  accepted and refused the addresses of `RapidlyTest.java` as that test expects.
-- Haveno as a whole was not built with it, and `RapidlyTest.java` was not run under Haveno's own
-  test runner.
+- Haveno was built with the two files and the line above at its commit `63ca3fb` (version
+  1.15.0), and `RapidlyTest` passed under Haveno's own test runner (4 tests).
+- That build ran as a local test network (`--baseCurrencyNetwork=XMR_LOCAL`: Monero's regtest
+  chain, a seed node, an arbitrator and two trader daemons), and two Rapidly wallets traded Rapd
+  for Monero through it in both directions, with an offer taken back and a dispute that the
+  arbitrator decided ([docs/SAVINGS.md](../../docs/SAVINGS.md#how-it-is-built)).
+- It was not run on a public Haveno network.
 
 ## Things to know
 
 - Rapd has no price feed. Haveno shows no market price for it, and offers need a fixed price,
   which is what the Rapidly wallet makes.
+- The network still needs a price service that answers (Haveno's `--providers`). A daemon that
+  was started again lists its open offers anew only when it has got prices from one, for any
+  coin: on the test network, which had none at first, offers stayed off the lists after a
+  restart until a price service was there.
 - Haveno's ticker for the coin is `RAPD`. The wallet asks for offers under that code.
 - A Rapd subaddress is written like a Monero subaddress (both start with `8`). Haveno cannot tell
   them apart, and neither can anybody else: a trader who enters a Monero subaddress as their Rapd

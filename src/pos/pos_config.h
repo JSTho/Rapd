@@ -192,6 +192,10 @@ namespace pos
     // millionth, and how many slots after the slot that a transaction counts its tax to it may be in a block
     uint64_t tax_rate_per_trillion;
     uint64_t tax_window_slots;
+    // coin-age rule (pos::claim_needed): the transactions of a block up to this weight, in bytes, need no claim; after
+    // it a transaction needs a claim of a unit per 1024 bytes of its weight, doubled every claim_step_weight bytes
+    uint64_t claim_free_weight;
+    uint64_t claim_step_weight;
 
     uint64_t seconds_per_epoch() const { return seconds_per_slot * slots_per_epoch; }
     // The unit of state::balance_fractions: the base reward of an epoch is a whole number of these,

@@ -640,6 +640,13 @@ namespace cryptonote
      size_t get_pool_transactions_count(bool include_unrelayed_txes = true) const;
 
      /**
+      * @copydoc tx_memory_pool::get_claim_advice
+      *
+      * @note see tx_memory_pool::get_claim_advice
+      */
+     bool get_claim_advice(uint64_t weight, uint64_t max_weight, uint8_t &claim) const;
+
+     /**
       * @copydoc Blockchain::get_total_transactions
       *
       * @note see Blockchain::get_total_transactions

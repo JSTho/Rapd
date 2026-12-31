@@ -151,7 +151,8 @@ struct txpool_tx_meta_t
   uint8_t bf_padding: 5;
 
   uint8_t tax_slot_bytes[8]; //!< see get_tax_slot()
-  uint8_t padding[68]; // till 192 bytes
+  uint8_t tax_claim; //!< the coin-age claim of a transaction with the network tax (rct::tax_claim_amount), 0 for another
+  uint8_t padding[67]; // till 192 bytes
 
   /**
    * @brief the slot that the transaction counts its network tax to (ring signatures of the type RCTTypeTax), 0 for one of

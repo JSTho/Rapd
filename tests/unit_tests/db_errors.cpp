@@ -963,7 +963,11 @@ namespace
     transaction pay_with_newest_ring() { return pay(COIN, m_miner.get_keys().m_account_address, {}, true); }
     static transaction spoilt(transaction tx)
     {
-      tx.rct_signatures.p.MGs[0].cc = rct::zero();
+      // (a payment of the tax's kind has a ring signature of the CLSAG form, the older kinds an MLSAG)
+      if (tx.rct_signatures.type == rct::RCTTypeTax)
+        tx.rct_signatures.p.taxSigs[0].c1 = rct::zero();
+      else
+        tx.rct_signatures.p.MGs[0].cc = rct::zero();
       tx.invalidate_hashes();
       return tx;
     }
@@ -1987,7 +1991,11 @@ TEST_F(payment_rings, with_outputs_of_a_block_that_is_not_final)
 TEST_F(payment_rings, are_looked_at_before_the_proofs)
 {
   const auto without_proof = [](transaction tx) {
-    tx.rct_signatures.p.bulletproofs[0].t = rct::zero();
+    // (a Bulletproof+ for a payment of the tax's kind, a Bulletproof for the older kinds)
+    if (tx.rct_signatures.type == rct::RCTTypeTax)
+      tx.rct_signatures.p.bulletproofs_plus[0].d1 = rct::zero();
+    else
+      tx.rct_signatures.p.bulletproofs[0].t = rct::zero();
     tx.extra.push_back(0);
     tx.invalidate_hashes();
     return tx;
@@ -2065,9 +2073,13 @@ TEST_F(payment_rings, of_different_sizes)
   in.key_offsets.assign(1000, 1);
   tx.vin.push_back(in);
   tx.rct_signatures.p.pseudoOuts.push_back(rct::identity());
-  tx.rct_signatures.p.MGs.push_back(tx.rct_signatures.p.MGs[0]);
   if (tx.rct_signatures.type == rct::RCTTypeTax)
+  {
+    tx.rct_signatures.p.taxSigs.push_back(tx.rct_signatures.p.taxSigs[0]);
     tx.rct_signatures.p.scaledOuts.push_back(rct::identity());
+  }
+  else
+    tx.rct_signatures.p.MGs.push_back(tx.rct_signatures.p.MGs[0]);
   tx.invalidate_hashes();
 
   const size_t before = m_db->ring_members();

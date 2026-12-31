@@ -731,6 +731,11 @@ namespace
       fail_msg_writer() << sw::tr("failed to find a suitable way to split transactions");
       warn_of_possible_attack = false;
     }
+    catch (const tools::error::tx_needs_coin_age& e)
+    {
+      fail_msg_writer() << e.what();
+      warn_of_possible_attack = false;
+    }
     catch (const tools::error::transfer_error& e)
     {
       LOG_ERROR("unknown transfer error: " << e.to_string());
@@ -6307,6 +6312,19 @@ bool simple_wallet::on_command(bool (simple_wallet::*cmd)(const std::vector<std:
   return (this->*cmd)(args);
 }
 //----------------------------------------------------------------------------------------------------
+// (the coin-age claim of the proof of stake era: when blocks are full the wallet makes its transactions show a lower
+// bound of their tax, which gets them into a block)
+static std::string coin_age_note(const std::vector<tools::wallet2::pending_tx> &ptx_vector)
+{
+  uint64_t claimed = 0;
+  for (const auto &ptx: ptx_vector)
+    claimed += rct::tax_claim_amount(ptx.construction_data.tax_claim);
+  if (claimed == 0)
+    return std::string();
+  return (boost::format(sw::tr("Blocks are full now: so that it gets into one, the transaction shows that its coins have accrued a tax of at least %s (it pays its tax and nothing more).\n")) %
+    cryptonote::print_money(claimed)).str();
+}
+//----------------------------------------------------------------------------------------------------
 bool simple_wallet::transfer_main(int transfer_type, const std::vector<std::string> &args_, bool called_by_mms)
 {
   if (!m_wallet)
@@ -6689,7 +6707,7 @@ bool simple_wallet::transfer_main(int transfer_type, const std::vector<std::stri
         if (!process_ring_members(ptx_vector, prompt, m_wallet->print_ring_members()))
           return false;
 
-        prompt << ENDL << tr("Is this okay?");
+        prompt << ENDL << coin_age_note(ptx_vector) << tr("Is this okay?");
         
         std::string accepted = input_line(prompt.str(), true);
         if (std::cin.eof())
@@ -7139,6 +7157,7 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, bool locked, co
     }
     if (!process_ring_members(ptx_vector, prompt, m_wallet->print_ring_members()))
       return true;
+    prompt << coin_age_note(ptx_vector);
     const bool taxed = ptx_vector[0].construction_data.use_tax;
     if (ptx_vector.size() > 1) {
       prompt << boost::format(taxed ? tr("Sweeping %s in %llu transactions for a total network tax of %s.  Is this okay?") : tr("Sweeping %s in %llu transactions for a total fee of %s.  Is this okay?")) %
@@ -7360,6 +7379,7 @@ bool simple_wallet::sweep_single(const std::vector<std::string> &args_)
     std::ostringstream prompt;
     if (!process_ring_members(ptx_vector, prompt, m_wallet->print_ring_members()))
       return true;
+    prompt << coin_age_note(ptx_vector);
     prompt << boost::format(ptx_vector[0].construction_data.use_tax ? tr("Sweeping %s for a total network tax of %s.  Is this okay?") : tr("Sweeping %s for a total fee of %s.  Is this okay?")) %
       print_money(total_sent) %
       print_money(total_fee);

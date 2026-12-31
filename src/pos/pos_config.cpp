@@ -147,6 +147,10 @@ namespace pos
     // into a block of that slot or of the slots in the 10 minutes after it.
     c.tax_rate_per_trillion = 3359;
     c.tax_window_slots = 600 / c.seconds_per_slot;
+    // When blocks fill, the coin-age rule: the first 20 kB of a block's transactions are free (about seven payments a
+    // second), after that a transaction needs a claim of a unit (0.000001 Rapd) of tax per kB, doubled every 10 kB.
+    c.claim_free_weight = 20 * 1024;
+    c.claim_step_weight = 10 * 1024;
     return c;
   }
 
@@ -229,6 +233,8 @@ namespace pos
       {"maximum_clock_disparity_ms", &config::maximum_clock_disparity_ms},
       {"tax_rate_per_trillion", &config::tax_rate_per_trillion},
       {"tax_window_slots", &config::tax_window_slots},
+      {"claim_free_weight", &config::claim_free_weight},
+      {"claim_step_weight", &config::claim_step_weight},
     };
     // every number of the configuration is in the table, see config_hash()
     static_assert(sizeof(config) == sizeof(config::network_id) + sizeof(uint64_t) * (sizeof(field_names) / sizeof(field_names[0])), "a field of the proof of stake configuration is not in the table of names");
@@ -347,6 +353,8 @@ namespace pos
     POS_CONFIG_CHECK(c.maximum_clock_disparity_ms < c.seconds_per_slot * 1000);
     POS_CONFIG_CHECK(c.tax_rate_per_trillion < UINT64_C(1000000000000));
     POS_CONFIG_CHECK(c.tax_window_slots >= 1 && c.tax_window_slots <= 86400 / c.seconds_per_slot);
+    POS_CONFIG_CHECK(c.claim_free_weight <= (UINT64_C(1) << 40));
+    POS_CONFIG_CHECK(c.claim_step_weight >= 1 && c.claim_step_weight <= (UINT64_C(1) << 40));
     return true;
   }
 

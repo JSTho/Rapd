@@ -616,6 +616,18 @@ namespace cryptonote
     bool tax_slot_fits_now(const transaction &tx) const;
 
     /**
+     * @brief the coin-age rule of proof of stake blocks (pos::claim_needed): the free weight and the step weight of this
+     * network; false if proof of stake is off
+     */
+    bool get_claim_rule(uint64_t &free_weight, uint64_t &step_weight) const;
+
+    /**
+     * @brief whether a block can take a transaction of this weight with its coin-age claim, as its only one: false for
+     * one that no block can take. True for one without the tax type, and before proof of stake.
+     */
+    bool claim_can_fit(const transaction &tx, uint64_t weight) const;
+
+    /**
      * @brief for the pool, in the proof of stake era: the oldest slot that a transaction can count its tax to and go into a
      * block of the current slot by this node's clock. No block of that slot or of a later one takes a transaction that
      * counts its tax to an older slot. 0 before proof of stake

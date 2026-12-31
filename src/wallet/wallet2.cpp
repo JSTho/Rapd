@@ -119,8 +119,8 @@ using namespace cryptonote;
 
 // (versions 6, 6 and 3: the sets carry the network tax of the proof of stake era, with fields that the binary forms of
 // the versions before do not have)
-#define UNSIGNED_TX_PREFIX "Rapidly unsigned tx set\006"
-#define SIGNED_TX_PREFIX "Rapidly signed tx set\006"
+#define UNSIGNED_TX_PREFIX "Rapidly unsigned tx set\007"
+#define SIGNED_TX_PREFIX "Rapidly signed tx set\007"
 #define MULTISIG_UNSIGNED_TX_PREFIX "Rapidly multisig unsigned tx set\003"
 
 #define RECENT_OUTPUT_RATIO (0.5) // 50% of outputs are from the recent zone
@@ -949,7 +949,8 @@ void drop_from_short_history(std::list<crypto::hash> &short_chain_history, size_
 }
 
 // With tax (RCTTypeTax, the network tax of the proof of stake era), n_outputs counts the outputs besides the tax
-// output: the transaction has one more, and its range proof covers one value more still (the remainder of the tax).
+// output: the transaction has one more, and its range proof (a Bulletproof+) covers one value more still (the remainder
+// of the tax). Its amounts are 8 bytes and every input has a ring signature of the CLSAG form with three keys a member.
 size_t estimate_rct_tx_size(int n_inputs, int mixin, int n_outputs, size_t extra_size, bool bulletproof, bool tax = false)
 {
   if (tax)
@@ -959,14 +960,14 @@ size_t estimate_rct_tx_size(int n_inputs, int mixin, int n_outputs, size_t extra
     size += (size_t)n_inputs * (1 + 6 + ((size_t)mixin + 1) * 2 + 32);  // vin
     size += ((size_t)n_outputs + 1) * (6 + 32);                         // vout
     size += extra_size;
-    size += 1 + 4 + 5;                                                  // type, txnFee, taxSlot
+    size += 1 + 4 + 5 + 1;                                              // type, txnFee, taxSlot, taxClaim
+    size += ((size_t)n_outputs + 1) * (8 + 32);                         // ecdhInfo, outPk
     size_t log_padded_values = 0;
     while ((UINT64_C(1) << log_padded_values) < (uint64_t)n_outputs + 2)
       ++log_padded_values;
-    size += (2 * (6 + log_padded_values) + 4 + 5) * 32 + 3;             // the bulletproof
-    size += (size_t)n_inputs * (3 * 32 * ((size_t)mixin + 1) + 32);     // MGs of 3 rows
+    size += 32 * (6 + 2 * (6 + log_padded_values)) + 3;                 // the Bulletproof+
+    size += (size_t)n_inputs * 32 * ((size_t)mixin + 1 + 3);            // taxSigs: s, c1, D, E
     size += (size_t)32 * n_inputs * 2 + 32;                             // pseudoOuts, scaledOuts, taxRemainder
-    size += ((size_t)n_outputs + 1) * (2 * 32 + 32);                    // ecdhInfo, outPk
     LOG_PRINT_L2("estimated rct tx size with the network tax for " << n_inputs << " inputs with ring size " << (mixin+1) << " and " << n_outputs << " outputs and the tax: " << size);
     return size;
   }
@@ -1033,12 +1034,28 @@ size_t estimate_tx_size(bool use_rct, int n_inputs, int mixin, int n_outputs, si
 uint64_t estimate_tx_weight(bool use_rct, int n_inputs, int mixin, int n_outputs, size_t extra_size, bool bulletproof, bool tax = false)
 {
   size_t size = estimate_tx_size(use_rct, n_inputs, mixin, n_outputs, extra_size, bulletproof, tax);
-  // (with the tax: one output more, whose range proof covers the remainder of the tax too)
-  if (use_rct && bulletproof && n_outputs + (tax ? 1 : 0) > 2)
+  // with the tax: one output more, and a Bulletproof+ that covers the remainder of the tax too (Monero's clawback for
+  // Bulletproofs+ of more than two amounts)
+  if (use_rct && tax)
+  {
+    size_t log_padded_values = 0;
+    while ((UINT64_C(1) << log_padded_values) < (uint64_t)n_outputs + 2)
+      ++log_padded_values;
+    if (log_padded_values > 1)
+    {
+      const uint64_t bp_base = (32 * (6 + 7 * 2)) / 2;
+      const uint64_t bp_size = 32 * (6 + 2 * (6 + log_padded_values));
+      const uint64_t bp_clawback = (bp_base * (UINT64_C(1) << log_padded_values) - bp_size) * 4 / 5;
+      MDEBUG("clawback on size " << size << ": " << bp_clawback);
+      size += bp_clawback;
+    }
+    return size;
+  }
+  if (use_rct && bulletproof && n_outputs > 2)
   {
     const uint64_t bp_base = 368;
     size_t log_padded_outputs = 2;
-    while ((UINT64_C(1) << log_padded_outputs) < (uint64_t)n_outputs + (tax ? 2 : 0))
+    while ((UINT64_C(1) << log_padded_outputs) < (uint64_t)n_outputs)
       ++log_padded_outputs;
     uint64_t nlr = 2 * (6 + log_padded_outputs);
     const uint64_t bp_size = 32 * (9 + nlr);
@@ -8531,12 +8548,12 @@ bool wallet2::parse_unsigned_tx_from_str(const std::string &unsigned_tx_st, unsi
       return false;
     }
   }
-  else if (version == '\005')
+  else if (version == '\005' || version == '\006')
   {
     LOG_PRINT_L0("This unsigned transaction set was made by an older version of the wallet: make it again with this version");
     return false;
   }
-  else if (version == '\006')
+  else if (version == '\007')
   {
     try { s = decrypt_with_view_secret_key(s); }
     catch(const std::exception &e) { LOG_PRINT_L0("Failed to decrypt unsigned tx: " << e.what()); return false; }
@@ -8627,7 +8644,7 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
     // with the network tax, the last destination pays it to the mother wallet (that this is the network's mother wallet
     // is the network's to check: a transaction that pays another is not valid)
     THROW_WALLET_EXCEPTION_IF(sd.use_tax && sd.splitted_dsts.empty(), error::wallet_internal_error, "A transaction with the network tax has no destinations");
-    const cryptonote::tx_tax_data tax_data = {sd.tax_slot, sd.use_tax ? sd.splitted_dsts.back().addr : cryptonote::account_public_address{}};
+    const cryptonote::tx_tax_data tax_data = {sd.tax_slot, sd.use_tax ? sd.splitted_dsts.back().addr : cryptonote::account_public_address{}, sd.tax_claim};
     bool r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sd.sources, sd.splitted_dsts, sd.change_dts.addr, extra, ptx.tx, sd.unlock_time, is_public ? "public" : "private", (uint8_t)m_nettype, tx_key, additional_tx_keys, sd.use_rct, range_proof_type, m_multisig ? &msout : NULL, sd.use_tax ? &tax_data : NULL);
     THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sd.sources, sd.splitted_dsts, sd.unlock_time, m_nettype);
     // we don't test tx size, because we don't know the current limit, due to not having a blockchain,
@@ -8910,12 +8927,12 @@ bool wallet2::parse_tx_from_str(const std::string &signed_tx_st, std::vector<too
       return false;
     }
   }
-  else if (version == '\005')
+  else if (version == '\005' || version == '\006')
   {
     LOG_PRINT_L0("This signed transaction set was made by an older version of the wallet: make it again with this version");
     return false;
   }
-  else if (version == '\006')
+  else if (version == '\007')
   {
     try { s = decrypt_with_view_secret_key(s); }
     catch (const std::exception &e) { LOG_PRINT_L0("Failed to decrypt signed transaction: " << e.what()); return false; }
@@ -9263,8 +9280,8 @@ static bool check_multisig_rct_data(const rct::rctSig &theirs, const rct::rctSig
     if (!(theirs.outPk[i].dest == ours.outPk[i].dest)) { error = "output key differs"; return false; }
     rct::ecdhTuple their_ecdh = theirs.ecdhInfo[i];
     rct::ecdhTuple our_ecdh = ours.ecdhInfo[i];
-    rct::ecdhDecode(their_ecdh, amount_keys[i]);
-    rct::ecdhDecode(our_ecdh, amount_keys[i]);
+    rct::ecdhDecode(their_ecdh, amount_keys[i], theirs.type == rct::RCTTypeTax);
+    rct::ecdhDecode(our_ecdh, amount_keys[i], ours.type == rct::RCTTypeTax);
     if (!(their_ecdh.amount == our_ecdh.amount)) { error = "output amount differs"; return false; }
     rct::xmr_amount their_amount;
     if (!rct::h2d(their_amount, their_ecdh.amount)) { error = "output amount contains superfluous data"; return false; }
@@ -11049,7 +11066,7 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
     splitted_dsts.push_back(change_dts);
   }
   // the tax, last
-  const cryptonote::tx_tax_data tax_data = {tax_slot, m_pos_tax.mother};
+  cryptonote::tx_tax_data tax_data = {tax_slot, m_pos_tax.mother};
   if (tax)
     splitted_dsts.push_back(cryptonote::tx_destination_entry(found_money - worth_after_tax, m_pos_tax.mother, false));
 
@@ -11080,6 +11097,38 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
   LOG_PRINT_L2("constructed tx, r="<<r);
   THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sources, dsts, unlock_time, m_nettype);
   THROW_WALLET_EXCEPTION_IF(upper_transaction_weight_limit <= get_transaction_weight(tx), error::tx_too_big, tx, upper_transaction_weight_limit);
+
+  // The coin-age claim: none while blocks have room. When they are full, the least with which the daemon would put the
+  // transaction into the next block, if its tax is that much (the signature proves that the tax is at least the claim).
+  // The transaction is made again with it: it weighs the same.
+  if (tax)
+  {
+    const uint64_t weight = get_transaction_weight(tx);
+    const uint8_t claim = get_claim_advice(weight);
+    if (claim != 0)
+    {
+      const uint64_t tax_amount = found_money - worth_after_tax;
+      const uint64_t needed = claim <= rct::TAX_CLAIM_MAX ? rct::tax_claim_amount(claim) : 0;
+      if (claim > rct::TAX_CLAIM_MAX || needed > tax_amount)
+      {
+        // how long the coins have to rest for their tax to come to that: they pay rate * amount a second
+        uint64_t rest = 0;
+        if (claim <= rct::TAX_CLAIM_MAX && m_pos_tax.rate_per_trillion > 0 && worth_after_tax > 0)
+        {
+          const long double per_second = (long double)worth_after_tax * m_pos_tax.rate_per_trillion / pos::TAX_RATE_DENOMINATOR;
+          rest = per_second > 0 ? (uint64_t)std::ceil((needed - tax_amount) / per_second) : 0;
+        }
+        THROW_WALLET_EXCEPTION(error::tx_needs_coin_age, weight, needed, tax_amount, rest);
+      }
+      LOG_PRINT_L1("blocks are full: the transaction claims a tax of at least " << print_money(needed) << " (its tax is " << print_money(tax_amount) << ")");
+      tax_data.claim = claim;
+      sources = sources_copy;
+      tx = cryptonote::transaction();
+      r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sources, splitted_dsts, change_dts.addr, extra, tx, unlock_time, tx_privacy_settings, (uint8_t)m_nettype, tx_key, additional_tx_keys, true, range_proof_type, NULL, &tax_data);
+      THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sources, dsts, unlock_time, m_nettype);
+      THROW_WALLET_EXCEPTION_IF(get_transaction_weight(tx) != weight, error::wallet_internal_error, "The transaction with a coin-age claim weighs another amount");
+    }
+  }
 
   // work out the permutation done on sources
   std::vector<size_t> ins_order;
@@ -11166,10 +11215,11 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
   ptx.construction_data.extra = tx.extra;
   ptx.construction_data.unlock_time = unlock_time;
   ptx.construction_data.use_rct = true;
-  ptx.construction_data.use_bulletproofs = !tx.rct_signatures.p.bulletproofs.empty();
+  ptx.construction_data.use_bulletproofs = !tx.rct_signatures.p.bulletproofs.empty() || !tx.rct_signatures.p.bulletproofs_plus.empty();
   ptx.construction_data.dests = dsts;
   ptx.construction_data.use_tax = tax;
   ptx.construction_data.tax_slot = tax_slot;
+  ptx.construction_data.tax_claim = tax ? tax_data.claim : 0;
   // record which subaddress indices are being used as inputs
   ptx.construction_data.subaddr_account = subaddr_account;
   ptx.construction_data.subaddr_indices.clear();
@@ -11477,9 +11527,9 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
   THROW_WALLET_EXCEPTION_IF(subtract_fee_from_outputs.size() && *subtract_fee_from_outputs.crbegin() >= dsts.size(),
     error::subtract_fee_from_bad_index, *subtract_fee_from_outputs.crbegin());
 
-  // With the tax a transaction has an output for it, and its range proof one value more: room for change and at most
-  // BULLETPROOF_MAX_OUTPUTS - 3 destinations.
-  const size_t max_dsts = BULLETPROOF_MAX_OUTPUTS - (tax ? 3 : 1);
+  // With the tax a transaction has an output for it, and its range proof (a Bulletproof+) one value more: room for
+  // change and at most BULLETPROOF_PLUS_MAX_OUTPUTS - 3 destinations.
+  const size_t max_dsts = tax ? BULLETPROOF_PLUS_MAX_OUTPUTS - 3 : BULLETPROOF_MAX_OUTPUTS - 1;
 
   // throw if subtract_fee_from_outputs is enabled and we have too many outputs to fit into one tx
   THROW_WALLET_EXCEPTION_IF(subtract_fee_from_outputs.size() && dsts.size() > max_dsts,
@@ -12269,8 +12319,8 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
   LOG_PRINT_L2("Starting with " << unused_transfers_indices.size() << " non-dust outputs and " << unused_dust_indices.size() << " dust outputs");
 
   // (with the tax a transaction has an output for it, and its range proof one value more)
-  THROW_WALLET_EXCEPTION_IF(tax && outputs + 2 > BULLETPROOF_MAX_OUTPUTS, error::wallet_internal_error,
-      "With the network tax a sweep can have at most " + std::to_string(BULLETPROOF_MAX_OUTPUTS - 2) + " outputs");
+  THROW_WALLET_EXCEPTION_IF(tax && outputs + 2 > BULLETPROOF_PLUS_MAX_OUTPUTS, error::wallet_internal_error,
+      "With the network tax a sweep can have at most " + std::to_string(BULLETPROOF_PLUS_MAX_OUTPUTS - 2) + " outputs");
 
   if (unused_dust_indices.empty() && unused_transfers_indices.empty())
     return std::vector<wallet2::pending_tx>();
@@ -12485,7 +12535,12 @@ bool wallet2::use_fork_rules(uint8_t version, int64_t early_blocks) const
 //----------------------------------------------------------------------------------------------------
 uint64_t wallet2::get_upper_transaction_weight_limit() const
 {
-  return m_upper_transaction_weight_limit > 0 ? m_upper_transaction_weight_limit : UPPER_TRANSACTION_SIZE;
+  const uint64_t limit = m_upper_transaction_weight_limit > 0 ? m_upper_transaction_weight_limit : UPPER_TRANSACTION_SIZE;
+  // in the proof of stake era no heavier than the part of a block that needs no coin-age claim: such a transaction can
+  // always get in when blocks are not full
+  if (m_pos_tax.era && m_pos_tax.claim_free_weight > 0)
+    return std::min<uint64_t>(limit, m_pos_tax.claim_free_weight);
+  return limit;
 }
 //----------------------------------------------------------------------------------------------------
 std::vector<size_t> wallet2::select_available_outputs(const std::function<bool(const transfer_details &td)> &f) const
@@ -13025,7 +13080,7 @@ void wallet2::check_tx_key_helper(const cryptonote::transaction &tx, const crypt
         crypto::secret_key scalar1;
         crypto::derivation_to_scalar(found_derivation, n, scalar1);
         rct::ecdhTuple ecdh_info = tx.rct_signatures.ecdhInfo[n];
-        rct::ecdhDecode(ecdh_info, rct::sk2rct(scalar1));
+        rct::ecdhDecode(ecdh_info, rct::sk2rct(scalar1), tx.rct_signatures.type == rct::RCTTypeTax);
         const rct::key C = tx.rct_signatures.outPk[n].mask;
         rct::key Ctmp;
         THROW_WALLET_EXCEPTION_IF(sc_check(ecdh_info.mask.bytes) != 0, error::wallet_internal_error, "Bad ECDH input mask");
@@ -13227,7 +13282,7 @@ std::string wallet2::get_tx_proof(const cryptonote::transaction &tx, const crypt
           crypto::secret_key scalar;
           crypto::derivation_to_scalar(candidate_derivation, n, scalar);
           rct::ecdhTuple ecdh_info = tx.rct_signatures.ecdhInfo[n];
-          rct::ecdhDecode(ecdh_info, rct::sk2rct(scalar));
+          rct::ecdhDecode(ecdh_info, rct::sk2rct(scalar), true);
           rct::key commitment;
           if (sc_check(ecdh_info.mask.bytes) == 0 && sc_check(ecdh_info.amount.bytes) == 0)
           {
@@ -13757,10 +13812,11 @@ std::string wallet2::get_daemon_address() const
   return m_daemon_address;
 }
 //----------------------------------------------------------------------------------------------------
-bool wallet2::get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, std::string &err)
+bool wallet2::get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, std::string &err, uint64_t claim_weight)
 {
   err.clear();
   cryptonote::COMMAND_RPC_GET_POS_INFO::request req = AUTO_VAL_INIT(req);
+  req.claim_weight = claim_weight;
   info = cryptonote::COMMAND_RPC_GET_POS_INFO::response();
   std::string rpc_error;
   const bool r = invoke_http_json_rpc_with_error("get_pos_info", req, info, rpc_error, rpc_timeout);
@@ -13773,6 +13829,16 @@ bool wallet2::get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info,
   THROW_WALLET_EXCEPTION_IF(info.status == CORE_RPC_STATUS_BUSY, error::daemon_busy, "get_pos_info");
   THROW_WALLET_EXCEPTION_IF(info.status != CORE_RPC_STATUS_OK, error::wallet_generic_rpc_error, "get_pos_info", info.status);
   return true;
+}
+//----------------------------------------------------------------------------------------------------
+uint8_t wallet2::get_claim_advice(uint64_t weight)
+{
+  cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
+  std::string err;
+  THROW_WALLET_EXCEPTION_IF(!get_pos_info(info, err, weight), error::wallet_internal_error, "The daemon cannot say what coin-age claim a transaction needs: " + err);
+  // (a daemon of before the rule says nothing, which is the claim of none)
+  THROW_WALLET_EXCEPTION_IF(info.claim_advice > rct::TAX_CLAIM_MAX && info.claim_advice != 255, error::wallet_internal_error, "The daemon's coin-age claim is not understood");
+  return (uint8_t)info.claim_advice;
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::get_pos_era(uint64_t &start_height, uint64_t &seconds_per_slot)
@@ -13855,6 +13921,8 @@ bool wallet2::refresh_pos_tax(std::string &err)
   state.window_slots = info.tax_window_slots;
   state.anchor_height = info.anchor_height;
   state.genesis_time = info.genesis_time;
+  state.claim_free_weight = info.claim_free_weight;
+  state.claim_step_weight = info.claim_step_weight;
   if (state.era)
   {
     if (state.seconds_per_slot == 0 || state.rate_per_trillion >= pos::TAX_RATE_DENOMINATOR || state.window_slots == 0)

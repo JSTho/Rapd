@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 18
+#define CORE_RPC_VERSION_MINOR 19
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -2314,7 +2314,11 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
   {
     struct request_t
     {
+      // with a weight: the coin-age claim that a transaction of that weight needs now (claim_advice)
+      uint64_t claim_weight;
+
       BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_OPT(claim_weight, (uint64_t)0)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<request_t> request;
@@ -2341,6 +2345,16 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       uint64_t tax_rate_per_trillion;
       uint64_t tax_window_slots;
       std::string mother_address;
+      // the coin-age rule of blocks: the transactions of a block up to claim_free_weight bytes need no claim, after that one
+      // needs a claim (a lower bound of its tax, which its signature proves) of an atomic unit per 1024 bytes of its weight,
+      // doubled every claim_step_weight bytes
+      uint64_t claim_free_weight;
+      uint64_t claim_step_weight;
+      // asked with claim_weight: the least claim with which a transaction of that weight would be in a block made from the
+      // pool now, as a claim byte (0: none needed; 1 to 64: a claim of 2^(byte-1) atomic units; 255: no claim gets it into
+      // the next block) and as an amount
+      uint64_t claim_advice;
+      uint64_t claim_needed;
       // before the start: the validators that the network names for it, or on a test chain that starts from
       // deposits the deposits made so far and the validators that they give
       uint64_t deposits_before_start;
@@ -2397,6 +2411,10 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(tax_rate_per_trillion)
         KV_SERIALIZE(tax_window_slots)
         KV_SERIALIZE(mother_address)
+        KV_SERIALIZE(claim_free_weight)
+        KV_SERIALIZE(claim_step_weight)
+        KV_SERIALIZE(claim_advice)
+        KV_SERIALIZE(claim_needed)
         KV_SERIALIZE(deposits_before_start)
         KV_SERIALIZE(validators_before_start)
         KV_SERIALIZE(anchor_height)

@@ -3064,7 +3064,7 @@ bool Blockchain::expand_transaction_2(transaction &tx, const crypto::hash &tx_pr
     for (size_t n = 0; n < tx.vin.size(); ++n)
       rv.p.MGs[0].II[n] = rct::ki2rct(boost::get<txin_to_key>(tx.vin[n]).k_image);
   }
-  else if (rv.type == rct::RCTTypeSimple || rv.type == rct::RCTTypeBulletproof || rv.type == rct::RCTTypeTax)
+  else if (rv.type == rct::RCTTypeSimple || rv.type == rct::RCTTypeBulletproof)
   {
     CHECK_AND_ASSERT_MES(rv.p.MGs.size() == tx.vin.size(), false, "Bad MGs size");
     for (size_t n = 0; n < tx.vin.size(); ++n)
@@ -3072,6 +3072,12 @@ bool Blockchain::expand_transaction_2(transaction &tx, const crypto::hash &tx_pr
       rv.p.MGs[n].II.resize(1);
       rv.p.MGs[n].II[0] = rct::ki2rct(boost::get<txin_to_key>(tx.vin[n]).k_image);
     }
+  }
+  else if (rv.type == rct::RCTTypeTax)
+  {
+    CHECK_AND_ASSERT_MES(rv.p.taxSigs.size() == tx.vin.size(), false, "Bad taxSigs size");
+    for (size_t n = 0; n < tx.vin.size(); ++n)
+      rv.p.taxSigs[n].I = rct::ki2rct(boost::get<txin_to_key>(tx.vin[n]).k_image);
   }
   else
   {
@@ -3367,17 +3373,36 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
         }
       }
 
-      if (rv.p.MGs.size() != tx.vin.size())
+      if (rv.type == rct::RCTTypeTax)
       {
-        MERROR_VER("Failed to check ringct signatures: mismatched MGs/vin sizes");
-        return false;
-      }
-      for (size_t n = 0; n < tx.vin.size(); ++n)
-      {
-        if (rv.p.MGs[n].II.empty() || memcmp(&boost::get<txin_to_key>(tx.vin[n]).k_image, &rv.p.MGs[n].II[0], 32))
+        if (rv.p.taxSigs.size() != tx.vin.size())
         {
-          MERROR_VER("Failed to check ringct signatures: mismatched key image");
+          MERROR_VER("Failed to check ringct signatures: mismatched taxSigs/vin sizes");
           return false;
+        }
+        for (size_t n = 0; n < tx.vin.size(); ++n)
+        {
+          if (memcmp(&boost::get<txin_to_key>(tx.vin[n]).k_image, &rv.p.taxSigs[n].I, 32))
+          {
+            MERROR_VER("Failed to check ringct signatures: mismatched key image");
+            return false;
+          }
+        }
+      }
+      else
+      {
+        if (rv.p.MGs.size() != tx.vin.size())
+        {
+          MERROR_VER("Failed to check ringct signatures: mismatched MGs/vin sizes");
+          return false;
+        }
+        for (size_t n = 0; n < tx.vin.size(); ++n)
+        {
+          if (rv.p.MGs[n].II.empty() || memcmp(&boost::get<txin_to_key>(tx.vin[n]).k_image, &rv.p.MGs[n].II[0], 32))
+          {
+            MERROR_VER("Failed to check ringct signatures: mismatched key image");
+            return false;
+          }
         }
       }
 
@@ -3762,6 +3787,27 @@ bool Blockchain::tax_slot_fits(const transaction &tx, uint64_t slot, bool pool) 
   if (tax_slot > slot + (pool ? 1 : 0))
     return false;
   return slot <= tax_slot || slot - tax_slot <= window;
+}
+//------------------------------------------------------------------
+bool Blockchain::get_claim_rule(uint64_t &free_weight, uint64_t &step_weight) const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (!m_pos.enabled())
+    return false;
+  const pos::config &c = m_pos.config();
+  free_weight = c.claim_free_weight;
+  step_weight = c.claim_step_weight;
+  return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::claim_can_fit(const transaction &tx, uint64_t weight) const
+{
+  if (tx.version < 2 || tx.rct_signatures.type != rct::RCTTypeTax)
+    return true;
+  uint64_t free_weight = 0, step_weight = 0;
+  if (!get_claim_rule(free_weight, step_weight))
+    return true;
+  return pos::claim_fits(rct::tax_claim_amount(tx.rct_signatures.taxClaim), weight, weight, free_weight, step_weight);
 }
 //------------------------------------------------------------------
 bool Blockchain::tax_slot_fits_now(const transaction &tx) const
@@ -4287,6 +4333,7 @@ leave:
 
   size_t coinbase_weight = get_transaction_weight(bl.miner_tx);
   size_t cumulative_block_weight = coinbase_weight;
+  uint64_t pos_txs_weight = 0; // of the transactions so far, for the coin-age rule
 
   std::vector<transaction> txs;
   std::vector<txpool_tx_meta_t> txs_meta;       // what the pool knew about them
@@ -4432,6 +4479,24 @@ leave:
     t_checktx += cc;
     fee_summary += tx_meta.fee;
     cumulative_block_weight += tx_meta.weight;
+
+    // the coin-age rule (pos::claim_needed): in the block's order, each transaction needs a claim for the place it takes.
+    // It needs nothing but the block, so a block that breaks it is invalid wherever it is.
+    if (pos_block)
+    {
+      pos_txs_weight += tx_meta.weight;
+      const pos::config &c = m_pos.config();
+      const uint64_t claim = tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax ? rct::tax_claim_amount(tx.rct_signatures.taxClaim) : 0;
+      if (!pos::claim_fits(claim, tx_meta.weight, pos_txs_weight, c.claim_free_weight, c.claim_step_weight))
+      {
+        MERROR_VER("Block with id: " << id << " has a transaction (id: " << tx_id << ") whose coin-age claim of " << claim << " is less than its place needs: "
+            << pos::claim_needed(tx_meta.weight, pos_txs_weight, c.claim_free_weight, c.claim_step_weight) << " for " << tx_meta.weight << " bytes ending at " << pos_txs_weight);
+        add_block_as_invalid(bl, id);
+        bvc.m_verifivation_failed = true;
+        return_tx_to_pool(bl, txs, txs_meta);
+        goto leave;
+      }
+    }
   }
 
   m_blocks_txs_check.clear();

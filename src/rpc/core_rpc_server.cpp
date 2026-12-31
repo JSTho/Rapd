@@ -2453,6 +2453,10 @@ namespace cryptonote
     const Blockchain &bc = m_core.get_blockchain_storage();
     res = {};
     res.own_validator_keys = m_core.get_pos_validator().key_count();
+    // (first, without the state's lock: the pool takes its own and then the chain's)
+    uint8_t advice = 0;
+    const uint64_t block_txs_weight = bc.get_current_cumulative_block_weight_limit() > CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE ? bc.get_current_cumulative_block_weight_limit() - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE : 0;
+    const bool with_advice = req.claim_weight > 0 && m_core.get_claim_advice(req.claim_weight, block_txs_weight, advice);
     crypto::hash head = crypto::null_hash, final_root = crypto::null_hash;
     // (while blocks are added, the state is ahead of what others see of the database)
     const core::state_lock lock(m_core);
@@ -2471,6 +2475,13 @@ namespace cryptonote
       res.min_genesis_validators = c.min_genesis_active_validator_count;
       res.tax_rate_per_trillion = c.tax_rate_per_trillion;
       res.tax_window_slots = c.tax_window_slots;
+      res.claim_free_weight = c.claim_free_weight;
+      res.claim_step_weight = c.claim_step_weight;
+      if (with_advice)
+      {
+        res.claim_advice = advice;
+        res.claim_needed = advice <= rct::TAX_CLAIM_MAX ? rct::tax_claim_amount(advice) : 0;
+      }
       res.min_stake_tax_payout = c.min_partial_withdrawal;
       // (a named start: the validators that the network names, and the time of slot 0, are known before it)
       res.deposits_before_start = c.named_start() ? p.start_validators().size() : p.old_deposit_count();

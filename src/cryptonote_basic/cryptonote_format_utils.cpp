@@ -104,7 +104,37 @@ namespace cryptonote
       if (!base_only)
       {
         const bool bulletproof = rct::is_rct_bulletproof(rv.type);
-        if (bulletproof)
+        if (rv.type == rct::RCTTypeTax)
+        {
+          // one Bulletproof+ for the outputs and the remainder; the commitment of the tax output less
+          // the coin-age claim (see rct::genRctTax)
+          if (rv.p.bulletproofs_plus.size() != 1)
+          {
+            LOG_PRINT_L1("Failed to parse transaction from blob, bad bulletproofs_plus size in tx " << get_transaction_hash(tx));
+            return false;
+          }
+          if (rv.p.bulletproofs_plus[0].L.size() < 6)
+          {
+            LOG_PRINT_L1("Failed to parse transaction from blob, bad bulletproofs_plus L size in tx " << get_transaction_hash(tx));
+            return false;
+          }
+          const size_t n_amounts = tx.vout.size();
+          const size_t max_outputs = rct::n_bulletproof_plus_max_amounts(rv.p.bulletproofs_plus[0]);
+          if (n_amounts == 0 || max_outputs < n_amounts + 1)
+          {
+            LOG_PRINT_L1("Failed to parse transaction from blob, bad bulletproofs_plus max outputs in tx " << get_transaction_hash(tx));
+            return false;
+          }
+          CHECK_AND_ASSERT_MES(n_amounts == rv.outPk.size(), false, "Internal error filling out V");
+          rv.p.bulletproofs_plus[0].V.resize(n_amounts + 1);
+          for (size_t i = 0; i + 1 < n_amounts; ++i)
+            rv.p.bulletproofs_plus[0].V[i] = rct::scalarmultKey(rv.outPk[i].mask, rct::INV_EIGHT);
+          rct::key tax_less_claim;
+          rct::subKeys(tax_less_claim, rv.outPk[n_amounts - 1].mask, rct::scalarmultH(rct::d2h(rct::tax_claim_amount(rv.taxClaim))));
+          rv.p.bulletproofs_plus[0].V[n_amounts - 1] = rct::scalarmultKey(tax_less_claim, rct::INV_EIGHT);
+          rv.p.bulletproofs_plus[0].V[n_amounts] = rv.p.taxRemainder;
+        }
+        else if (bulletproof)
         {
           if (rv.p.bulletproofs.size() != 1)
           {
@@ -116,21 +146,17 @@ namespace cryptonote
             LOG_PRINT_L1("Failed to parse transaction from blob, bad bulletproofs L size in tx " << get_transaction_hash(tx));
             return false;
           }
-          // (the range proof of a tax signature also proves the remainder, see rct::genRctTax)
-          const bool tax = rv.type == rct::RCTTypeTax;
           const size_t max_outputs = 1 << (rv.p.bulletproofs[0].L.size() - 6);
-          if (max_outputs < tx.vout.size() + (tax ? 1 : 0))
+          if (max_outputs < tx.vout.size())
           {
             LOG_PRINT_L1("Failed to parse transaction from blob, bad bulletproofs max outputs in tx " << get_transaction_hash(tx));
             return false;
           }
           const size_t n_amounts = tx.vout.size();
           CHECK_AND_ASSERT_MES(n_amounts == rv.outPk.size(), false, "Internal error filling out V");
-          rv.p.bulletproofs[0].V.resize(n_amounts + (tax ? 1 : 0));
+          rv.p.bulletproofs[0].V.resize(n_amounts);
           for (size_t i = 0; i < n_amounts; ++i)
             rv.p.bulletproofs[0].V[i] = rct::scalarmultKey(rv.outPk[i].mask, rct::INV_EIGHT);
-          if (tax)
-            rv.p.bulletproofs[0].V[n_amounts] = rv.p.taxRemainder;
         }
       }
     }
@@ -304,10 +330,11 @@ namespace cryptonote
         // skip txnFee
         READ_VARINT(dummy);
 
-        // and the tax slot of a tax signature
+        // and the tax slot and the coin-age claim of a tax signature
         if (rct_type == rct::RCTTypeTax)
         {
           READ_VARINT(dummy);
+          SKIP(1);
         }
 
         // if RCTTypeSimple, skip pseudoOutputs
@@ -316,8 +343,8 @@ namespace cryptonote
           SKIP(32 * summary_out.n_inputs);
         }
 
-        // skip ECDH info (mask and amount) and amount commitments
-        const std::ptrdiff_t ecdh_tuple_len = 64;
+        // skip ECDH info (mask and amount; 8 bytes of the amount for a tax signature) and amount commitments
+        const std::ptrdiff_t ecdh_tuple_len = rct_type == rct::RCTTypeTax ? 8 : 64;
         const std::ptrdiff_t output_stuff_len = summary_out.n_outputs * (ecdh_tuple_len + 32);
         SKIP(output_stuff_len);
       }
@@ -476,6 +503,25 @@ namespace cryptonote
     if (tx.version < 2)
       return blob_size;
     const rct::rctSig &rv = tx.rct_signatures;
+    if (rv.type == rct::RCTTypeTax)
+    {
+      // a Bulletproof+ for the outputs and the remainder: Monero's clawback for proofs of more than two amounts
+      const size_t n_outputs = tx.vout.size();
+      const size_t n_padded_outputs = rct::n_bulletproof_plus_max_amounts(rv.p.bulletproofs_plus);
+      if (n_padded_outputs <= 2)
+        return blob_size;
+      const uint64_t bp_base = (32 * (6 + 7 * 2)) / 2; // notional size of a 2 output proof, normalized to 1 proof (ie, divided by 2)
+      size_t nlr = 0;
+      while ((1u << nlr) < n_padded_outputs)
+        ++nlr;
+      nlr += 6;
+      const size_t bp_size = 32 * (6 + 2 * nlr);
+      CHECK_AND_ASSERT_THROW_MES_L1(n_outputs + 1 <= BULLETPROOF_PLUS_MAX_OUTPUTS, "maximum number of outputs is " + std::to_string(BULLETPROOF_PLUS_MAX_OUTPUTS - 1) + " per tax transaction");
+      CHECK_AND_ASSERT_THROW_MES_L1(bp_base * n_padded_outputs >= bp_size, "Invalid bulletproof clawback");
+      const uint64_t bp_clawback = (bp_base * n_padded_outputs - bp_size) * 4 / 5;
+      CHECK_AND_ASSERT_THROW_MES_L1(bp_clawback <= std::numeric_limits<uint64_t>::max() - blob_size, "Weight overflow");
+      return blob_size + bp_clawback;
+    }
     if (!rct::is_rct_bulletproof(rv.type))
       return blob_size;
     const size_t n_outputs = tx.vout.size();

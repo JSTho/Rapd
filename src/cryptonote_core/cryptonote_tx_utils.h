@@ -134,6 +134,8 @@ namespace cryptonote
   {
     uint64_t tax_slot;
     account_public_address mother;
+    // the coin-age claim (rct::tax_claim_amount): the tax is at least this much, for a place in a full block
+    uint8_t claim = 0;
   };
 
   //---------------------------------------------------------------

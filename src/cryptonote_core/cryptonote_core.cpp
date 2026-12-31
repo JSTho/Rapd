@@ -927,6 +927,16 @@ namespace cryptonote
     return true;
   }
   //-----------------------------------------------------------------------------------------------
+  static bool is_canonical_bulletproof_plus_layout(const std::vector<rct::BulletproofPlus> &proofs)
+  {
+    if (proofs.size() != 1)
+      return false;
+    const size_t sz = proofs[0].V.size();
+    if (sz == 0 || sz > BULLETPROOF_PLUS_MAX_OUTPUTS)
+      return false;
+    return true;
+  }
+  //-----------------------------------------------------------------------------------------------
   bool core::handle_incoming_tx_accumulated_batch(std::vector<tx_verification_batch_info> &tx_info, bool keeped_by_block)
   {
     bool ret = true;
@@ -986,10 +996,20 @@ namespace cryptonote
           }
           break;
         case rct::RCTTypeBulletproof:
-        case rct::RCTTypeTax:
           if (!is_canonical_bulletproof_layout(rv.p.bulletproofs))
           {
             MERROR_VER("Bulletproof does not have canonical form");
+            set_semantics_failed(tx_info[n].tx_hash);
+            tx_info[n].tvc.m_verifivation_failed = true;
+            tx_info[n].result = false;
+            break;
+          }
+          rvv.push_back(&rv); // delayed batch verification
+          break;
+        case rct::RCTTypeTax:
+          if (!is_canonical_bulletproof_plus_layout(rv.p.bulletproofs_plus))
+          {
+            MERROR_VER("Bulletproof+ does not have canonical form");
             set_semantics_failed(tx_info[n].tx_hash);
             tx_info[n].tvc.m_verifivation_failed = true;
             tx_info[n].result = false;
@@ -2009,6 +2029,11 @@ namespace cryptonote
   size_t core::get_pool_transactions_count(bool include_unrelayed_txes) const
   {
     return m_mempool.get_transactions_count(include_unrelayed_txes);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::get_claim_advice(uint64_t weight, uint64_t max_weight, uint8_t &claim) const
+  {
+    return m_mempool.get_claim_advice(weight, max_weight, claim);
   }
   //-----------------------------------------------------------------------------------------------
   bool core::have_block(const crypto::hash& id, int *where) const

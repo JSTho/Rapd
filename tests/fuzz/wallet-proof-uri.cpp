@@ -256,7 +256,7 @@ static void fuzz_tx_proof(FuzzedDataProvider &fdp)
       rct::ctkey out_pk;
       out_pk.dest = rct::pk2rct(out_key);
       out_pk.mask = rct::commit(amount, ecdh.mask);
-      rct::ecdhEncode(ecdh, shared_secret);
+      rct::ecdhEncode(ecdh, shared_secret, false);
       tx.rct_signatures.ecdhInfo.push_back(ecdh);
       tx.rct_signatures.outPk.push_back(out_pk);
     }

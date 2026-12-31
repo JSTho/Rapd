@@ -36,6 +36,7 @@
 #include "tx_pool.h"
 #include "pos_tx.h"
 #include "pos_validator.h"
+#include "pos/pos_tax.h"
 #include "common/notify.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
@@ -1452,6 +1453,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
   {
     uint64_t weight;
     uint64_t fee;
+    uint64_t claim;
     bool has_deposit;
     pos::deposit deposit;
     cryptonote::blobdata blob;
@@ -1490,13 +1492,38 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
         continue;
       c.weight = meta.weight;
       c.fee = meta.fee;
+      c.claim = tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax ? rct::tax_claim_amount(tx.rct_signatures.taxClaim) : 0;
       c.has_deposit = get_pos_deposit_from_tx(tx, m_pos.config(), c.deposit);
       if (c.has_deposit && ++n_deposits > pos::MAX_DEPOSITS_PER_BLOCK)
         break;
       kept.push_back(tx_id);
       chosen.push_back(std::move(c));
     }
-    b.tx_hashes.swap(kept);
+
+    // The coin-age rule: of those, in the pool's order (the most claim per byte first), the ones that the block can take,
+    // in the order it takes them (the least claim per byte first). In quiet times that is all of them.
+    std::vector<pos::claim_candidate> candidates;
+    candidates.reserve(chosen.size());
+    uint64_t total = 0;
+    for (const chosen_tx &c: chosen)
+    {
+      candidates.push_back({c.weight, c.claim});
+      total += c.weight;
+    }
+    const std::vector<size_t> order = pos::claim_block_order(candidates, m_pos.config().claim_free_weight, m_pos.config().claim_step_weight, total);
+    std::vector<chosen_tx> ordered;
+    std::vector<crypto::hash> ordered_ids;
+    ordered.reserve(order.size());
+    ordered_ids.reserve(order.size());
+    for (size_t i: order)
+    {
+      ordered.push_back(std::move(chosen[i]));
+      ordered_ids.push_back(kept[i]);
+    }
+    if (ordered.size() < chosen.size())
+      MDEBUG("The coin-age rule leaves " << chosen.size() - ordered.size() << " of " << chosen.size() << " transactions out of the block of slot " << slot);
+    chosen.swap(ordered);
+    b.tx_hashes.swap(ordered_ids);
   }
 
   // The miner transaction pays the withdrawals that the state names, the tax on the coins at

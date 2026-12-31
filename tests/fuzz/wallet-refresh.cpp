@@ -264,7 +264,7 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
       const rct::key commitment = fdp.ConsumeIntegralInRange<int>(0, 15) == 0
           ? rct::scalarmultBase(rct::sk2rct(consume_scalar(fdp)))
           : rct::commit(amount, ecdh.mask);
-      rct::ecdhEncode(ecdh, shared_secret);
+      rct::ecdhEncode(ecdh, shared_secret, false);
       tx.rct_signatures.ecdhInfo.push_back(ecdh);
       rct::ctkey out_pk;
       out_pk.dest = rct::pk2rct(out_key);

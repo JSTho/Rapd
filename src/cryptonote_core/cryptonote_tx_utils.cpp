@@ -543,8 +543,9 @@ namespace cryptonote
         hwdev.derivation_to_scalar(derivation, output_index, scalar1);
         amount_keys.push_back(rct::sk2rct(scalar1));
       }
+      // (as in Monero's compact amounts the mask comes from the amount key, so that the receiver finds it)
       if (tax)
-        out_masks.push_back(rct::skGen());
+        out_masks.push_back(hwdev.genCommitmentMask(amount_keys.back()));
       if (is_mother_destination(dst_entr))
       {
         out_eph_public_key = get_mother_output_key(rct::commit(dst_entr.amount, out_masks.back()), dst_entr.addr.m_spend_public_key);
@@ -748,7 +749,7 @@ namespace cryptonote
           tax_factors.push_back(src.tax_factors);
         try
         {
-          tx.rct_signatures = rct::genRctTax(rct::hash2rct(tx_prefix_hash), inSk, destinations, inamounts, outamounts, out_masks, mixRing, tax_factors, tax->tax_slot, amount_keys, index, outSk, hwdev);
+          tx.rct_signatures = rct::genRctTax(rct::hash2rct(tx_prefix_hash), inSk, destinations, inamounts, outamounts, out_masks, mixRing, tax_factors, tax->tax_slot, tax->claim, amount_keys, index, outSk, hwdev);
         }
         catch (const std::exception &e)
         {

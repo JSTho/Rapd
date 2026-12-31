@@ -117,8 +117,9 @@ namespace cryptonote
       // the amount and its mask, as the sender encrypted them for the holder of the view key
       crypto::secret_key shared;
       crypto::derivation_to_scalar(derivation, index, shared);
+      // (a tax transaction keeps 8 bytes of the amount and makes the mask from the amount key)
       rct::ecdhTuple info = rv.ecdhInfo[index];
-      rct::ecdhDecode(info, rct::sk2rct(shared));
+      rct::ecdhDecode(info, rct::sk2rct(shared), rv.type == rct::RCTTypeTax);
       if (sc_check(info.mask.bytes) != 0 || sc_check(info.amount.bytes) != 0)
         return 0;
       // they count only if they open the commitment that the transaction's sums were checked with

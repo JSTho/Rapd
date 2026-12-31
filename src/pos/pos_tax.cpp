@@ -28,6 +28,9 @@
 
 #include "pos_tax.h"
 
+#include <algorithm>
+#include <limits>
+
 namespace pos
 {
   namespace
@@ -82,5 +85,114 @@ namespace pos
       return false;
     slot = (block_timestamp - genesis_time) / seconds_per_slot;
     return true;
+  }
+
+  uint64_t claim_needed(uint64_t weight, uint64_t cumulative, uint64_t free_weight, uint64_t step_weight)
+  {
+    if (cumulative <= free_weight || step_weight == 0)
+      return 0;
+    const uint64_t steps = (cumulative - free_weight - 1) / step_weight;
+    // weight * 2^steps / 1024, rounded up; more than any claim (2^63) if it does not fit 64 bits
+    if (steps >= 64)
+      return std::numeric_limits<uint64_t>::max();
+    const unsigned __int128 need = (((unsigned __int128)weight << steps) + 1023) / 1024;
+    return need > std::numeric_limits<uint64_t>::max() ? std::numeric_limits<uint64_t>::max() : (uint64_t)need;
+  }
+
+  bool claim_fits(uint64_t claim_amount, uint64_t weight, uint64_t cumulative, uint64_t free_weight, uint64_t step_weight)
+  {
+    const uint64_t need = claim_needed(weight, cumulative, free_weight, step_weight);
+    return need != std::numeric_limits<uint64_t>::max() && claim_amount >= need;
+  }
+
+  std::vector<bool> claim_block_taken(const std::vector<claim_candidate> &candidates, uint64_t free_weight, uint64_t step_weight, uint64_t max_weight)
+  {
+    // the ones taken, from the last of the block to the first: a new one goes to the end of this list
+    std::vector<size_t> taken;
+    std::vector<bool> result(candidates.size(), false);
+    uint64_t total = 0;
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+      const claim_candidate &c = candidates[i];
+      if (c.weight == 0 || c.weight > max_weight || total > max_weight - c.weight)
+        continue;
+      // first in the block: it ends at its own weight, and everyone taken so far moves back by it
+      uint64_t cumulative = c.weight;
+      bool fits = claim_fits(c.claim, c.weight, cumulative, free_weight, step_weight);
+      for (size_t k = taken.size(); fits && k > 0; --k)
+      {
+        const claim_candidate &t = candidates[taken[k - 1]];
+        cumulative += t.weight;
+        fits = claim_fits(t.claim, t.weight, cumulative, free_weight, step_weight);
+      }
+      if (!fits)
+        continue;
+      taken.push_back(i);
+      result[i] = true;
+      total += c.weight;
+    }
+    return result;
+  }
+
+  std::vector<size_t> claim_block_order(const std::vector<claim_candidate> &candidates, uint64_t free_weight, uint64_t step_weight, uint64_t max_weight)
+  {
+    const std::vector<bool> taken = claim_block_taken(candidates, free_weight, step_weight, max_weight);
+    std::vector<size_t> order;
+    for (size_t i = candidates.size(); i > 0; --i)
+      if (taken[i - 1])
+        order.push_back(i - 1);
+    return order;
+  }
+
+  uint8_t claim_advice(std::vector<claim_candidate> candidates, uint64_t weight, uint64_t free_weight, uint64_t step_weight, uint64_t max_weight)
+  {
+    if (weight == 0 || weight > max_weight)
+      return 255;
+    // by claim per byte, the most first (a stable sort: of equal ones the pool's first stays first)
+    std::stable_sort(candidates.begin(), candidates.end(), [](const claim_candidate &a, const claim_candidate &b) {
+      return (unsigned __int128)a.claim * b.weight > (unsigned __int128)b.claim * a.weight;
+    });
+    const std::vector<bool> taken = claim_block_taken(candidates, free_weight, step_weight, max_weight);
+    // Whether a claim gets it in: the candidates with as much claim per byte or more come before it in the pool, and
+    // what they leave is the same as without it; it goes first in the block, before those of them that are taken.
+    // (The more it claims, the fewer come before it: the answer is the same for every claim from the least one up.)
+    const auto gets_in = [&](uint8_t k) {
+      const uint64_t claim = k == 0 ? 0 : (uint64_t)1 << (k - 1);
+      size_t ahead = 0;
+      while (ahead < candidates.size() && (unsigned __int128)candidates[ahead].claim * weight >= (unsigned __int128)claim * candidates[ahead].weight)
+        ++ahead;
+      uint64_t total = 0;
+      for (size_t i = 0; i < ahead; ++i)
+        if (taken[i])
+          total += candidates[i].weight;
+      if (total > max_weight - weight)
+        return false;
+      uint64_t cumulative = weight;
+      if (!claim_fits(claim, weight, cumulative, free_weight, step_weight))
+        return false;
+      for (size_t i = ahead; i > 0; --i)
+      {
+        if (!taken[i - 1])
+          continue;
+        cumulative += candidates[i - 1].weight;
+        if (!claim_fits(candidates[i - 1].claim, candidates[i - 1].weight, cumulative, free_weight, step_weight))
+          return false;
+      }
+      return true;
+    };
+    if (!gets_in(64))
+      return 255;
+    uint8_t low = 0, high = 64; // gets_in(high)
+    if (gets_in(0))
+      return 0;
+    while (high - low > 1)
+    {
+      const uint8_t mid = (low + high) / 2;
+      if (gets_in(mid))
+        high = mid;
+      else
+        low = mid;
+    }
+    return high;
   }
 }

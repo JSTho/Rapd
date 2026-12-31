@@ -258,6 +258,7 @@ static_assert(BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT >= 2 * HASH_OF_HASHES_STEP 
 #define DEFAULT_TXPOOL_MAX_WEIGHT               648000000ull // 3 days at 300000, in bytes
 
 #define BULLETPROOF_MAX_OUTPUTS                 16
+#define BULLETPROOF_PLUS_MAX_OUTPUTS            16
 
 // New constants are intended to go here
 namespace config
@@ -316,6 +317,8 @@ namespace config
 
   // Hash domain separators
   const char HASH_KEY_BULLETPROOF_EXPONENT[] = "bulletproof";
+  const char HASH_KEY_BULLETPROOF_PLUS_EXPONENT[] = "bulletproof_plus";
+  const char HASH_KEY_BULLETPROOF_PLUS_TRANSCRIPT[] = "bulletproof_plus_transcript";
   const char HASH_KEY_RINGDB[] = "ringdsb";
   const char HASH_KEY_SUBADDRESS[] = "SubAddr";
   const unsigned char HASH_KEY_ENCRYPTED_PAYMENT_ID = 0x8d;
@@ -330,6 +333,11 @@ namespace config
   const unsigned char HASH_KEY_MULTISIG_KEY_AGGREGATION[] = "Multisig_key_agg";
   const constexpr char HASH_KEY_MULTISIG_TX_PRIVKEYS_SEED[] = "multisig_tx_privkeys_seed";
   const constexpr char HASH_KEY_MULTISIG_TX_PRIVKEYS[] = "multisig_tx_privkeys";
+  // the ring signatures of the network tax (rct::RCTTypeTax): CLSAG with three keys per ring member
+  const unsigned char HASH_KEY_TAX_CLSAG_ROUND[] = "Rapd_tax_CLSAG_round";
+  const unsigned char HASH_KEY_TAX_CLSAG_AGG_0[] = "Rapd_tax_CLSAG_agg_0";
+  const unsigned char HASH_KEY_TAX_CLSAG_AGG_1[] = "Rapd_tax_CLSAG_agg_1";
+  const unsigned char HASH_KEY_TAX_CLSAG_AGG_2[] = "Rapd_tax_CLSAG_agg_2";
 
   // Multisig
   const uint32_t MULTISIG_MAX_SIGNERS{16};

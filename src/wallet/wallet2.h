@@ -357,6 +357,9 @@ private:
       // carry their ring members' tax factors, and the tax is counted to tax_slot.
       bool use_tax = false;
       uint64_t tax_slot = 0;
+      // the coin-age claim that the signature proves (rct::tax_claim_amount): a lower bound of the tax, for a place in a
+      // full block
+      uint8_t tax_claim = 0;
 
       BEGIN_SERIALIZE_OBJECT()
         FIELD(sources)
@@ -372,7 +375,10 @@ private:
         FIELD(subaddr_indices)
         FIELD(use_tax)
         VARINT_FIELD(tax_slot)
+        FIELD(tax_claim)
         if (use_tax && splitted_dsts.empty())
+          return false;
+        if (tax_claim > rct::TAX_CLAIM_MAX || (tax_claim && !use_tax))
           return false;
       END_SERIALIZE()
     };
@@ -953,7 +959,10 @@ private:
     // as by the other calls.
     //
     // The daemon's proof of stake state.
-    bool get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, std::string &err);
+    bool get_pos_info(cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, std::string &err, uint64_t claim_weight = 0);
+    // the coin-age claim (a claim byte) that the daemon says a transaction of this weight needs for the next block: 0 in
+    // quiet times, 255 if no claim gets it in
+    uint8_t get_claim_advice(uint64_t weight);
     // The height of the first proof of stake block and the seconds of a slot: false when the
     // daemon's chain has no proof of stake blocks (or the daemon does not know of them).
     bool get_pos_era(uint64_t &start_height, uint64_t &seconds_per_slot);
@@ -985,6 +994,9 @@ private:
       uint64_t anchor_height = 0;
       uint64_t genesis_time = 0;
       cryptonote::account_public_address mother = {};
+      // the coin-age rule of blocks (pos::claim_needed); a transaction is made no heavier than the free part
+      uint64_t claim_free_weight = 0;
+      uint64_t claim_step_weight = 0;
     };
     // Reads the state from the daemon. False with the reason in err if the daemon's mother wallet is not the one of this
     // wallet's network (that of a trusted daemon of a test chain is believed). A daemon without proof of stake: no tax.
@@ -1954,7 +1966,7 @@ BOOST_CLASS_VERSION(tools::wallet2::multisig_tx_set, 1)
 BOOST_CLASS_VERSION(tools::wallet2::reserve_proof_entry, 0)
 BOOST_CLASS_VERSION(tools::wallet2::unsigned_tx_set, 1)
 BOOST_CLASS_VERSION(tools::wallet2::signed_tx_set, 1)
-BOOST_CLASS_VERSION(tools::wallet2::tx_construction_data, 4)
+BOOST_CLASS_VERSION(tools::wallet2::tx_construction_data, 5)
 BOOST_CLASS_VERSION(tools::wallet2::pending_tx, 3)
 BOOST_CLASS_VERSION(tools::wallet2::multisig_sig, 0)
 
@@ -2055,10 +2067,17 @@ namespace boost
       {
         x.use_tax = false;
         x.tax_slot = 0;
+        x.tax_claim = 0;
         return;
       }
       a & x.use_tax;
       a & x.tax_slot;
+      if (ver < 5)
+      {
+        x.tax_claim = 0;
+        return;
+      }
+      a & x.tax_claim;
     }
 
     template <class Archive>

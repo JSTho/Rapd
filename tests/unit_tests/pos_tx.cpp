@@ -115,13 +115,15 @@ namespace
 
       crypto::secret_key shared;
       crypto::derivation_to_scalar(derivation, i, shared);
+      // (a tax transaction keeps 8 bytes of the amount and makes the mask from the amount key)
+      const bool short_amount = rct_type == rct::RCTTypeTax;
       rct::ecdhTuple info;
-      info.mask = rct::skGen();
+      info.mask = short_amount ? rct::genCommitmentMask(rct::sk2rct(shared)) : rct::skGen();
       info.amount = rct::d2h(amount);
       rct::ctkey pk;
       pk.dest = rct::pk2rct(out_key);
       rct::addKeys2(pk.mask, info.mask, info.amount, rct::H);
-      rct::ecdhEncode(info, rct::sk2rct(shared));
+      rct::ecdhEncode(info, rct::sk2rct(shared), short_amount);
       tx.rct_signatures.ecdhInfo.push_back(info);
       tx.rct_signatures.outPk.push_back(pk);
     }
@@ -247,7 +249,7 @@ TEST(pos_tx, deposit_amount_is_what_the_stake_address_is_paid)
   pos::deposit d;
 
   // every kind of transaction that hides amounts, and the old kind that does not
-  for (uint8_t type: {rct::RCTTypeFull, rct::RCTTypeSimple, rct::RCTTypeBulletproof})
+  for (uint8_t type: {rct::RCTTypeFull, rct::RCTTypeSimple, rct::RCTTypeBulletproof, rct::RCTTypeTax})
   {
     const transaction tx = make_test_tx(extra, make_tx_key(), {{change, 777}, {stake, a1}, {change, 5}, {stake, a2}}, type);
     ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
@@ -311,7 +313,7 @@ TEST(pos_tx, deposit_amount_is_what_the_stake_address_is_paid)
     info.amount = rct::d2h(a1);
     info.amount.bytes[8] = 1;
     rct::addKeys2(tx.rct_signatures.outPk[0].mask, info.mask, info.amount, rct::H);
-    rct::ecdhEncode(info, rct::sk2rct(shared));
+    rct::ecdhEncode(info, rct::sk2rct(shared), false);
     tx.rct_signatures.ecdhInfo[0] = info;
     ASSERT_FALSE(get_pos_deposit_from_tx(tx, c, d));
   }

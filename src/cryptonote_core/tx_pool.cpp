@@ -925,19 +925,23 @@ namespace cryptonote
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
     const uint64_t now = time(nullptr);
-    // (in the proof of stake era a transaction that has been here longer has a tax slot that no block can take)
+    // (in the proof of stake era a transaction that has been here longer has a tax slot that no block can take. Its time
+    // counts from slot 0: before, the slots stand still, and one that comes then counts its tax to slot 0)
     const uint64_t tax_lifetime = m_blockchain.tax_pool_lifetime();
+    const uint64_t tax_clock_start = m_blockchain.with_pos([](const pos_chain &p) { return p.started() ? p.anchor().genesis_time : (uint64_t)0; });
     // One that came alone goes as soon as its tax window has passed. (One that came with a block stays as long as above: the
     // block can come back.)
     const uint64_t oldest_tax_slot = m_blockchain.oldest_tax_slot_now();
     std::list<std::pair<crypto::hash, uint64_t>> remove;
-    m_blockchain.for_all_txpool_txes([this, &remove, now, tax_lifetime, oldest_tax_slot](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
+    m_blockchain.for_all_txpool_txes([this, &remove, now, tax_lifetime, tax_clock_start, oldest_tax_slot](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
       const uint64_t tx_age = now >= meta.receive_time ? now - meta.receive_time : 0;
+      const uint64_t tax_since = std::max<uint64_t>(meta.receive_time, tax_clock_start);
+      const uint64_t tax_age = now >= tax_since ? now - tax_since : 0;
       const bool tax_window_passed = !meta.kept_by_block && meta.get_tax_slot() < oldest_tax_slot;
 
       if((tx_age > CRYPTONOTE_MEMPOOL_TX_LIVETIME && !meta.kept_by_block) ||
          (tx_age > CRYPTONOTE_MEMPOOL_TX_FROM_ALT_BLOCK_LIVETIME && meta.kept_by_block) ||
-         (tax_lifetime != 0 && tx_age > tax_lifetime) || tax_window_passed)
+         (tax_lifetime != 0 && tax_age > tax_lifetime) || tax_window_passed)
       {
         if (tax_window_passed)
           LOG_PRINT_L1("Tx " << txid << " removed from tx pool: the window of the slot that it counts its tax to, " << meta.get_tax_slot() << ", has passed");

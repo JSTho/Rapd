@@ -13906,6 +13906,13 @@ uint64_t wallet2::get_pos_tax_current_slot() const
 {
   if (!m_pos_tax.era || m_pos_tax.seconds_per_slot == 0)
     return m_pos_tax.current_slot;
+  // Before slot 0 the slots stand still: the daemon said 0, and the slots count from the time of slot 0 on (by this
+  // computer's clock, as long as the daemon has not said more)
+  if (m_pos_tax.current_slot == 0 && m_pos_tax.genesis_time != 0)
+  {
+    const uint64_t now = time(NULL);
+    return now > m_pos_tax.genesis_time ? (now - m_pos_tax.genesis_time) / m_pos_tax.seconds_per_slot : 0;
+  }
   const auto elapsed = std::chrono::steady_clock::now() - m_pos_tax_read_time;
   const uint64_t seconds = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::seconds>(elapsed).count());
   return m_pos_tax.current_slot + seconds / m_pos_tax.seconds_per_slot;

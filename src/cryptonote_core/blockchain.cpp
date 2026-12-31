@@ -537,7 +537,11 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   else if (!m_regtest_block_hashes.empty())
     load_block_hashes(epee::strspan<unsigned char>(m_regtest_block_hashes), false);
 #endif
-  if (m_delegate_blocks_need_hash && m_pos.config().named_start())
+  // A program that was started without the block hashes (a tool that only reads the database) has nothing to
+  // compare: it takes no block of the delegates' kind, and what the database holds was checked by the node that
+  // wrote it.
+  const bool has_block_hashes = m_nettype == FAKECHAIN ? !m_regtest_block_hashes.empty() : get_checkpoints != nullptr;
+  if (m_delegate_blocks_need_hash && has_block_hashes && m_pos.config().named_start())
   {
     // The block hashes of the program are X-Cash's history, and they end where Rapidly's own blocks begin: a
     // proof of stake block is not among them.

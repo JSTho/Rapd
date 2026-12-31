@@ -146,20 +146,6 @@ namespace daemon_args
   , false
   };
 
-  // Temporary consensus flags (Phase 2)
-  // Uses existing DPoS parameters: arg_rapidly_dpops_delegates_public_address and arg_rapidly_dpops_delegates_secret_key
-  const command_line::arg_descriptor<bool> arg_temp_consensus_enabled = {
-    "temp-consensus-enabled"
-  , "Enable temporary leader-based consensus (for migration period)"
-  , false
-  };
-
-  const command_line::arg_descriptor<bool> arg_temp_consensus_leader = {
-    "temp-consensus-leader"
-  , "Run as leader node (generates blocks)"
-  , false
-  };
-
   const command_line::arg_descriptor<bool> arg_zmq_rpc_disabled = {
     "no-zmq"
   , "Disable ZMQ RPC server"

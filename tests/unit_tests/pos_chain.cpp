@@ -61,11 +61,25 @@ namespace
     return pos::sha256(tag + ":" + std::to_string(n));
   }
 
+  // How proof of stake starts here. A public network names its first proof of stake block and its
+  // first validators; a test chain can start from deposits instead. The validators, the slots and
+  // their times are the same either way (the named start counts the validators' stakes as new
+  // coins). The tests run with the named start, and with the start from deposits when
+  // RAPD_TEST_POS_START=deposits is in the environment.
+  enum class start_kind { named, deposits };
+
+  start_kind default_start()
+  {
+    const char *kind = getenv("RAPD_TEST_POS_START");
+    return kind && std::string(kind) == "deposits" ? start_kind::deposits : start_kind::named;
+  }
+
   // A node's proof of stake part, and validators that feed it. Every node made with the same
   // number of validators has the same keys and starts from the same block, so what one makes
   // another can be given.
   struct chain_sim
   {
+    const start_kind kind;
     pos::config c;
     cryptonote::pos_chain chain;
     std::vector<pos::bls_secret_key> sks;       // validator i has key i
@@ -75,17 +89,24 @@ namespace
     std::vector<std::pair<cryptonote::block, crypto::hash>> blocks;   // what step() made
     std::string err;
 
-    explicit chain_sim(size_t validators, const pos::config &config = pos::test_config())
+    explicit chain_sim(size_t validators, const pos::config &config = pos::test_config(), start_kind start_as = default_start()): kind(start_as)
     {
+      // the block at height 1 is the last one of the old kind
       c = config;
-      c.deposit_start_height = 1;
+      c.start_height = kind == start_kind::named ? 2 : 0;
+      c.genesis_time = kind == start_kind::named ? START_TIME : 0;
+      c.deposit_start_height = kind == start_kind::named ? 0 : 1;
       if (!chain.set_config(c, err))
         throw std::runtime_error("configuration: " + err);
       for (size_t i = 0; i < validators; ++i)
         deposits.push_back(new_validator(i));
       anchor = tag_hash("anchor");
+      if (kind == start_kind::named && !chain.set_start(anchor, deposits, err))
+        throw std::runtime_error("the named start: " + err);
       if (!start())
         throw std::runtime_error("proof of stake did not start");
+      if (chain.anchor().height != 1 || chain.anchor().id != anchor || chain.anchor().genesis_time != START_TIME || chain.anchor().supply != start_supply())
+        throw std::runtime_error("proof of stake did not start as expected");
       const std::shared_ptr<const pos::state> s = chain.get_state_at_slot(anchor, 0, err);
       if (!s || s->validators().size() != validators)
         throw std::runtime_error("no state at the start");
@@ -94,10 +115,19 @@ namespace
           throw std::runtime_error("validators are not in the order of their keys");
     }
 
-    // gives the chain the block that brings the deposits (also once more, after a reset)
-    bool start()
+    // Gives the chain the last block of the old kind (also once more, after a reset): the block that the start
+    // names, a second older than slot 0, or the block that brings the deposits, whose time is that of slot 0.
+    bool start(uint64_t now_ms = START_TIME * 1000)
     {
-      return chain.on_old_block_added(1, anchor, START_TIME, START_SUPPLY, deposits, START_TIME * 1000) && chain.started();
+      if (kind == start_kind::named)
+        return chain.on_old_block_added(1, anchor, START_TIME - 1, START_SUPPLY, std::vector<pos::deposit>(), now_ms) && chain.started();
+      return chain.on_old_block_added(1, anchor, START_TIME, START_SUPPLY, deposits, now_ms) && chain.started();
+    }
+
+    // the count of the coins issued that the rewards add to: a named start makes the first validators' stakes
+    uint64_t start_supply() const
+    {
+      return START_SUPPLY + (kind == start_kind::named ? deposits.size() * c.min_activation_balance : 0);
     }
 
     // makes the keys of validator i, which has to be the next one, and its deposit
@@ -110,8 +140,12 @@ namespace
       pos::deposit d;
       if (!pos::bls::derive_secret_key((const unsigned char*)seed.data, sizeof(seed.data), sk) || !pos::bls::secret_key_to_public_key(sk, d.pubkey))
         throw std::runtime_error("key derivation failed");
-      memcpy(&d.withdrawal.spend, tag_hash("spend", i).data, sizeof(d.withdrawal.spend));
-      memcpy(&d.withdrawal.view, tag_hash("view", i).data, sizeof(d.withdrawal.view));
+      // (keys of an address: points of the curve)
+      crypto::secret_key spend, view;
+      crypto::hash_to_scalar(tag_hash("spend", i).data, sizeof(crypto::hash), spend);
+      crypto::hash_to_scalar(tag_hash("view", i).data, sizeof(crypto::hash), view);
+      if (!crypto::secret_key_to_public_key(spend, d.withdrawal.spend) || !crypto::secret_key_to_public_key(view, d.withdrawal.view))
+        throw std::runtime_error("address derivation failed");
       d.amount = c.min_activation_balance;
       if (!pos::bls::sign(sk, pos::deposit_signing_root(d.pubkey, d.withdrawal, c), d.signature))
         throw std::runtime_error("signing failed");
@@ -2036,11 +2070,9 @@ TEST(pos_chain, exits_and_proofs_that_are_refused_cost_little)
   ASSERT_EQ(again.chain.add_voluntary_exit(exit_of(3, epoch), now, err), message_result::refused);
   ASSERT_EQ(again.chain.add_voluntary_exit(exit_of(4, epoch), now, err), message_result::accepted) << err;
   // so does one whose chain loses the block that proof of stake started from, and gets one again
-  std::vector<pos::deposit> deposits;
-  for (const auto &d: again.chain.old_deposits())
-    deposits.push_back(d.second);
   ASSERT_TRUE(again.chain.on_block_removed(1));
-  ASSERT_TRUE(again.chain.on_old_block_added(1, sim.anchor, START_TIME, START_SUPPLY, deposits, now));
+  ASSERT_FALSE(again.chain.started());
+  ASSERT_TRUE(again.start(now));
   ASSERT_EQ(again.chain.add_voluntary_exit(exit_of(3, epoch), now, err), message_result::accepted) << err;
 }
 
@@ -2981,4 +3013,262 @@ TEST(pos_chain, what_a_block_carried_is_kept_until_it_is_final)
   ASSERT_TRUE(fc->is_ancestor(sim.chain.get_head(), again_id));
   ASSERT_EQ(sim.pooled_exits(), 0u);
   ASSERT_EQ(sim.pooled_proofs(), 0u);
+}
+
+// A public network names its start: the last block of the old kind and the first validators. Nothing else starts
+// proof of stake there, and nothing that an old block holds has a say in it.
+TEST(pos_chain, a_named_start_is_the_named_block_and_the_named_validators)
+{
+  // (the keys and signed deposits of six validators; the network id is the same in all the rules here)
+  const chain_sim keys(6, pos::test_config(), start_kind::named);
+  const std::vector<pos::deposit> &validators = keys.deposits;
+  pos::config c = pos::test_config();
+  c.start_height = 50;
+  c.genesis_time = START_TIME;
+  ASSERT_EQ(c.min_genesis_active_validator_count, 4u);
+  const uint64_t stake = c.min_activation_balance;
+  const crypto::hash parent = tag_hash("the named block");
+  const uint64_t now = START_TIME * 1000;
+  const std::vector<pos::deposit> none;
+  std::string err;
+
+  // what cannot be named as a start
+  {
+    cryptonote::pos_chain chain;
+    pos::config from_deposits = pos::test_config();
+    from_deposits.deposit_start_height = 1;
+    ASSERT_TRUE(chain.set_config(from_deposits, err)) << err;
+    ASSERT_FALSE(chain.set_start(parent, validators, err));           // rules without a start height
+    ASSERT_TRUE(chain.set_config(pos::test_config(), err)) << err;
+    ASSERT_FALSE(chain.enabled());
+    ASSERT_FALSE(chain.set_start(parent, validators, err));           // rules without proof of stake
+    ASSERT_TRUE(chain.set_config(c, err)) << err;
+    ASSERT_TRUE(chain.enabled());
+    ASSERT_FALSE(chain.set_start(parent, none, err));
+    ASSERT_FALSE(chain.set_start(parent, std::vector<pos::deposit>(validators.begin(), validators.begin() + 3), err));   // fewer than a start needs
+    std::vector<pos::deposit> bad = validators;
+    bad[5] = bad[0];                                                  // a key twice
+    ASSERT_FALSE(chain.set_start(parent, bad, err));
+    for (uint64_t amount: {(uint64_t)0, stake - 1, stake + 1, 2 * stake})   // not one stake
+    {
+      bad = validators;
+      bad[2].amount = amount;
+      ASSERT_FALSE(chain.set_start(parent, bad, err)) << amount;
+    }
+    bad = validators;
+    bad[1].withdrawal = bad[0].withdrawal;                            // an address that the key did not sign
+    ASSERT_FALSE(chain.set_start(parent, bad, err));
+    bad = validators;
+    bad[1].signature = bad[0].signature;
+    ASSERT_FALSE(chain.set_start(parent, bad, err));
+    bad = validators;
+    bad[4].pubkey = keys.pks[3];
+    ASSERT_FALSE(chain.set_start(parent, bad, err));
+    // a signature for another network
+    {
+      pos::config other = c;
+      other.network_id[3] ^= 1;
+      cryptonote::pos_chain elsewhere;
+      ASSERT_TRUE(elsewhere.set_config(other, err)) << err;
+      ASSERT_FALSE(elsewhere.set_start(parent, validators, err));
+    }
+    // an address whose keys are no points of the curve, signed
+    {
+      crypto::public_key no_point;
+      uint64_t n = 0;
+      do
+        memcpy(&no_point, tag_hash("no point", n++).data, sizeof(no_point));
+      while (crypto::check_key(no_point));
+      for (int which = 0; which < 2; ++which)
+      {
+        bad = validators;
+        (which ? bad[3].withdrawal.view : bad[3].withdrawal.spend) = no_point;
+        ASSERT_TRUE(pos::bls::sign(keys.sks[3], pos::deposit_signing_root(bad[3].pubkey, bad[3].withdrawal, c), bad[3].signature));
+        ASSERT_TRUE(pos::is_valid_deposit_signature(bad[3], c));
+        ASSERT_FALSE(chain.set_start(parent, bad, err)) << which;
+      }
+    }
+    // none of that has set anything: the block before the start height comes, and proof of stake does not start
+    ASSERT_TRUE(chain.start_validators().empty());
+    ASSERT_EQ(chain.start_parent_id(), crypto::null_hash);
+    ASSERT_FALSE(chain.on_old_block_added(49, parent, START_TIME - 1, START_SUPPLY, validators, now));
+    ASSERT_FALSE(chain.started());
+    ASSERT_FALSE(chain.start_failure().empty());
+    ASSERT_EQ(chain.old_deposit_count(), 0u);
+  }
+
+  cryptonote::pos_chain chain;
+  ASSERT_TRUE(chain.set_config(c, err)) << err;
+  // (rules with a named start are not complete before the start is set)
+  const crypto::hash rules_alone = chain.rules_hash();
+  ASSERT_NE(rules_alone, crypto::null_hash);
+  ASSERT_TRUE(chain.set_start(parent, validators, err)) << err;
+  const crypto::hash rules = chain.rules_hash();
+  ASSERT_NE(rules, rules_alone);
+  ASSERT_EQ(chain.start_parent_id(), parent);
+  ASSERT_EQ(chain.start_validators().size(), 6u);
+  ASSERT_FALSE(chain.started());
+
+  // Blocks before the last one of the old kind say nothing, whatever deposits they hold.
+  for (uint64_t height: {(uint64_t)0, (uint64_t)1, (uint64_t)47, (uint64_t)48})
+    ASSERT_FALSE(chain.on_old_block_added(height, parent, START_TIME - 100, START_SUPPLY, validators, now)) << height;
+  ASSERT_FALSE(chain.started());
+  ASSERT_TRUE(chain.start_failure().empty());
+  ASSERT_EQ(chain.old_deposit_count(), 0u);
+  ASSERT_EQ(chain.old_validator_count(), 0u);
+
+  // The block before the start height has to be the named one, older than slot 0, and the coins issued up to it
+  // have to leave room for the first validators' stakes. A block that is not leaves the chain again.
+  const auto refused = [&](const crypto::hash &id, uint64_t timestamp, uint64_t supply) {
+    if (chain.on_old_block_added(49, id, timestamp, supply, validators, now) || chain.started() || chain.start_failure().empty())
+      return false;
+    // (no block after it starts anything)
+    if (chain.on_old_block_added(50, parent, START_TIME - 1, START_SUPPLY, validators, now) || chain.started())
+      return false;
+    if (chain.on_block_removed(50) || chain.start_failure().empty())
+      return false;
+    return !chain.on_block_removed(49) && chain.start_failure().empty();
+  };
+  ASSERT_TRUE(refused(tag_hash("another block"), START_TIME - 1, START_SUPPLY));
+  ASSERT_TRUE(refused(crypto::null_hash, START_TIME - 1, START_SUPPLY));
+  ASSERT_TRUE(refused(parent, START_TIME, START_SUPPLY));
+  ASSERT_TRUE(refused(parent, START_TIME + 1000, START_SUPPLY));
+  ASSERT_TRUE(refused(parent, START_TIME - 1, c.max_supply - 6 * stake + 1));
+  ASSERT_TRUE(refused(parent, START_TIME - 1, c.max_supply + 1));
+  ASSERT_TRUE(refused(parent, START_TIME - 1, std::numeric_limits<uint64_t>::max()));
+
+  // The named block: proof of stake starts, with the named validators and no others.
+  ASSERT_TRUE(chain.on_old_block_added(49, parent, START_TIME - 1, START_SUPPLY, validators, now));
+  ASSERT_TRUE(chain.started());
+  ASSERT_TRUE(chain.start_failure().empty());
+  ASSERT_EQ(chain.old_deposit_count(), 0u);
+  ASSERT_EQ(chain.anchor().height, 49u);
+  ASSERT_EQ(chain.anchor().id, parent);
+  ASSERT_EQ(chain.anchor().genesis_time, START_TIME);
+  ASSERT_EQ(chain.anchor().supply, START_SUPPLY + 6 * stake);
+  ASSERT_EQ(chain.get_head(), parent);
+  {
+    const std::shared_ptr<const pos::state> s = chain.get_state_at_slot(parent, 0, err);
+    ASSERT_TRUE((bool)s) << err;
+    ASSERT_EQ(s->genesis_time, START_TIME);
+    ASSERT_EQ(s->genesis_supply, START_SUPPLY + 6 * stake);
+    ASSERT_EQ(s->rewards_paid, 0u);
+    ASSERT_EQ(s->validators().size(), 6u);
+    ASSERT_TRUE(s->pending_deposits.empty());
+    for (size_t i = 0; i < 6; ++i)
+    {
+      const pos::validator &v = s->validators()[i];
+      ASSERT_EQ(v.pubkey, validators[i].pubkey) << i;
+      ASSERT_TRUE(v.withdrawal == validators[i].withdrawal) << i;
+      ASSERT_EQ(s->balances[i], stake) << i;
+      ASSERT_EQ(v.effective_balance, stake) << i;
+      ASSERT_EQ(v.staked, stake) << i;
+      ASSERT_FALSE(v.slashed) << i;
+      ASSERT_EQ(v.activation_epoch, 0u) << i;
+      ASSERT_EQ(v.exit_epoch, pos::FAR_FUTURE_EPOCH) << i;
+    }
+    ASSERT_EQ(pos::get_total_active_balance(*s, c), 6 * stake);
+  }
+  // a block of the old kind after it says nothing
+  ASSERT_FALSE(chain.on_old_block_added(50, tag_hash("old"), START_TIME + 1, START_SUPPLY, validators, now));
+  ASSERT_FALSE(chain.on_block_removed(50));
+  ASSERT_TRUE(chain.started());
+
+  // The block leaves the chain: proof of stake has not started. It comes again, or the node forgets what it
+  // worked out: the named start is kept.
+  ASSERT_TRUE(chain.on_block_removed(49));
+  ASSERT_FALSE(chain.started());
+  ASSERT_EQ(chain.rules_hash(), rules);
+  ASSERT_TRUE(chain.on_old_block_added(49, parent, START_TIME - 1, START_SUPPLY, none, now));
+  chain.reset();
+  ASSERT_FALSE(chain.started());
+  ASSERT_EQ(chain.start_validators().size(), 6u);
+  ASSERT_EQ(chain.rules_hash(), rules);
+  ASSERT_TRUE(chain.on_old_block_added(49, parent, 1, 0, none, now + 5000));
+  ASSERT_EQ(chain.anchor().supply, 6 * stake);
+
+  // What a node has worked out is stored with a hash of the rules and of the named start: it differs with the
+  // block, with the validators and their order, and with the height and the time.
+  {
+    std::set<crypto::hash> seen;
+    seen.insert(rules);
+    cryptonote::pos_chain other;
+    ASSERT_TRUE(other.set_config(c, err)) << err;
+    ASSERT_TRUE(other.set_start(tag_hash("another block"), validators, err)) << err;
+    ASSERT_TRUE(seen.insert(other.rules_hash()).second);
+    ASSERT_TRUE(other.set_start(crypto::null_hash, validators, err)) << err;
+    ASSERT_TRUE(seen.insert(other.rules_hash()).second);
+    ASSERT_TRUE(other.set_start(parent, std::vector<pos::deposit>(validators.begin(), validators.begin() + 5), err)) << err;
+    ASSERT_TRUE(seen.insert(other.rules_hash()).second);
+    std::vector<pos::deposit> swapped = validators;
+    std::swap(swapped[0], swapped[1]);
+    ASSERT_TRUE(other.set_start(parent, swapped, err)) << err;
+    ASSERT_TRUE(seen.insert(other.rules_hash()).second);
+    // (the same validator with another payout address)
+    std::vector<pos::deposit> moved = validators;
+    moved[2].withdrawal = validators[3].withdrawal;
+    ASSERT_TRUE(pos::bls::sign(keys.sks[2], pos::deposit_signing_root(moved[2].pubkey, moved[2].withdrawal, c), moved[2].signature));
+    ASSERT_TRUE(other.set_start(parent, moved, err)) << err;
+    ASSERT_TRUE(seen.insert(other.rules_hash()).second);
+    ASSERT_TRUE(other.set_start(parent, validators, err)) << err;
+    ASSERT_EQ(other.rules_hash(), rules);
+    for (int which = 0; which < 2; ++which)
+    {
+      pos::config changed = c;
+      (which ? changed.genesis_time : changed.start_height) += 1;
+      ASSERT_TRUE(other.set_config(changed, err)) << err;
+      // (new rules: the named start is to be given again)
+      ASSERT_TRUE(other.start_validators().empty());
+      ASSERT_TRUE(other.set_start(parent, validators, err)) << err;
+      ASSERT_TRUE(seen.insert(other.rules_hash()).second) << which;
+    }
+  }
+
+  // A test chain may leave the block open: any block before the start height is then the last one of the old kind.
+  {
+    cryptonote::pos_chain open;
+    ASSERT_TRUE(open.set_config(c, err)) << err;
+    ASSERT_TRUE(open.set_start(crypto::null_hash, validators, err)) << err;
+    ASSERT_FALSE(open.on_old_block_added(48, tag_hash("any block"), START_TIME - 1, START_SUPPLY, none, now));
+    ASSERT_FALSE(open.on_old_block_added(49, tag_hash("any block"), START_TIME, START_SUPPLY, none, now));
+    ASSERT_FALSE(open.on_block_removed(49));
+    ASSERT_TRUE(open.on_old_block_added(49, tag_hash("any block"), START_TIME - 1, START_SUPPLY, none, now));
+    ASSERT_EQ(open.anchor().id, tag_hash("any block"));
+  }
+}
+
+// The two kinds of start give the same validators at the same times. What differs is the count of the coins: the
+// stakes of a named start are new coins, those of a start from deposits were paid by their owners.
+TEST(pos_chain, the_two_kinds_of_start_differ_in_the_count_of_coins_only)
+{
+  chain_sim named(16, pos::test_config(), start_kind::named), from_deposits(16, pos::test_config(), start_kind::deposits);
+  ASSERT_TRUE(named.chain.config().named_start());
+  ASSERT_FALSE(from_deposits.chain.config().named_start());
+  ASSERT_EQ(named.chain.old_deposit_count(), 0u);
+  ASSERT_EQ(from_deposits.chain.old_deposit_count(), 16u);
+  ASSERT_EQ(named.chain.anchor().supply, START_SUPPLY + 16 * named.c.min_activation_balance);
+  ASSERT_EQ(from_deposits.chain.anchor().supply, START_SUPPLY);
+  for (chain_sim *sim: {&named, &from_deposits})
+  {
+    for (uint64_t slot = 1; slot <= 4 * sim->c.slots_per_epoch; ++slot)
+      ASSERT_TRUE(sim->step(slot)) << "slot " << slot << ": " << sim->err;
+    ASSERT_GE(sim->chain.fork_choice()->finalized_checkpoint().epoch, 2u);
+  }
+  ASSERT_EQ(named.blocks.size(), from_deposits.blocks.size());
+  for (size_t i = 0; i < named.blocks.size(); ++i)
+  {
+    const cryptonote::block &a = named.blocks[i].first, &b = from_deposits.blocks[i].first;
+    ASSERT_EQ(a.timestamp, b.timestamp) << i;
+    ASSERT_EQ(a.pos_slot, b.pos_slot) << i;
+    ASSERT_EQ(a.pos_proposer_index, b.pos_proposer_index) << i;
+    // (the count of coins is a part of the validators' state)
+    ASSERT_NE(a.pos_state_root, b.pos_state_root) << i;
+  }
+  const std::shared_ptr<const pos::state> a = named.chain.fork_choice()->get_state(named.chain.get_head());
+  const std::shared_ptr<const pos::state> b = from_deposits.chain.fork_choice()->get_state(from_deposits.chain.get_head());
+  ASSERT_TRUE(a && b);
+  ASSERT_EQ(a->genesis_supply, b->genesis_supply + 16 * named.c.min_activation_balance);
+  ASSERT_EQ(a->rewards_paid, b->rewards_paid);
+  ASSERT_TRUE(a->balances == b->balances);
+  ASSERT_GT(a->rewards_paid, 0u);
 }

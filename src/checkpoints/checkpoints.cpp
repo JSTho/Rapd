@@ -219,26 +219,9 @@ namespace cryptonote
   {
     std::vector<std::string> records;
 
-    // All four RapidlyPulse domains have DNSSEC on and valid
-    static const std::vector<std::string> dns_urls = { "checkpoints.xcashpulse.se"
-						     , "checkpoints.xcashpulse.org"
-						     , "checkpoints.xcashpulse.net"
-						     , "checkpoints.xcashpulse.co"
-    };
-
-    static const std::vector<std::string> testnet_dns_urls = { "testpoints.xcashpulse.se"
-							     , "testpoints.xcashpulse.org"
-							     , "testpoints.xcashpulse.net"
-							     , "testpoints.xcashpulse.co"
-    };
-
-    static const std::vector<std::string> stagenet_dns_urls = { "stagenetpoints.xcashpulse.se"
-                   , "stagenetpoints.xcashpulse.org"
-                   , "stagenetpoints.xcashpulse.net"
-                   , "stagenetpoints.xcashpulse.co"
-    };
-
-    if (!tools::dns_utils::load_txt_records_from_dns(records, nettype == TESTNET ? testnet_dns_urls : nettype == STAGENET ? stagenet_dns_urls : dns_urls))
+    // the names that the program has for the network (DNS_CHECKPOINT_NAMES in cryptonote_config.h): with none,
+    // nothing is looked up
+    if (nettype == FAKECHAIN || !tools::dns_utils::load_txt_records_from_dns(records, get_config(nettype).DNS_CHECKPOINT_NAMES))
       return true; // why true ?
 
     for (const auto& record : records)

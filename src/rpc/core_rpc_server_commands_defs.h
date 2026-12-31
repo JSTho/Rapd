@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 17
+#define CORE_RPC_VERSION_MINOR 18
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -2322,30 +2322,33 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
     struct response_t
     {
       std::string status;
-      bool enabled;                     // this network has a start height for deposits
+      bool enabled;                     // this network has a start of proof of stake
       bool started;                     // the chain's next block is a proof of stake block
-      uint64_t deposit_start_height;
+      uint64_t start_height;            // the height of the first proof of stake block, if the network names it (0: it does not)
+      uint64_t deposit_start_height;    // on a test chain that starts from deposits: the height from which they count
       std::string stake_address;        // deposits are transfers to this address
       std::string nettype;              // mainnet, testnet, stagenet or fakechain (a test chain)
       // the rules that a staker has to know
       uint64_t seconds_per_slot;
       uint64_t slots_per_epoch;
-      uint64_t min_deposit_amount;
+      uint64_t min_deposit_amount;      // a deposit is of an amount from this
+      uint64_t max_deposit_amount;      // to this. The public networks have one amount: every validator has the same stake
       uint64_t min_stake;               // what a validator needs to become active
       uint64_t max_stake;               // the most that one validator's stake counts
-      uint64_t min_genesis_validators;  // proof of stake starts with this many validators with a full stake
+      uint64_t min_genesis_validators;  // proof of stake needs this many validators to start
       // the network tax of the proof of stake era: the share of an output's amount taken each second, in millionths of a
       // millionth; how many slots after a transaction's tax slot it may go into a block; the address it goes to
       uint64_t tax_rate_per_trillion;
       uint64_t tax_window_slots;
       std::string mother_address;
-      // before the start
+      // before the start: the validators that the network names for it, or on a test chain that starts from
+      // deposits the deposits made so far and the validators that they give
       uint64_t deposits_before_start;
       uint64_t validators_before_start;
+      uint64_t genesis_time;            // the second at which slot 0 starts (0: not known before the start)
       // since the start
       uint64_t anchor_height;           // the last block of the old kind
       std::string anchor_id;
-      uint64_t genesis_time;
       uint64_t current_slot;
       uint64_t current_epoch;
       std::string head_id;
@@ -2380,12 +2383,14 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(status)
         KV_SERIALIZE(enabled)
         KV_SERIALIZE(started)
+        KV_SERIALIZE(start_height)
         KV_SERIALIZE(deposit_start_height)
         KV_SERIALIZE(stake_address)
         KV_SERIALIZE(nettype)
         KV_SERIALIZE(seconds_per_slot)
         KV_SERIALIZE(slots_per_epoch)
         KV_SERIALIZE(min_deposit_amount)
+        KV_SERIALIZE(max_deposit_amount)
         KV_SERIALIZE(min_stake)
         KV_SERIALIZE(max_stake)
         KV_SERIALIZE(min_genesis_validators)

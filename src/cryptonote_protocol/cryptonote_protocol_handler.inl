@@ -2758,8 +2758,14 @@ skip:
     uint64_t n_use_blocks = m_core.prevalidate_block_hashes(arg.start_height, arg.m_block_ids);
     if (n_use_blocks == 0 || n_use_blocks + HASH_OF_HASHES_STEP <= arg.m_block_ids.size())
     {
-      LOG_ERROR_CCONTEXT("Most blocks are invalid, dropping connection");
-      drop_connection(context, true, false);
+      // An answer that fills no group of the block hash file cannot be checked: the peer is itself in the old
+      // part of the chain, less than a group ahead. That is no fault of its own.
+      const bool nothing_to_check = n_use_blocks == 0 && arg.m_block_ids.size() < HASH_OF_HASHES_STEP;
+      if (nothing_to_check)
+        LOG_PRINT_CCONTEXT_L1("The chain of the peer ends before the next group of known block hashes, dropping connection");
+      else
+        LOG_ERROR_CCONTEXT("Most blocks are invalid, dropping connection");
+      drop_connection(context, !nothing_to_check, false);
       return 1;
     }
 

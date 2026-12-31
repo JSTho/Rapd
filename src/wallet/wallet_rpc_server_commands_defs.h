@@ -48,7 +48,7 @@
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define WALLET_RPC_VERSION_MAJOR 1
-#define WALLET_RPC_VERSION_MINOR 42
+#define WALLET_RPC_VERSION_MINOR 43
 #define MAKE_WALLET_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define WALLET_RPC_VERSION MAKE_WALLET_RPC_VERSION(WALLET_RPC_VERSION_MAJOR, WALLET_RPC_VERSION_MINOR)
 namespace tools
@@ -2649,11 +2649,38 @@ namespace wallet_rpc
     typedef epee::misc_utils::struct_init<response_t> response;
   };
 
+  struct COMMAND_RPC_VALIDATOR_GENESIS_ENTRY
+  {
+    struct request_t
+    {
+      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(validator_key)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      std::string validator_pubkey;
+      std::string address;              // the address that the validator pays out to: this wallet's
+      std::string entry;                // the line for the list of the validators that proof of stake starts with
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(validator_pubkey)
+        KV_SERIALIZE(address)
+        KV_SERIALIZE(entry)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
   struct COMMAND_RPC_STAKE
   {
     struct request_t
     {
-      uint64_t amount;
+      uint64_t amount;                  // 0 or left out: the stake that a validator needs, the one amount of the public networks
       std::string validator_key;        // the validator's secret key, 64 hexadecimal digits
       uint32_t account_index;
       std::set<uint32_t> subaddr_indices;
@@ -2665,7 +2692,7 @@ namespace wallet_rpc
       bool get_tx_metadata;
 
       BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(amount)
+        KV_SERIALIZE_OPT(amount, (uint64_t)0)
         KV_SERIALIZE(validator_key)
         KV_SERIALIZE_OPT(account_index, (uint32_t)0)
         KV_SERIALIZE(subaddr_indices)
@@ -2778,132 +2805,6 @@ namespace wallet_rpc
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;
-  };
-
-  struct COMMAND_RPC_VOTE
-  {
-    struct request
-    {
-      std::string delegate_data;
- 
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(delegate_data)
-      END_KV_SERIALIZE_MAP()
-    };
- 
-    struct response
-    {
-      std::string vote_status;
- 
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(vote_status)
-      END_KV_SERIALIZE_MAP()
-    };
-  };
-
-  struct COMMAND_RPC_DELEGATE_REGISTER
-  {
-    struct request
-    {
-      std::string delegate_name;
-      std::string delegate_IP_address;
-      std::string delegates_public_key;
- 
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(delegate_name)
-        KV_SERIALIZE(delegate_IP_address)
-        KV_SERIALIZE(delegates_public_key)
-      END_KV_SERIALIZE_MAP()
-    };
- 
-    struct response
-    {
-      std::string delegate_register_status;
- 
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(delegate_register_status)
-      END_KV_SERIALIZE_MAP()
-    };
-  };
-
-  struct COMMAND_RPC_DELEGATE_UPDATE
-  {
-    struct request
-    {
-      std::string item;
-      std::string value;
- 
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(item)
-        KV_SERIALIZE(value)
-      END_KV_SERIALIZE_MAP()
-    };
- 
-    struct response
-    {
-      std::string delegate_update_status;
- 
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(delegate_update_status)
-      END_KV_SERIALIZE_MAP()
-    };
-  };
-
-  struct COMMAND_RPC_DELEGATE_RECOVER
-  {
-    struct request
-    {
-      std::string domain_name;
- 
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(domain_name)
-      END_KV_SERIALIZE_MAP()
-    };
- 
-    struct response
-    {
-      std::string status;
- 
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(status)
-      END_KV_SERIALIZE_MAP()
-    };
-  };
-
-  struct COMMAND_RPC_VOTE_STATUS
-  {
-    struct request
-    {
-      BEGIN_KV_SERIALIZE_MAP()
-      END_KV_SERIALIZE_MAP()
-    };
-
-    struct response
-    {
-      std::string status;
-
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(status)
-      END_KV_SERIALIZE_MAP()
-    };
-  };
-
-  struct COMMAND_RPC_REVOTE
-  {
-    struct request
-    {
-      BEGIN_KV_SERIALIZE_MAP()
-      END_KV_SERIALIZE_MAP()
-    };
-
-    struct response
-    {
-      std::string status;
-
-      BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(status)
-      END_KV_SERIALIZE_MAP()
-    };
   };
 
   struct COMMAND_RPC_VALIDATE_ADDRESS

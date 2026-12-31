@@ -69,10 +69,8 @@
 #include "scope_guard.h"
 #include "time_helper.h"
 
-#include "blockchain_rapidly.h"
 #include "pos_tx.h"
 #include "pos/pos_tax.h"
-#include "temp_consensus_validator.h"
 
 #undef RAPIDLY_DEFAULT_LOG_CATEGORY
 #define RAPIDLY_DEFAULT_LOG_CATEGORY "blockchain"
@@ -134,40 +132,12 @@ static const struct {
   uint8_t threshold;
   time_t time;
 } testnet_hard_forks[] = {
-  // version 1 from the start of the blockchain which was on or around July 18, 2018
+  // The test network is a chain of its own, not X-Cash's: its first block has version 1, and every later block is
+  // a proof of stake block from the height that the network's settings name (POS_START_HEIGHT in cryptonote_config.h,
+  // 1 for a chain that starts with proof of stake). That version is not in this table: see Blockchain::init().
   { 1, 0, 0, 1531875600 },
-
-  // version 7 starts from block 1, which is on or around July 18, 2018. This version includes the new POW cryptonight_v7 algorithm.
-  { 7, 1, 0, 1531962000 },
-
-  // version 8 starts from block 95085, which is on or around Oct 8, 2018. This version includes a new difficulty algorithm.
-  { 8, 95085, 0, 1538524800 },
-  
-  // version 9 starts from block 106000, which is on or around Oct 16, 2018. This version includes a change to the new difficulty algorithm.
-  { 9, 106000, 0, 1539550195 },
-
-  // version 10 starts from block 136000, which is on or around Nov 6, 2018. This version includes bullet proofs, public transactions, fixed ring size of 21 and a few other items.
-  { 10, 136000, 0, 1540145330 },
-
-  // version 11 starts from block 137000, which is on or around Nov 7, 2018. This version makes sure that all non bullet proof transactions are confirmed before bullet proofs transactions are required.
-  { 11, 137000, 0, 1540146330 },
-
-  // version 12 starts from block 281000, which is on or around Feb 15, 2019. This version changes the proof of work algorithm to Cryptonight HeavyX and changes the block time to 2 minutes.
-  { 12, 281000, 0, 1549310115 },
-	
-  // version 13 starts from block 800000, which is on or around Feb 04, 2021. This version changes the consensus mechanism from proof of work to delegated proof of privacy stake (DPOPS), changes the block time from 2 to 5 minutes, and double the block reward.
-  { 13, HF_BLOCK_HEIGHT_PROOF_OF_STAKE, 0, 1561310115 },
 };
-
-/* {
- // version 1 from the start of the blockchain which was on or around July 18, 2018
-  { 1, 0, 0, 1531875600 },
-
-  // version 7 starts from block 1, which is on or around July 18, 2018. This version includes the new POW cryptonight_v7 algorithm.
-  { 13, 1, 0, 1531962000 },
-};
- */
-static const uint64_t testnet_hard_fork_version_1_till = 1;
+static const uint64_t testnet_hard_fork_version_1_till = 0;
 
 static const struct {
   uint8_t version;
@@ -175,18 +145,8 @@ static const struct {
   uint8_t threshold;
   time_t time;
 } stagenet_hard_forks[] = {
-  // version 1 from the start of the blockchain
-  { 1, 1, 0, 1341378000 },
-
-  // versions 2-7 in rapid succession from March 13th, 2018
-  { 2, 32000, 0, 1521000000 },
-  { 3, 33000, 0, 1521120000 },
-  { 4, 34000, 0, 1521240000 },
-  { 5, 35000, 0, 1521360000 },
-  { 6, 36000, 0, 1521480000 },
-  { 7, 37000, 0, 1521600000 },
-  { 8, 176456, 0, 1537821770 },
-  { 9, 177176, 0, 1537821771 },
+  // as the test network: a chain of its own that goes from its first block to proof of stake
+  { 1, 0, 0, 1341378000 },
 };
 
 //------------------------------------------------------------------
@@ -197,7 +157,6 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_difficulty_for_next_block(1),
   m_btc_include_sensitive(true),
   m_btc_valid(false),
-  m_temp_consensus_validator(nullptr),
   m_batch_success(true)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
@@ -429,10 +388,21 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   if (!m_pos_config_set && m_nettype != FAKECHAIN)
   {
     std::string err;
-    if (!m_pos.set_config(get_pos_network_config(m_nettype), err))
+    const pos::config network_rules = get_pos_network_config(m_nettype);
+    if (!m_pos.set_config(network_rules, err))
     {
       LOG_ERROR("The proof of stake rules of the network are not usable: " << err);
       return false;
+    }
+    if (network_rules.named_start())
+    {
+      crypto::hash parent_id;
+      std::vector<pos::deposit> validators;
+      if (!get_pos_network_start(m_nettype, network_rules, parent_id, validators, err) || !m_pos.set_start(parent_id, validators, err))
+      {
+        LOG_ERROR("The start of proof of stake that the program names for the network is not usable: " << err);
+        return false;
+      }
     }
   }
   m_offline = offline;
@@ -472,7 +442,31 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   m_pos_mother_known = get_pos_mother_address(m_nettype, m_pos_mother_address);
   if (m_pos.enabled())
   {
-    if (m_pos.config().deposit_start_height < m_hardfork->get_last_fork_height())
+    if (m_pos.config().named_start())
+    {
+      if (m_pos.config().start_height <= m_hardfork->get_last_fork_height())
+      {
+        LOG_ERROR("The height of the first proof of stake block must be above the height of the last fork of the table, " << m_hardfork->get_last_fork_height());
+        return false;
+      }
+      if (m_pos.start_validators().empty())
+      {
+        LOG_ERROR("Proof of stake has a start height, and no validators are named for the start");
+        return false;
+      }
+      // Blocks of the old delegate consensus are taken by the block hashes of the program alone, which come in
+      // groups: the last group has to end with the last block of the old kind.
+      if (m_nettype != FAKECHAIN || !m_regtest_block_hashes.empty())
+      {
+        const uint64_t first_delegate_height = m_hardfork->get_earliest_ideal_height_for_version(HF_VERSION_PROOF_OF_STAKE);
+        if (first_delegate_height < m_pos.config().start_height && m_pos.config().start_height % HASH_OF_HASHES_STEP != 0)
+        {
+          LOG_ERROR("The height of the first proof of stake block must be a multiple of " << HASH_OF_HASHES_STEP << ": the blocks of the old delegate consensus before it are taken in groups of that many");
+          return false;
+        }
+      }
+    }
+    else if (m_pos.config().deposit_start_height < m_hardfork->get_last_fork_height())
     {
       LOG_ERROR("The start height for proof of stake deposits must not be below the height of the last fork of the table, " << m_hardfork->get_last_fork_height());
       return false;
@@ -532,10 +526,53 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   // we only need 1
   m_async_pool.create_thread(boost::bind(&boost::asio::io_context::run, &m_async_service));
 
+  // A block of the old delegate consensus (version 13) carries nothing that a node can check by itself: its
+  // difficulty is 1, and X-Cash's programs asked X-Cash's servers whether the delegates had confirmed it.
+  // Rapidly asks nobody. Such a block is history, taken only when the program knows its hash. A test chain
+  // makes these blocks itself and takes them unchecked, unless it was given a block hash file.
+  m_delegate_blocks_need_hash = m_nettype != FAKECHAIN || !m_regtest_block_hashes.empty();
 #if defined(PER_BLOCK_CHECKPOINT)
   if (m_nettype != FAKECHAIN)
     load_compiled_in_block_hashes(get_checkpoints);
+  else if (!m_regtest_block_hashes.empty())
+    load_block_hashes(epee::strspan<unsigned char>(m_regtest_block_hashes), false);
 #endif
+  if (m_delegate_blocks_need_hash && m_pos.config().named_start())
+  {
+    // The block hashes of the program are X-Cash's history, and they end where Rapidly's own blocks begin: a
+    // proof of stake block is not among them.
+    const uint64_t known = (uint64_t)m_blocks_hash_of_hashes.size() * HASH_OF_HASHES_STEP, start = m_pos.config().start_height;
+    const uint64_t first_delegate_height = m_hardfork->get_earliest_ideal_height_for_version(HF_VERSION_PROOF_OF_STAKE);
+    if (known > start || (known < start && first_delegate_height < start))
+    {
+      LOG_ERROR("The block hashes of the program cover the heights below " << known << ", and proof of stake starts at height " << start
+          << ": they have to end with the last block before it" << (m_fast_sync ? "" : " (with --fast-block-sync 0 they are not used at all)"));
+      return false;
+    }
+  }
+  // What the database holds of those heights has to be the chain that the hashes name. Every block names the one
+  // before it, so the newest group of blocks that the database holds in full tells it for all of them. A database
+  // with another chain there (one that other programs wrote) could never be continued: the next blocks would fit
+  // none of the hashes, and the node would stand still without a word.
+  if (m_delegate_blocks_need_hash && !m_blocks_hash_of_hashes.empty())
+  {
+    const uint64_t groups = std::min<uint64_t>(m_db->height() / HASH_OF_HASHES_STEP, m_blocks_hash_of_hashes.size());
+    if (groups > 0)
+    {
+      const uint64_t first = (groups - 1) * HASH_OF_HASHES_STEP;
+      std::vector<crypto::hash> ids(HASH_OF_HASHES_STEP);
+      for (uint64_t i = 0; i < HASH_OF_HASHES_STEP; ++i)
+        ids[i] = m_db->get_block_hash_from_height(first + i);
+      crypto::hash hash;
+      cn_fast_hash(ids.data(), ids.size() * sizeof(crypto::hash), hash);
+      if (hash != m_blocks_hash_of_hashes[groups - 1])
+      {
+        LOG_ERROR("The blocks " << first << " to " << (first + HASH_OF_HASHES_STEP - 1) << " of this data directory are not the blocks that the block hashes of the program name: "
+            "the directory holds another chain, which this program cannot go on with. Start with an empty data directory.");
+        return false;
+      }
+    }
+  }
 
   MINFO("Blockchain initialized. last block: " << m_db->height() - 1 << ", " << epee::misc_utils::get_time_interval_string(timestamp_diff) << " time ago, current difficulty: " << get_difficulty_for_next_block());
   rtxn_guard.stop();
@@ -816,7 +853,9 @@ block Blockchain::pop_block_from_blockchain(bool keep_txs)
     }
     else if (m_pos.on_block_removed(m_db->height()))
     {
-      m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
+      // (the height of a named start does not depend on the chain)
+      if (!m_pos.config().named_start())
+        m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
       m_pos_started = false;
       drop_pos_side_blocks();
     }
@@ -873,7 +912,8 @@ bool Blockchain::reset_and_set_genesis_block(const block& b)
   m_alternative_chains.clear();
   invalidate_block_template_cache();
   m_db->reset();
-  m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
+  if (!m_pos.config().named_start())
+    m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
   m_pos.reset();
   m_pos_started = false;
   m_pos_rebuild_needed = false;
@@ -3704,7 +3744,7 @@ uint64_t Blockchain::get_tax_creation_slot(uint64_t height) const
   uint64_t slot = 0;
   if (!m_pos.started() || height <= m_pos.anchor().height || height >= m_db->height())
     return 0;
-  if (!pos::tax_creation_slot(height, m_pos.anchor().height, m_db->get_block_timestamp(height), m_pos.anchor().timestamp, m_pos.config().seconds_per_slot, slot))
+  if (!pos::tax_creation_slot(height, m_pos.anchor().height, m_db->get_block_timestamp(height), m_pos.anchor().genesis_time, m_pos.config().seconds_per_slot, slot))
     return 0;
   return slot;
 }
@@ -3782,7 +3822,7 @@ bool Blockchain::check_tx_tax(transaction &tx, const std::vector<std::vector<rct
 
   // The share that is left of every ring member's amount: all of a mother output's; of another one, what its age since its
   // block (since the start of proof of stake, for blocks before it) leaves.
-  const uint64_t anchor_height = m_pos.anchor().height, genesis_time = m_pos.anchor().timestamp;
+  const uint64_t anchor_height = m_pos.anchor().height, genesis_time = m_pos.anchor().genesis_time;
   if (pubkeys.size() != heights.size() || pubkeys.size() != rv.mixRing.size())
   {
     MERROR_VER("Tx " << txid << ": internal error: rings and their heights do not match");
@@ -4108,8 +4148,8 @@ leave:
   //check proof of work
   TIME_MEASURE_START(target_calculating_time);
 
-  // Skip PoW validation for temporary consensus blocks
-  bool skip_pow_check = pos_block || (m_temp_consensus_validator && m_temp_consensus_validator->is_enabled());
+  // a proof of stake block has no proof of work
+  bool skip_pow_check = pos_block;
   
   MINFO("=== DEBUG: Before get_difficulty_for_next_block ===");
   // get the target difficulty for the block.
@@ -4188,6 +4228,32 @@ leave:
   } // end if (!skip_pow_check)
   
   MINFO("=== DEBUG: After PoW validation section ===");
+
+  // The last block before a named start of proof of stake: the block that the start names, and older than slot 0.
+  if (!pos_block && m_pos.config().named_start() && m_db->height() + 1 == m_pos.config().start_height)
+  {
+    if (m_pos.start_parent_id() != crypto::null_hash && id != m_pos.start_parent_id())
+    {
+      MERROR_VER("Block with id: " << id << std::endl << "is not the block that proof of stake starts from, <" << m_pos.start_parent_id() << ">");
+      bvc.m_verifivation_failed = true;
+      goto leave;
+    }
+    if (bl.timestamp >= m_pos.config().genesis_time)
+    {
+      MERROR_VER("Block with id: " << id << std::endl << "is the last block before proof of stake, and its time " << bl.timestamp << " is not before the start of slot 0, " << m_pos.config().genesis_time);
+      bvc.m_verifivation_failed = true;
+      goto leave;
+    }
+  }
+
+  // A block of the old delegate consensus is taken only when the program knows its hash (see init()).
+  if (!pos_block && bl.major_version >= HF_VERSION_PROOF_OF_STAKE && m_delegate_blocks_need_hash && !fast_check)
+  {
+    MERROR_VER("Block with id: " << id << std::endl << "is a block of the old delegate consensus at height " << m_db->height() << ", and the program does not know its hash"
+      << (m_fast_sync ? "" : " (--fast-block-sync 0 leaves the block hashes of the program unused)"));
+    bvc.m_verifivation_failed = true;
+    goto leave;
+  }
   
   // If we're at a checkpoint, ensure that our hardcoded checkpoint hash
   // is correct.
@@ -4370,7 +4436,8 @@ leave:
   uint64_t base_reward = 0;
   uint64_t already_generated_coins = m_db->height() ? m_db->get_block_already_generated_coins(m_db->height() - 1) : 0;
   std::vector<pos::deposit> pos_deposits;
-  if (m_pos.enabled() && m_db->height() >= m_pos.config().deposit_start_height)
+  // (before a named start no deposit counts: a block of the old kind has no say in who the validators are)
+  if (m_pos.enabled() && (pos_block || (!m_pos.config().named_start() && m_db->height() >= m_pos.config().deposit_start_height)))
     get_pos_deposits(txs, pos_deposits);
   if (pos_block)
   {
@@ -4457,13 +4524,15 @@ leave:
 
   TIME_MEASURE_FINISH(addblock);
 
-  // Before proof of stake has started: count the block's deposits. With the block after which
-  // enough validators have a full stake proof of stake starts, and the next block is of its version.
-  if (!pos_block && new_height > 0 && m_pos.enabled() && !m_pos.started() && new_height - 1 >= m_pos.config().deposit_start_height)
+  // Before proof of stake has started. A named start: the block before the start height is the last of the
+  // old kind. A start from deposits: count the block's deposits; with the block after which enough validators
+  // have a stake proof of stake starts. The next block is of its version.
+  if (!pos_block && new_height > 0 && m_pos.enabled() && !m_pos.started()
+      && (m_pos.config().named_start() ? new_height == m_pos.config().start_height : new_height - 1 >= m_pos.config().deposit_start_height))
   {
     if (m_pos.on_old_block_added(new_height - 1, id, bl.timestamp, already_generated_coins, pos_deposits, pos_now_ms()))
     {
-      if (!m_hardfork->add_chain_fork(HF_VERSION_ETH_POS, new_height))
+      if (!set_pos_fork_height(new_height))
         LOG_ERROR("Proof of stake has started with block " << new_height - 1 << ", and its block version could not be added to the fork table");
       m_pos_started = true;
       m_pos_pruned_checkpoint = pos::checkpoint();
@@ -4571,6 +4640,17 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
     return r;
   }
 
+  // From a named start on every block is a proof of stake block, also on a chain whose start has failed.
+  if (m_pos.config().named_start() && m_db->height() >= m_pos.config().start_height)
+  {
+    MERROR_VER("Block with id: " << id << " is a block of the old kind for height " << m_db->height() << ", and every block from height " << m_pos.config().start_height << " on is a proof of stake block"
+        << (m_pos.start_failure().empty() ? std::string() : " (proof of stake has not started: " + m_pos.start_failure() + ")"));
+    bvc.m_verifivation_failed = true;
+    rtxn_guard.stop();
+    m_blocks_txs_check.clear();
+    return false;
+  }
+
   // get the hard fork version
   const uint8_t version = get_current_hard_fork_version();
 
@@ -4584,34 +4664,6 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
     m_blocks_txs_check.clear();
     return r;
     //never relay alternative blocks
-  }
-
-  // Phase 2: Temporary consensus validator stub (always rejects)
-  // This bypasses external consensus module when temp consensus is enabled
-  if (m_temp_consensus_validator && m_temp_consensus_validator->is_enabled())
-  {
-    MINFO("=== Temporary Consensus: Validating block with stub validator ===");
-    bool valid = m_temp_consensus_validator->validate_leader_block(bl, (std::size_t)m_db->height());
-    if (!valid)
-    {
-      MINFO("Temporary consensus validator REJECTED block (Phase 2 stub mode)");
-      bvc.m_added_to_main_chain = false;
-      rtxn_guard.stop();
-      m_blocks_txs_check.clear();    
-      return false;
-    }
-    MINFO("Temporary consensus validator ACCEPTED block");
-    MINFO("=== DEBUG: After temp consensus, proceeding to handle_block_to_main_chain ===");
-    MINFO("=== DEBUG: About to call m_db->block_txn_stop() ===");
-    MINFO("=== DEBUG: Still inside if (valid) block ===");
-  }
-  // check if the block is valid in the delegated proof of private stake (DPOPS, external module)
-  else if (version >= HF_VERSION_PROOF_OF_STAKE && !check_block_validity(bl, (std::size_t)m_db->height()))
-  {
-    bvc.m_added_to_main_chain = false;
-    rtxn_guard.stop();
-    m_blocks_txs_check.clear();    
-    return false;
   }
 
   MINFO("=== DEBUG: Before m_db->block_txn_stop() on line 3813 ===");
@@ -4880,9 +4932,10 @@ uint64_t Blockchain::prevalidate_block_hashes(uint64_t height, const std::vector
   if (height >= m_blocks_hash_of_hashes.size() * HASH_OF_HASHES_STEP)
     return hashes.size();
 
-  // if we're getting old blocks, we might have jettisoned the hashes already
+  // if we're getting old blocks, we might have jettisoned the hashes already, or never set them up
+  // because the chain was past them when the program started: the blocks are checked like any others
   if (m_blocks_hash_check.empty())
-    return hashes.size();
+    m_blocks_hash_check.resize(m_blocks_hash_of_hashes.size() * HASH_OF_HASHES_STEP, crypto::null_hash);
 
   // find hashes encompassing those block
   size_t first_index = height / HASH_OF_HASHES_STEP;
@@ -4891,7 +4944,18 @@ uint64_t Blockchain::prevalidate_block_hashes(uint64_t height, const std::vector
 
   // case of not enough to calculate even a single hash
   if (first_index == last_index && hashes.size() < HASH_OF_HASHES_STEP && (height + hashes.size()) % HASH_OF_HASHES_STEP)
-    return hashes.size();
+  {
+    if (!m_delegate_blocks_need_hash)
+      return hashes.size();
+    // A block of the old delegate consensus is not taken before its hash is checked, so there is no use in
+    // asking for it. A full answer always fills a group of hashes (HASH_OF_HASHES_STEP). A shorter one comes
+    // from a peer near the end of its own chain, or from one that wants to get around the check. Only the
+    // blocks below version 13 are taken from it.
+    size_t usable = 0;
+    while (usable < hashes.size() && m_hardfork->get_ideal_version(height + usable) < HF_VERSION_PROOF_OF_STAKE)
+      ++usable;
+    return usable;
+  }
 
   // build hashes vector to hash hashes together
   std::vector<crypto::hash> data;
@@ -5516,18 +5580,28 @@ void Blockchain::cancel()
 }
 
 #if defined(PER_BLOCK_CHECKPOINT)
-static const char expected_block_hashes_hash[] = "dfdb5a06b2e9e89cd0295c037883bcdea2c485190d15e39106b2e445b9619271";
+// The SHA-256 of the main network's block hash file, src/blocks/checkpoints.dat. The file is empty until the main
+// network has its start (cryptonote_config.h, POS_START_HEIGHT): it then holds the hashes of X-Cash's blocks up to
+// the last one before that height, and this is its sum (utils/launch/make-block-hash-file.sh sets both).
+static const char expected_block_hashes_hash[] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 void Blockchain::load_compiled_in_block_hashes(const GetCheckpointsCallback& get_checkpoints)
 {
-  if (get_checkpoints == nullptr || !m_fast_sync)
+  if (get_checkpoints == nullptr)
   {
     return;
   }
-  const epee::span<const unsigned char> &checkpoints = get_checkpoints(m_nettype);
+  load_block_hashes(get_checkpoints(m_nettype), m_nettype == MAINNET);
+}
+void Blockchain::load_block_hashes(const epee::span<const unsigned char> &checkpoints, bool check_sum)
+{
+  if (!m_fast_sync)
+  {
+    return;
+  }
   if (!checkpoints.empty())
   {
     MINFO("Loading precomputed blocks (" << checkpoints.size() << " bytes)");
-    if (m_nettype == MAINNET)
+    if (check_sum)
     {
       // first check hash
       crypto::hash hash;
@@ -5565,8 +5639,10 @@ void Blockchain::load_compiled_in_block_hashes(const GetCheckpointsCallback& get
         MERROR("Failed to load hashes - unexpected data size");
         return;
       }
-      else if(nblocks > 0 && nblocks > (m_db->height() + HASH_OF_HASHES_STEP - 1) / HASH_OF_HASHES_STEP)
+      else if(nblocks > 0)
       {
+        // The hashes of the groups are always kept: a chain that is past them can come back below them (blocks
+        // popped by the user), and then takes the blocks of the old delegate consensus only by these hashes.
         p += sizeof(uint32_t);
         m_blocks_hash_of_hashes.reserve(nblocks);
         for (uint32_t i = 0; i < nblocks; i++)
@@ -5576,8 +5652,12 @@ void Blockchain::load_compiled_in_block_hashes(const GetCheckpointsCallback& get
           p += sizeof(hash.data);
           m_blocks_hash_of_hashes.push_back(hash);
         }
+        // (the file holds one hash for each group of HASH_OF_HASHES_STEP blocks)
+        MINFO(nblocks << " block hashes loaded: one for each group of " << HASH_OF_HASHES_STEP << " blocks, the blocks 0 to " << (uint64_t(nblocks) * HASH_OF_HASHES_STEP - 1));
+        // the place for the block hashes themselves is set up when blocks of these heights are to come
+        if (nblocks <= (m_db->height() + HASH_OF_HASHES_STEP - 1) / HASH_OF_HASHES_STEP)
+          return;
         m_blocks_hash_check.resize(m_blocks_hash_of_hashes.size() * HASH_OF_HASHES_STEP, crypto::null_hash);
-        MINFO(nblocks << " block hashes loaded");
 
         // FIXME: clear tx_pool because the process might have been
         // terminated and caused it to store txs kept by blocks.

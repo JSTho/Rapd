@@ -67,7 +67,6 @@ using namespace boost::placeholders;
 #undef RAPIDLY_DEFAULT_LOG_CATEGORY
 #define RAPIDLY_DEFAULT_LOG_CATEGORY "net.p2p"
 
-#define MIN_WANTED_SEED_NODES 12
 
 namespace nodetool
 {
@@ -1124,23 +1123,13 @@ namespace nodetool
   template<class t_payload_net_handler>
   std::set<std::string> node_server<t_payload_net_handler>::get_seed_nodes(cryptonote::network_type nettype) const
   {
+    // Rapidly's own seed nodes, as the program names them for the network (SEED_NODES in cryptonote_config.h).
+    // A test chain has none.
     std::set<std::string> full_addrs;
-    if (nettype == cryptonote::TESTNET)
+    if (nettype != cryptonote::FAKECHAIN)
     {
-      // Migration network seed nodes (testnet with unique network_id)
-      full_addrs.insert("seed1.xcash.testnet:58280");
-      full_addrs.insert("seed2.xcash.testnet:58280");
-      full_addrs.insert("seed3.xcash.testnet:58280");
-    }
-    else if (nettype == cryptonote::STAGENET)
-    {
-    }
-    else if (nettype == cryptonote::FAKECHAIN)
-    {
-    }
-    else
-    {
-      SEED_NODES_LIST_2;
+      for (const std::string &addr : cryptonote::get_config(nettype).SEED_NODES)
+        full_addrs.insert(addr);
     }
     return full_addrs;
   }
@@ -1164,115 +1153,14 @@ namespace nodetool
         if (parsed && (parsed->get_type_id() == epee::net_utils::ipv4_network_address::get_type_id() || parsed->get_type_id() == epee::net_utils::ipv6_network_address::get_type_id()))
           ip_addrs.insert(addr);
       }
-      if (ip_addrs.empty() && m_nettype != cryptonote::FAKECHAIN)
+      if (ip_addrs.empty() && !get_seed_nodes(m_nettype).empty())
         MWARNING("No seed nodes: seed node host names are not resolved while a proxy is used without DNS leaks allowed");
       m_fallback_seed_nodes_added.test_and_set();
       return ip_addrs;
     }
-    if (m_nettype == cryptonote::TESTNET)
-    {
-      return get_seed_nodes(cryptonote::TESTNET);
-    }
-    if (m_nettype == cryptonote::STAGENET)
-    {
-      return get_seed_nodes(cryptonote::STAGENET);
-    }
-    if (m_nettype == cryptonote::FAKECHAIN)
-    {
-      return {};
-    }
-
-    std::set<std::string> full_addrs;
-
-    // for each hostname in the seed nodes list, attempt to DNS resolve and
-    // add the result addresses as seed nodes
-    // TODO: at some point add IPv6 support, but that won't be relevant
-    // for some time yet.
-
-    struct frame_t
-    {
-      std::vector<std::vector<std::string>> dns_results;
-      boost::mutex sync;
-    };
-    const auto frame = std::make_shared<frame_t>();
-    frame->dns_results.resize(m_seed_nodes_list.size());
-    const std::weak_ptr<frame_t> frame_weak{frame};
-
-    // some libc implementation provide only a very small stack
-    // for threads, e.g. musl only gives +- 80kb, which is not
-    // enough to do a resolve with unbound. we request a stack
-    // of 1 mb, which should be plenty
-    boost::thread::attributes thread_attributes;
-    thread_attributes.set_stack_size(1024*1024);
-
-    std::list<boost::thread> dns_threads;
-    uint64_t result_index = 0;
-    for (const std::string& addr_str : m_seed_nodes_list)
-    {
-      boost::thread th = boost::thread(thread_attributes, [frame_weak, addr_str, result_index]
-      {
-        MDEBUG("dns_threads[" << result_index << "] created for: " << addr_str);
-        bool avail, valid;
-        std::vector<std::string> addr_list = tools::DNSResolver::instance().get_ipv4(addr_str, avail, valid);
-        if (avail && !valid)
-        {
-          MWARNING("DNSSEC validation failed for a DNS seed node: " << addr_str << ", ignoring " << addr_list.size() << " results: " << boost::algorithm::join(addr_list, ", "));
-          addr_list.clear();
-        }
-        MINFO("dns_threads[" << result_index << "] addr_str: " << addr_str << "  number of results: " << addr_list.size());
-        const auto frame = frame_weak.lock();
-        if (frame)
-        {
-          const boost::lock_guard<boost::mutex> lock{frame->sync};
-          frame->dns_results.at(result_index) = std::move(addr_list);
-        }
-      });
-
-      dns_threads.push_back(std::move(th));
-      ++result_index;
-    }
-
-    MDEBUG("dns_threads created, now waiting for completion or timeout of " << CRYPTONOTE_DNS_TIMEOUT_MS << "ms");
-    boost::chrono::system_clock::time_point deadline = boost::chrono::system_clock::now() + boost::chrono::milliseconds(CRYPTONOTE_DNS_TIMEOUT_MS);
-    uint64_t i = 0;
-    for (boost::thread& th : dns_threads)
-    {
-      if (! th.try_join_until(deadline))
-      {
-        MWARNING("dns_threads[" << i << "] timed out");
-        th.detach();
-      }
-      ++i;
-    }
-
-    i = 0;
-    const boost::lock_guard<boost::mutex> lock{frame->sync};
-    for (const auto& result : frame->dns_results)
-    {
-      MDEBUG("DNS lookup for " << m_seed_nodes_list[i] << ": " << result.size() << " results");
-      // if no results for node, thread's lookup likely timed out
-      if (result.size())
-      {
-        for (const auto& addr_string : result)
-          full_addrs.insert(addr_string + ":" + std::to_string(cryptonote::get_config(m_nettype).P2P_DEFAULT_PORT));
-      }
-      ++i;
-    }
-
-    // append the fallback nodes if we have too few seed nodes to start with
-    if (full_addrs.size() < MIN_WANTED_SEED_NODES)
-    {
-      if (full_addrs.empty())
-        MINFO("DNS seed node lookup either timed out or failed, falling back to defaults");
-      else
-        MINFO("Not enough DNS seed nodes found, using fallback defaults too");
-
-      for (const auto &peer: get_seed_nodes(cryptonote::MAINNET))
-        full_addrs.insert(peer);
-      m_fallback_seed_nodes_added.test_and_set();
-    }
-
-    return full_addrs;
+    // the list holds whole addresses (host or IP address, and port): there is no second list to fall back to
+    m_fallback_seed_nodes_added.test_and_set();
+    return get_seed_nodes(m_nettype);
   }
 
   //-----------------------------------------------------------------------------------
@@ -2188,6 +2076,8 @@ namespace nodetool
           append_net_address(m_seed_nodes, full_addr, cryptonote::get_config(m_nettype).P2P_DEFAULT_PORT);
         }
         MDEBUG("Number of seed nodes: " << m_seed_nodes.size());
+        if (m_seed_nodes.empty() && m_nettype != cryptonote::FAKECHAIN && !m_offline && m_exclusive_peers.empty() && get_seed_nodes(m_nettype).empty())
+          MWARNING("The program names no seed nodes for this network: give this node peers with --seed-node, --add-peer or --add-priority-node");
       }
 
       if (m_seed_nodes.empty() || m_offline || !m_exclusive_peers.empty())

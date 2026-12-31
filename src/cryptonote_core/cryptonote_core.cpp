@@ -69,40 +69,6 @@ DISABLE_VS_WARNINGS(4355)
 
 namespace cryptonote
 {
-  std::size_t rapidly_trusted_sync_block = 1;
-  std::string rapidly_dpops_backup_ip_address = "";
-  std::string rapidly_dpops_delegates_ip_address = "127.0.0.1";
-  std::string rapidly_dpops_delegates_public_address = "";
-  std::string rapidly_dpops_delegates_secret_key = "";
-
-
-  const command_line::arg_descriptor<size_t> arg_rapidly_trusted_sync_block = {
-    "rapidly_trusted_sync_block"
-  , "The block height until the node can trust and sync withoud verifying. Use only with trusted source!"
-  , 1
-  };
-
-  const command_line::arg_descriptor<std::string> arg_rapidly_dpops_backup_ip_address = {
-    "rapidly-dpops-backup-ip-address"
-  , "The IP address of fully synced node. Only to help restore sync in case all seed nodes are down."
-  , ""
-  };
-
-  const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_ip_address = {
-    "rapidly-dpops-delegates-ip-address"
-  , "The IP address the block verifier is running on. Default is 127.0.0.1, but needs to be changed if running the \"XCASH_DPOPS_delegates_IP_address\" parameter in XCASH_DPOPS. This parameter is only needed if you are a registered delegate, for XCASH_DPOPS."
-  , "127.0.0.1"
-  };
-  const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_public_address = {
-    "rapidly-dpops-delegates-public-address"
-  , "The public address the block verifier is running on the server. Used for signing the message to download network block data from the block verifiers. This parameter is only needed if you are a registered delegate, for XCASH_DPOPS."
-  , ""
-  };
-  const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_secret_key = {
-    "rapidly-dpops-delegates-secret-key"
-  , "The block verifiers ECDSA secret key the block verifier is running on the server. Used for signing the message to download network block data from the block verifiers. This parameter is only needed if you are a registered delegate, for XCASH_DPOPS."
-  , ""
-  };
   const command_line::arg_descriptor<bool, false> arg_testnet_on  = {
     "testnet"
   , "Run on testnet. The wallet must be launched with --testnet flag."
@@ -208,7 +174,22 @@ namespace cryptonote
   };
   static const command_line::arg_descriptor<std::string> arg_regtest_pos = {
     "regtest-pos"
-  , "With --regtest: turn on validator proof of stake with the rules for test chains. The value sets rules as name=value[,name=value...]; deposit_start_height=<height> is the height from which deposits count"
+  , "With --regtest: turn on validator proof of stake with the rules for test chains. The value sets rules as name=value[,name=value...]. The start is named as on a public network with start_height=<height of the first proof of stake block>,genesis_time=<second at which slot 0 starts> and --regtest-pos-validators, or follows from deposits with deposit_start_height=<height from which deposits count>"
+  , ""
+  };
+  static const command_line::arg_descriptor<std::string> arg_regtest_pos_validators = {
+    "regtest-pos-validators"
+  , "With --regtest-pos and a start_height: file with the validators that proof of stake starts with, one per line as the wallet's validator_genesis_entry prints them"
+  , ""
+  };
+  static const command_line::arg_descriptor<std::string> arg_regtest_pos_parent = {
+    "regtest-pos-parent"
+  , "With --regtest-pos and a start_height: the id of the block before that height. No other block is taken there. Without it any block is"
+  , ""
+  };
+  static const command_line::arg_descriptor<std::string> arg_regtest_block_hashes = {
+    "regtest-block-hashes"
+  , "With --regtest: a block hash file, as rapidly-blockchain-export --blocksdat writes it. A block of the old delegate consensus is then only taken when its hash is known from the file, as on the public networks, whose file is a part of the program"
   , ""
   };
   static const command_line::arg_descriptor<std::string> arg_pos_validator_keys = {
@@ -258,11 +239,6 @@ namespace cryptonote
       m_pprotocol = pprotocol;
     else
       m_pprotocol = &m_protocol_stub;
-  }
-  //-----------------------------------------------------------------------------------
-  void core::set_temp_consensus_validator(temp_consensus_validator* validator)
-  {
-    m_blockchain_storage.set_temp_consensus_validator(validator);
   }
   //-----------------------------------------------------------------------------------
   const checkpoints& core::get_checkpoints() const
@@ -341,12 +317,6 @@ namespace cryptonote
   {
     command_line::add_arg(desc, arg_data_dir);
 
-    command_line::add_arg(desc, arg_rapidly_trusted_sync_block);
-    command_line::add_arg(desc, arg_rapidly_dpops_backup_ip_address);
-    command_line::add_arg(desc, arg_rapidly_dpops_delegates_ip_address);
-    command_line::add_arg(desc, arg_rapidly_dpops_delegates_public_address);
-    command_line::add_arg(desc, arg_rapidly_dpops_delegates_secret_key);
-
     command_line::add_arg(desc, arg_testnet_on);
     command_line::add_arg(desc, arg_stagenet_on);
     command_line::add_arg(desc, arg_regtest_on);
@@ -368,6 +338,9 @@ namespace cryptonote
     command_line::add_arg(desc, arg_block_notify);
     command_line::add_arg(desc, arg_reorg_notify);
     command_line::add_arg(desc, arg_regtest_pos);
+    command_line::add_arg(desc, arg_regtest_pos_validators);
+    command_line::add_arg(desc, arg_regtest_pos_parent);
+    command_line::add_arg(desc, arg_regtest_block_hashes);
     command_line::add_arg(desc, arg_pos_validator_keys);
 
     miner::init_options(desc);
@@ -394,18 +367,23 @@ namespace cryptonote
     return nettype == FAKECHAIN ? &options : NULL;
   }
   //-----------------------------------------------------------------------------------------------
+  const cryptonote::test_options *core::get_regtest_pos_start_options()
+  {
+    // a chain that starts with proof of stake, as the public test networks do: version 1 for the genesis
+    // block alone. The version of the proof of stake blocks is not in the table, see Blockchain::init().
+    static const std::pair<uint8_t, uint64_t> hard_forks[] = {
+      {1, 0}, {0, 0}
+    };
+    static const cryptonote::test_options options = {hard_forks};
+    return &options;
+  }
+  //-----------------------------------------------------------------------------------------------
   bool core::handle_command_line(const boost::program_options::variables_map& vm)
   {
     if (m_nettype != FAKECHAIN)
     {
       m_nettype = get_network_type_from_args(vm);
     }
-
-    rapidly_trusted_sync_block = command_line::get_arg(vm, arg_rapidly_trusted_sync_block);
-    rapidly_dpops_backup_ip_address = command_line::get_arg(vm, arg_rapidly_dpops_backup_ip_address);
-    rapidly_dpops_delegates_ip_address = command_line::get_arg(vm, arg_rapidly_dpops_delegates_ip_address);
-    rapidly_dpops_delegates_public_address = command_line::get_arg(vm, arg_rapidly_dpops_delegates_public_address);
-    rapidly_dpops_delegates_secret_key = command_line::get_arg(vm, arg_rapidly_dpops_delegates_secret_key);
 
     m_config_folder = command_line::get_arg(vm, arg_data_dir);
 
@@ -698,13 +676,17 @@ namespace cryptonote
 
     // The rules of the validator proof of stake. On the public networks they are part of the
     // program; a test chain has none unless a regtest chain is asked to have them.
+    const cryptonote::test_options *pos_start_options = NULL;
     {
       pos::config pos_config = get_pos_network_config(m_nettype);
-      if (regtest || m_nettype == FAKECHAIN)
+      const bool test_chain = regtest || m_nettype == FAKECHAIN;
+      if (test_chain)
       {
         pos::config test_config = pos::test_config();
         memcpy(test_config.network_id, pos_config.network_id, sizeof(test_config.network_id));
         pos_config = test_config;
+        pos_config.start_height = 0;
+        pos_config.genesis_time = 0;
         pos_config.deposit_start_height = 0;
       }
       const std::string pos_overrides = command_line::get_arg(vm, arg_regtest_pos);
@@ -714,11 +696,62 @@ namespace cryptonote
         std::string err;
         CHECK_AND_ASSERT_MES(pos::apply_config_overrides(pos_config, pos_overrides, err), false, "--regtest-pos: " << err);
       }
-      CHECK_AND_ASSERT_MES(m_blockchain_storage.set_pos_config(pos_config), false, "Failed to set the proof of stake rules");
+      // a named start: the block before it and the first validators
+      const std::string pos_validators_file = command_line::get_arg(vm, arg_regtest_pos_validators);
+      const std::string pos_parent = command_line::get_arg(vm, arg_regtest_pos_parent);
+      CHECK_AND_ASSERT_MES((pos_validators_file.empty() && pos_parent.empty()) || (regtest && pos_config.named_start()), false,
+          "--regtest-pos-validators and --regtest-pos-parent are only for --regtest with a start_height in --regtest-pos");
+      crypto::hash start_parent_id = crypto::null_hash;
+      std::vector<pos::deposit> start_validators;
+      if (pos_config.named_start())
+      {
+        std::string err;
+        if (test_chain)
+        {
+          CHECK_AND_ASSERT_MES(!pos_validators_file.empty(), false, "--regtest-pos with a start_height needs --regtest-pos-validators");
+          CHECK_AND_ASSERT_MES(pos_parent.empty() || (pos_parent.size() == 2 * sizeof(crypto::hash) && epee::string_tools::hex_to_pod(pos_parent, start_parent_id) && start_parent_id != crypto::null_hash),
+              false, "--regtest-pos-parent is not the id of a block (64 hex characters)");
+          std::string text;
+          CHECK_AND_ASSERT_MES(epee::file_io_utils::load_file_to_string(pos_validators_file, text, 16 * 1024 * 1024), false, "Failed to read the file of --regtest-pos-validators, " << pos_validators_file);
+          std::vector<std::string> lines;
+          boost::split(lines, text, boost::is_any_of("\r\n"), boost::token_compress_on);
+          for (std::string &line: lines)
+          {
+            boost::trim(line);
+            if (line.empty() || line[0] == '#')
+              continue;
+            pos::deposit d;
+            CHECK_AND_ASSERT_MES(parse_pos_genesis_entry(m_nettype, line, pos_config, d, err), false, "--regtest-pos-validators, entry " << start_validators.size() + 1 << ": " << err);
+            start_validators.push_back(d);
+          }
+        }
+        else
+        {
+          CHECK_AND_ASSERT_MES(get_pos_network_start(m_nettype, pos_config, start_parent_id, start_validators, err), false,
+              "The start of proof of stake that the program names for this network cannot be read: " << err);
+        }
+        // a chain that starts with proof of stake has no blocks of the old kind but its first
+        if (regtest && pos_config.start_height == 1)
+          pos_start_options = get_regtest_pos_start_options();
+      }
+      CHECK_AND_ASSERT_MES(m_blockchain_storage.set_pos_config(pos_config, start_parent_id, start_validators), false, "Failed to set the proof of stake rules");
+    }
+
+    // a test chain's block hash file (the public networks' is a part of the program)
+    {
+      const std::string block_hashes_file = command_line::get_arg(vm, arg_regtest_block_hashes);
+      if (!block_hashes_file.empty())
+      {
+        CHECK_AND_ASSERT_MES(regtest, false, "--regtest-block-hashes is only for --regtest");
+        std::string data;
+        CHECK_AND_ASSERT_MES(epee::file_io_utils::load_file_to_string(block_hashes_file, data, 256 * 1024 * 1024) && data.size() > 4, false,
+            "Failed to read the block hash file of --regtest-block-hashes, " << block_hashes_file);
+        m_blockchain_storage.set_regtest_block_hashes(data);
+      }
     }
 
     const difficulty_type fixed_difficulty = command_line::get_arg(vm, arg_fixed_difficulty);
-    r = m_blockchain_storage.init(db.release(), m_nettype, m_offline, regtest ? get_regtest_options(FAKECHAIN) : test_options, fixed_difficulty, get_checkpoints);
+    r = m_blockchain_storage.init(db.release(), m_nettype, m_offline, regtest ? (pos_start_options ? pos_start_options : get_regtest_options(FAKECHAIN)) : test_options, fixed_difficulty, get_checkpoints);
     CHECK_AND_ASSERT_MES(r, false, "Failed to initialize blockchain storage");
 
     r = m_mempool.init(max_txpool_weight);

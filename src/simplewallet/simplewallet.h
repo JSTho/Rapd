@@ -52,8 +52,6 @@
 
 #undef RAPIDLY_DEFAULT_LOG_CATEGORY
 #define RAPIDLY_DEFAULT_LOG_CATEGORY "wallet.simplewallet"
-// Hardcode the upstream donation address (see #1447)
-constexpr const char XCASH_DONATION_ADDR[] = "XCA1hVzVdYV4SSVG4nPvQY3SFBdHA2HbdGWPsTQsMfYehXVu5ESLsDtMg9WZozzBpR3pPcEnW2iMBVKRP1nkm3TD52Kkyq1Qrt";
 
 /*!
  * \namespace cryptonote
@@ -175,9 +173,9 @@ namespace cryptonote
     bool sweep_below(const std::vector<std::string> &args);
     bool sweep_single(const std::vector<std::string> &args);
     bool sweep_unmixable(const std::vector<std::string> &args);
-    bool donate(const std::vector<std::string> &args);
     bool validator_new_key(const std::vector<std::string> &args);
     bool stake(const std::vector<std::string> &args);
+    bool validator_genesis_entry(const std::vector<std::string> &args);
     bool validator_exit(const std::vector<std::string> &args);
     bool validator_status(const std::vector<std::string> &args);
     bool sign_transfer(const std::vector<std::string> &args);
@@ -263,12 +261,6 @@ namespace cryptonote
     bool welcome(const std::vector<std::string>& args);
     bool version(const std::vector<std::string>& args);
     bool clear(const std::vector<std::string>& args);
-    bool vote(const std::vector<std::string>& args);
-    bool delegate_register(const std::vector<std::string>& args);
-    bool delegate_update(const std::vector<std::string>& args);
-    bool delegate_recover(const std::vector<std::string>& args);
-    bool vote_status(const std::vector<std::string>& args);
-    bool revote(const std::vector<std::string>& args);
     bool on_unknown_command(const std::vector<std::string>& args);
 
     bool cold_sign_tx(const std::vector<tools::wallet2::pending_tx>& ptx_vector, tools::wallet2::signed_tx_set &exported_txs, std::vector<cryptonote::address_parse_info> &dsts_info, std::function<bool(const tools::wallet2::signed_tx_set &)> accept_func);

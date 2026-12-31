@@ -13808,20 +13808,30 @@ bool wallet2::get_pos_rules(const cryptonote::COMMAND_RPC_GET_POS_INFO::response
     err = "The daemon follows other proof of stake rules than this wallet";
     return false;
   }
-  if (c.enabled() && info.deposit_start_height == c.deposit_start_height && info.min_deposit_amount == c.min_deposit_amount)
+  if (c.enabled() && info.start_height == c.start_height && info.deposit_start_height == c.deposit_start_height
+      && info.min_deposit_amount == c.min_deposit_amount && info.max_deposit_amount == c.max_deposit_amount && info.min_stake == c.min_activation_balance)
     return true;
   // The daemon's rules are not the ones that this wallet has for its network, and coins sent to
-  // the stake address of a network without proof of stake, or before its deposits count, are
-  // lost. The one good reason is a test chain, which reads as the main network here: a daemon
-  // that says it runs one is believed if it is trusted.
+  // the stake address of a network without proof of stake, before its deposits count or in an
+  // amount that is no deposit, are lost. The one good reason is a test chain, which reads as
+  // the main network here: a daemon that says it runs one is believed if it is trusted.
   if (!m_trusted_daemon || info.nettype != "fakechain")
   {
     err = c.enabled() ? "The daemon follows other proof of stake rules than this wallet"
         : "This wallet's network has no proof of stake, and the daemon says that its chain has. Only a trusted daemon of a test chain is believed that";
     return false;
   }
+  if (info.max_deposit_amount < info.min_deposit_amount || info.min_stake == 0)
+  {
+    err = "The daemon's proof of stake rules are not understood";
+    return false;
+  }
+  c.start_height = info.start_height;
+  c.genesis_time = info.start_height != 0 ? info.genesis_time : 0;
   c.deposit_start_height = info.deposit_start_height;
   c.min_deposit_amount = info.min_deposit_amount;
+  c.max_deposit_amount = info.max_deposit_amount;
+  c.min_activation_balance = info.min_stake;
   return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -14124,6 +14134,24 @@ bool wallet2::get_pos_validators(const std::vector<pos::bls_public_key> &pubkeys
   return true;
 }
 //----------------------------------------------------------------------------------------------------
+bool wallet2::make_validator_genesis_entry(const pos::bls_secret_key &validator_key, std::string &entry, std::string &err) const
+{
+  err.clear();
+  // What the validator earns, and its stake when it leaves, is paid to this wallet's address: a wallet
+  // that cannot send under the network tax could never spend it.
+  if (m_multisig || m_key_device_type != hw::device::device_type::SOFTWARE)
+  {
+    err = "A validator's payouts need a wallet that signs its transactions alone and in this program: this one is multisig or a hardware wallet";
+    return false;
+  }
+  if (!cryptonote::make_pos_genesis_entry(m_nettype, validator_key, m_account.get_keys().m_account_address, cryptonote::get_pos_network_config(m_nettype), entry))
+  {
+    err = "The validator key is not valid";
+    return false;
+  }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
 bool wallet2::create_stake_transaction(const pos::bls_secret_key &validator_key, uint64_t amount, size_t fake_outs_count, uint32_t priority, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, pending_tx &ptx, std::string &err)
 {
   err.clear();
@@ -14143,23 +14171,41 @@ bool wallet2::create_stake_transaction(const pos::bls_secret_key &validator_key,
   pos::config c;
   if (!get_pos_info(info, err) || !get_pos_rules(info, c, err))
     return false;
-  if (amount < c.min_deposit_amount)
+  // No amount: the stake that a validator needs. The public networks have that one amount for a deposit.
+  if (amount == 0)
+    amount = c.min_activation_balance;
+  // coins that reach the stake address in another amount are no deposit: they would be lost
+  if (amount < c.min_deposit_amount || amount > c.max_deposit_amount)
   {
-    err = "The smallest deposit is " + cryptonote::print_money(c.min_deposit_amount);
+    err = c.min_deposit_amount == c.max_deposit_amount
+        ? "Every validator stakes exactly " + cryptonote::print_money(c.min_deposit_amount) + ": no other amount is a deposit"
+        : "A deposit is of " + cryptonote::print_money(c.min_deposit_amount) + " to " + cryptonote::print_money(c.max_deposit_amount);
     return false;
   }
-  // a deposit in a block below the start height does not count
-  std::string height_error;
-  const uint64_t height = get_daemon_blockchain_height(height_error);
-  if (!height_error.empty())
+  if (c.named_start())
   {
-    err = "The daemon's height is not known: " + height_error;
-    return false;
+    // a network that names its first proof of stake block takes deposits in proof of stake blocks only
+    if (!info.started)
+    {
+      err = "Proof of stake starts with block " + std::to_string(c.start_height) + ": a stake can be made once the daemon's chain has reached it";
+      return false;
+    }
   }
-  if (height < c.deposit_start_height)
+  else
   {
-    err = "Deposits count from block " + std::to_string(c.deposit_start_height) + " on, and the next block is " + std::to_string(height);
-    return false;
+    // a deposit in a block below the start height does not count
+    std::string height_error;
+    const uint64_t height = get_daemon_blockchain_height(height_error);
+    if (!height_error.empty())
+    {
+      err = "The daemon's height is not known: " + height_error;
+      return false;
+    }
+    if (height < c.deposit_start_height)
+    {
+      err = "Deposits count from block " + std::to_string(c.deposit_start_height) + " on, and the next block is " + std::to_string(height);
+      return false;
+    }
   }
 
   pos::withdrawal_address withdrawal;
@@ -14201,7 +14247,9 @@ bool wallet2::create_stake_transaction(const pos::bls_secret_key &validator_key,
   std::vector<pending_tx> ptx_vector = create_transactions_2(dsts, fake_outs_count, 0 /* unlock_time */, "private", priority, extra, subaddr_account, subaddr_indices, {});
   if (ptx_vector.size() != 1)
   {
-    err = "The deposit does not fit into one transaction. Stake less at a time, or first send the wallet's coins to itself (sweep_all) so that they are in fewer outputs";
+    err = c.min_deposit_amount == c.max_deposit_amount
+        ? "The deposit does not fit into one transaction. First send the wallet's coins to itself (sweep_all), so that they are in fewer outputs"
+        : "The deposit does not fit into one transaction. Stake less at a time, or first send the wallet's coins to itself (sweep_all) so that they are in fewer outputs";
     return false;
   }
 

@@ -129,22 +129,23 @@ TEST(DNSResolver, GetTXTRecord)
 {
   bool avail, valid;
 
-  std::vector<std::string> records = tools::DNSResolver::instance().get_txt_record("donate.getxcash.org", avail, valid);
+  // (a name with a text record: Monero's, as in Monero's own test. Rapidly has no name of its own.)
+  std::vector<std::string> records = tools::DNSResolver::instance().get_txt_record("donate.getmonero.org", avail, valid);
 
   EXPECT_NE(0, records.size());
 
   for (auto& rec : records)
   {
-    std::cout << "TXT record for donate.getxcash.org: " << rec << std::endl;
+    std::cout << "TXT record for donate.getmonero.org: " << rec << std::endl;
   }
 
   // replace first @ with .
-  std::string addr = tools::DNSResolver::instance().get_dns_format_from_oa_address("donate@getxcash.org");
-  EXPECT_STREQ("donate.getxcash.org", addr.c_str());
+  std::string addr = tools::DNSResolver::instance().get_dns_format_from_oa_address("donate@example.org");
+  EXPECT_STREQ("donate.example.org", addr.c_str());
 
   // no change
-  addr = tools::DNSResolver::instance().get_dns_format_from_oa_address("donate.getxcash.org");
-  EXPECT_STREQ("donate.getxcash.org", addr.c_str());
+  addr = tools::DNSResolver::instance().get_dns_format_from_oa_address("donate.example.org");
+  EXPECT_STREQ("donate.example.org", addr.c_str());
 }
 
 TEST(DNSResolver, Localhost)

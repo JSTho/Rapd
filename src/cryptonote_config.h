@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include <boost/uuid/uuid.hpp>
 
 #define CRYPTONOTE_DNS_TIMEOUT_MS                       20000
@@ -83,8 +84,7 @@
 #define DIFFICULTY_CUT                                  60  // timestamps to cut after sorting
 #define DIFFICULTY_BLOCKS_COUNT                         DIFFICULTY_WINDOW + DIFFICULTY_LAG
 
-// Premine code
-// You can read more about the premine structure at https://x-cash.org/
+// X-Cash's premine: a part of the history of the chain that Rapidly keeps
 #define PREMINE_BLOCK_HEIGHT								1
 #define PREMINE_BLOCK_REWARD							((uint64_t)(40000000000000000))
 
@@ -230,134 +230,30 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 
 
 
-// Seed Nodes (MAINNET)
-#define SEED_NODE_1 "seed1.xcash.tech:18280"
-#define SEED_NODE_2 "seed2.xcash.tech:18280"
-#define SEED_NODE_3 "seed3.xcash.tech:18280"
-#define SEED_NODE_4 "seed4.xcash.tech:18280" // placeholer for furute use
-#define SEED_NODE_5 "seed5.xcash.tech:18280" // placeholer for furute use
-
-/*#define SEED_NODE_1 "192.168.1.201:18280"
-#define SEED_NODE_2 "192.168.1.202:18280"
-#define SEED_NODE_3 "192.168.1.203:18280"
-#define SEED_NODE_4 "192.168.1.204:18280"
-#define SEED_NODE_5 "192.168.1.205:18280"*/
-
-#define SEED_NODES_LIST_1 const std::vector<std::string> m_seed_nodes_list = {SEED_NODE_1,SEED_NODE_2,SEED_NODE_3,SEED_NODE_4,SEED_NODE_5};
-#define SEED_NODES_LIST_2 \
-full_addrs.insert(SEED_NODE_1); \
-full_addrs.insert(SEED_NODE_2); \
-full_addrs.insert(SEED_NODE_3); \
-full_addrs.insert(SEED_NODE_4); \
-full_addrs.insert(SEED_NODE_5);
-
-
-
 // RAPIDLY DPOPS
 
 // Blockchain
 #define HF_VERSION_PROOF_OF_STAKE 13
 // The fork version of the validator proof of stake after Ethereum's design (src/pos): blocks carry a
 // slot, a proposer, votes and a state root, and are chosen by votes instead of by the delegates of the old consensus.
-// The height of this fork is not a constant: it follows from the deposits (see pos_chain.h).
+// The height of this fork is not in the fork table: the network's settings name it (POS_START_HEIGHT below, see
+// pos_chain.h), and on a test chain it can follow from the deposits.
 #define HF_VERSION_ETH_POS 14
 #define HF_BLOCK_HEIGHT_PROOF_OF_STAKE 800000 // The first block of the delegated proof of private stake (DPOPS)
-#define BLOCK_TIME 5 // the block time in minutes
 #define BLOCKS_PER_DAY_FIVE_MINUTE_BLOCK_TIME 288 // The blocks per day with a 5 minute block time
 #define MAXIMUM_RESERVE_BYTES_LEGNTH 4096 // The maximum size in bytes for the reserve bytes in the block header
 #define BLOCK_TEMPLATE_BUFFER_SIZE 5000
-#define RAPD_WALLET_LENGTH 98 // The length of a XCA address
-#define RAPD_WALLET_PREFIX "XCA" // The prefix of a XCA address 
 #define RAPIDLY_SIGN_DATA_PREFIX "SigV1" // The prefix of a rapidly_proof_of_stake_signature for the signed data
 #define RAPIDLY_SIGN_DATA_LENGTH 93 // The length of a rapidly_proof_of_stake_signature for the signed data
-#define BUFFER_SIZE_RESERVE_PROOF 25000 // The maximum length of a reserve proof
 #define STEALTH_ADDRESS_OUTPUT_LENGTH 64 // The length of the stealth address output
-
-// Lengths
-#define BITS_IN_BYTE 8 // 8 bits in 1 byte
-#define MAXIMUM_BUFFER_SIZE_DELEGATES_NAME 100 // The maximum length of the block verifiers name
-#define MINIMUM_BUFFER_SIZE_DELEGATES_NAME 5 // The minimum length of the block verifiers name
-#define MAXIMUM_BUFFER_SIZE_DELEGATES_BACKUP_NAMES 505 // The maximum length of the block verifiers name
-#define MINIMUM_BUFFER_SIZE_DELEGATES_BACKUP_NAMES 30 // The minimum length of the block verifiers name
-#define DELEGATES_PUBLIC_KEY_LENGTH 64 // The delegates public key length for signing and verifying messages
-
-// Network
-#define SEND_DATA_PORT "18283" // The port that is used by all nodes to send and receive data
-#define CONNECTION_TIMEOUT_SETTINGS 1000 // the time in milliseconds for a connection to be created
-#define SEND_OR_RECEIVE_SOCKET_DATA_TIMEOUT_SETTINGS 3000 // The time in milliseconds to wait for sending or receving socket data
-#define SEND_OR_RECEIVE_SOCKET_DATA_DOWNLOAD_DATABASE_HASH_TIMEOUT_SETTINGS 60000 // The time in milliseconds to wait for downloading multiple data hashes
-#define SOCKET_CONNECTION_MINIMUM_BUFFER_SETTINGS 5000 // The minimum time in milliseconds, to wait before sending the data at the start time interval, since not all servers will have the same time
-#define SOCKET_CONNECTION_MAXIMUM_BUFFER_SETTINGS 10000 // The maximum time in milliseconds, to wait before sending the data at the start time interval, since not all servers will have the same time
-#define SOCKET_END_STRING "|END|" // End string when sending data between nodes, to signal the end of sending data
-
-// RAPIDLY DPOPS
-#define BLOCK_VERIFIERS_TOTAL_AMOUNT 100 // The total amount of block verifiers
-#define BLOCK_VERIFIERS_AMOUNT 50 // The amount of block verifiers in a round
-#define BLOCK_VERIFIERS_VALID_AMOUNT 3 // The amount of block verifiers that need to vote true for the part of the round to be valid.
-#define BLOCK_VERIFIERS_VALID_AMOUNT_PERCENTAGE 0.4 // The amount of block verifiers in a percentage that need to vote true for the part of the round to be valid.
-
-
-// Updates data
-#define BLOCK_HEIGHT_SF_V_2_2_0 910000 // stealth address verification Tuesday, March 23, 2022 03:00:00 UTC
-
-
-// Network data nodes
-#define NETWORK_DATA_NODES_AMOUNT 5 // The amount of network data nodes
-
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_1 "XCA1SkZTKvC1vMR3vzdsBiFY69RXHJYw2TZ7jPTtsFGCUj7JfEaDXuSMBXrhaGHf7QJH5PyBxQK2K7gNs9pYGBGs7zfS7cPHd9"
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_2 "XCA1d6XRJLYGyHnwoywSTbadrVYc7S8spHTGQRJyw5uLRRycH46wgVx9o1A1MaRwmZTiV16ooDsEPjHnioCyV3xk3wHiFqwWuu"
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_3 "XCA1UNwXyshf1cuN4LRWxgX84rkoM1fo12AbG7CiuTi27PEuxPicaTfNSA5WtsHHTkZ1GAy4bsd6CXy6ag6YEM9H7oNuBihrzM"
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_4 "XCA1WDfJTzqLJjn9YgXubf4RnxzUqMrWJaMWQKH8V3tZ9tgtWs5RoXfcHo7vQnZndj7PeyfcUcgkGX6cQNfVrWfC1g2iN84K1w"
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_5 "XCA1fjt6X5k9CR13Pq1BKpJKLUjmcBCd3NDyhAfVnDvUirv16tmv4gQ4L3MtK1TfBoUdM1d48HN6kZS7NyYWJLmQ8xQiGXsS3z"
-
-// Ed25519 consensus public keys (second half of DPoS Ed25519 keypairs)
-// These are used for temporary consensus block signing verification
-// Format: Last 32 bytes (64 hex chars) of each seed's DPoS keypair
-#define NETWORK_DATA_NODE_ED25519_PUBKEY_1 "707a57d0ec077e1ae594c6c7afac203aa8a720713e5ce7258b0d6cd33923e1e2"  // seed1
-#define NETWORK_DATA_NODE_ED25519_PUBKEY_2 "6f100bc821a727efb411b334eeb72895cd178de87f821ceaf41b4e7347339bc1"  // seed2
-#define NETWORK_DATA_NODE_ED25519_PUBKEY_3 "5dc835dbf22bf2e40a7ebd9713ae23705f2fe87cf43d1cee75a161ed53f1b89b"  // seed3
-#define NETWORK_DATA_NODE_ED25519_PUBKEY_4 "6210338078086c98b3288c511e2ed156658391425bdab5b276f86ab0c6fcba7c"  // seed4
-#define NETWORK_DATA_NODE_ED25519_PUBKEY_5 ""  // seed5 - TODO
-
-// Temporary consensus activation height
-// Blocks below this height do not require leader signatures
-#define TEMPORARY_CONSENSUS_ACTIVATION_HEIGHT 1085620
-
-#define NETWORK_DATA_NODE_IP_ADDRESS_1 "seed1.xcash.tech"
-#define NETWORK_DATA_NODE_IP_ADDRESS_2 "seed2.xcash.tech"
-#define NETWORK_DATA_NODE_IP_ADDRESS_3 "seed3.xcash.tech"
-#define NETWORK_DATA_NODE_IP_ADDRESS_4 "seed4.xcash.tech"
-#define NETWORK_DATA_NODE_IP_ADDRESS_5 "seed5.xcash.tech"
-
-/*#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_1 "XCA1pEWxj2q7gn7TJjae7JfsDhtnhydxsHhtADhDm4LbdE11rHVZqbX5MPGZ9tM7jQbDF4VKK89jSAqgL9Nxxjdh8RM5JEpZZP"
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_2 "XCA1VSDHKCc4Qhvqb3fquebSYxfMeyGteQeAYtDSpaTcgquBY1bkKWtQ42tZG2w7Ak7GyqnaiTgWL4bMHE9Lwd2A3g2Recxz7B"
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_3 "XCA1f8ngVg6fW5pJ49TC3DK4axYDMu5teUKUf7aP5rLCRvsL1ZCnf2LjAFtSYF6xfVWygSMMvn1hCEeupgGTX5n82GDZvcapbj"
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_4 "XCA1skiymYUHN5Vjg5kXhriGi25ZDKpgdLMZks3DKCwy9sxzyqY7uEr6hxRPnAvkYwLoT6peBi4aVT1g4t4vgtFj96eE1JF1L4"
-#define NETWORK_DATA_NODE_PUBLIC_ADDRESS_5 "XCA1c8vbHxUiFfgnp7P5pPaAWEJac1W8vjiNHSLRB1k7G6XrWQkWXy85RfefFiCzB8V43jopp5AwmcezSoUVbXcp8Z4Eki8Gmt"
-#define NETWORK_DATA_NODE_IP_ADDRESS_1 "192.168.1.201"
-#define NETWORK_DATA_NODE_IP_ADDRESS_2 "192.168.1.202"
-#define NETWORK_DATA_NODE_IP_ADDRESS_3 "192.168.1.203"
-#define NETWORK_DATA_NODE_IP_ADDRESS_4 "192.168.1.204"
-#define NETWORK_DATA_NODE_IP_ADDRESS_5 "192.168.1.205"*/
-
-#define INITIALIZE_NETWORK_DATA_NODES_LIST const std::vector<std::string> network_data_nodes_list = {NETWORK_DATA_NODE_IP_ADDRESS_1,NETWORK_DATA_NODE_IP_ADDRESS_2,NETWORK_DATA_NODE_IP_ADDRESS_3,NETWORK_DATA_NODE_IP_ADDRESS_4,NETWORK_DATA_NODE_IP_ADDRESS_5}
-#define INITIALIZE_NETWORK_DATA_NODES_LIST_STRUCT \
-network_data_nodes_list.network_data_nodes_public_address[0] = NETWORK_DATA_NODE_PUBLIC_ADDRESS_1; \
-network_data_nodes_list.network_data_nodes_IP_address[0] = NETWORK_DATA_NODE_IP_ADDRESS_1; \
-network_data_nodes_list.network_data_nodes_public_address[1] = NETWORK_DATA_NODE_PUBLIC_ADDRESS_2; \
-network_data_nodes_list.network_data_nodes_IP_address[1] = NETWORK_DATA_NODE_IP_ADDRESS_2; \
-network_data_nodes_list.network_data_nodes_public_address[2] = NETWORK_DATA_NODE_PUBLIC_ADDRESS_3; \
-network_data_nodes_list.network_data_nodes_IP_address[2] = NETWORK_DATA_NODE_IP_ADDRESS_3; \
-network_data_nodes_list.network_data_nodes_public_address[3] = NETWORK_DATA_NODE_PUBLIC_ADDRESS_4; \
-network_data_nodes_list.network_data_nodes_IP_address[3] = NETWORK_DATA_NODE_IP_ADDRESS_4; \
-network_data_nodes_list.network_data_nodes_public_address[4] = NETWORK_DATA_NODE_PUBLIC_ADDRESS_5; \
-network_data_nodes_list.network_data_nodes_IP_address[4] = NETWORK_DATA_NODE_IP_ADDRESS_5;
-
-
 
 #define PER_KB_FEE_QUANTIZATION_DECIMALS        8
 
-#define HASH_OF_HASHES_STEP                     256
+// Blocks per hash in the block hash file (src/blocks/checkpoints.dat). A peer answers a request for the chain with
+// BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT hashes, and every full answer has to fill at least one group: a block of
+// X-Cash's delegated proof of stake (version 13) is only taken when its hash is known from that file.
+#define HASH_OF_HASHES_STEP                     50
+static_assert(BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT >= 2 * HASH_OF_HASHES_STEP - 1, "Invalid HASH_OF_HASHES_STEP");
 
 #define DEFAULT_TXPOOL_MAX_WEIGHT               648000000ull // 3 days at 300000, in bytes
 
@@ -377,15 +273,42 @@ namespace config
   uint16_t const P2P_DEFAULT_PORT = 18280;
   uint16_t const RPC_DEFAULT_PORT = 18281;
   uint16_t const ZMQ_RPC_DEFAULT_PORT = 18282;
+  // The id of Rapidly's own network. It is not X-Cash's: Rapidly keeps X-Cash's chain up to the block that proof of
+  // stake starts from, and nothing else of X-Cash. Nodes of the two networks do not talk to each other.
   boost::uuids::uuid const NETWORK_ID = { {
-      0x10 ,0x10, 0x41, 0x53 , 0x48, 0x62 , 0x41, 0x65, 0x17, 0x31, 0x00, 0x82, 0x16, 0xA1, 0xA1, 0x10
+      0x21, 0x4D, 0xA5, 0xD2, 0xC1, 0xF9, 0x4F, 0xCE, 0xBB, 0xE0, 0x35, 0x50, 0xF7, 0x78, 0x8A, 0xB4
     } };
+  // (X-Cash's first block: the chain is X-Cash's up to the start of proof of stake)
   std::string const GENESIS_TX = "013c01ff0001b197bcc5c605029b2e4c0281c0b02e7c53291a94d1d0cbff8883f8024f5142ee494ffbbd0880712101f1dde8d8d6c53e9d2e920d6e66432eaff6a85b2d25043fc29ef477b075b143df";
   uint32_t const GENESIS_NONCE = 10000;
-  // The height from which deposits for the validators' proof of stake count (docs/PROOF_OF_STAKE.md).
-  // 0: never. The chain then keeps the rules that it had before. A height that is set must be in
-  // the future for every node of the network, and not below the height of the last fork.
-  uint64_t const POS_DEPOSIT_START_HEIGHT = 0;
+  // Seed nodes: where a new node finds its first peers, each as "host:port" (a name or an address). None yet: until
+  // some are named here a node needs --seed-node, --add-peer or --add-priority-node to find its first peer.
+  std::vector<std::string> const SEED_NODES = { };
+  // DNS names with TXT records, signed with DNSSEC, that name checkpoints (--enforce-dns-checkpointing).
+  // None yet: nothing is looked up.
+  std::vector<std::string> const DNS_CHECKPOINT_NAMES = { };
+  // DNS names with signed TXT records that name the newest release of the programs, and the web addresses that
+  // releases are fetched from (by the user, and by the programs). None yet: nothing is looked up or fetched.
+  std::vector<std::string> const DNS_UPDATE_NAMES = { };
+  const char UPDATE_URL_USER[] = "";
+  const char UPDATE_URL_AUTO[] = "";
+  // The start of proof of stake (docs/PROOF_OF_STAKE.md, "How a network starts"). The chain of this network is
+  // X-Cash's chain up to the block before POS_START_HEIGHT; from that height on every block is a proof of stake block.
+  //  POS_START_HEIGHT        the height of the first proof of stake block. 0: not set. Proof of stake is then off,
+  //                          and a node takes of X-Cash's chain what the block hash file names (src/blocks).
+  //  POS_START_PARENT_ID     the id of the block before it, as 64 hex characters: the last block of X-Cash's chain
+  //                          that Rapidly keeps. No other block is taken at its height.
+  //  POS_GENESIS_TIME        the second (Unix time) at which slot 0 starts. It has to be later than the time of the
+  //                          block before the start. The first block can come one slot after it.
+  //  POS_GENESIS_VALIDATORS  the validators that proof of stake starts with, each as the wallet's command
+  //                          validator_genesis_entry prints it: "<validator key>:<payout address>:<signature>".
+  //                          At least 5 are needed. Each starts with the one stake size that every validator has.
+  //                          These stakes are coins that the start makes: no block before the first proof of stake
+  //                          block can carry a deposit.
+  uint64_t const POS_START_HEIGHT = 0;
+  const char POS_START_PARENT_ID[] = "";
+  uint64_t const POS_GENESIS_TIME = 0;
+  std::vector<std::string> const POS_GENESIS_VALIDATORS = { };
   // The public address of the mother wallet, which the network tax of the proof of stake era is paid to
   // (pos/pos_tax.h, cryptonote_core/pos_tx.h): a standard address of this network. Empty: not set, and proof
   // of stake cannot be turned on. The test networks use a test wallet instead (get_pos_test_mother_keys).
@@ -419,13 +342,19 @@ namespace config
     uint16_t const P2P_DEFAULT_PORT = 58280;
     uint16_t const RPC_DEFAULT_PORT = 58281;
     uint16_t const ZMQ_RPC_DEFAULT_PORT = 58282;
-    // MIGRATION_NET: Unique network ID for isolated migration network
     boost::uuids::uuid const NETWORK_ID = { {
-        0xA0 ,0xB1, 0xC2, 0xD3 , 0xE4, 0xF5 , 0xA6, 0xB7, 0xC8, 0xD9, 0xEA, 0xFB, 0xAC, 0xBD, 0xCE, 0x93
+        0x8E, 0x0D, 0xEF, 0x0B, 0x40, 0x53, 0x40, 0x9B, 0x97, 0xC0, 0xC1, 0x7A, 0x9A, 0xE2, 0xF0, 0x2C
       } };
     std::string const GENESIS_TX = "013c01ff0001b197bcc5c605029b2e4c0281c0b02e7c53291a94d1d0cbff8883f8024f5142ee494ffbbd0880712101f1dde8d8d6c53e9d2e920d6e66432eaff6a85b2d25043fc29ef477b075b143df";
-    uint32_t const GENESIS_NONCE = 10000;  // MIGRATION_NET: Use same nonce as mainnet to clone genesis block
-    uint64_t const POS_DEPOSIT_START_HEIGHT = 0;
+    uint32_t const GENESIS_NONCE = 10000;
+    std::vector<std::string> const SEED_NODES = { };
+    std::vector<std::string> const DNS_CHECKPOINT_NAMES = { };
+    // as on the main network. A chain that starts with proof of stake has POS_START_HEIGHT 1 and the id of its
+    // first block as POS_START_PARENT_ID.
+    uint64_t const POS_START_HEIGHT = 0;
+    const char POS_START_PARENT_ID[] = "";
+    uint64_t const POS_GENESIS_TIME = 0;
+    std::vector<std::string> const POS_GENESIS_VALIDATORS = { };
   }
 
   namespace stagenet
@@ -437,11 +366,16 @@ namespace config
     uint16_t const RPC_DEFAULT_PORT = 38081;
     uint16_t const ZMQ_RPC_DEFAULT_PORT = 38082;
     boost::uuids::uuid const NETWORK_ID = { {
-        0x10 ,0x10, 0x41, 0x53 , 0x48, 0x62 , 0x41, 0x65, 0x17, 0x31, 0x00, 0x82, 0x16, 0xA1, 0xA1, 0x92
+        0x99, 0x48, 0xC3, 0x7C, 0x4D, 0x70, 0x4B, 0xBF, 0x97, 0x4B, 0x87, 0xEB, 0x44, 0x4A, 0x6C, 0xCE
       } };
     std::string const GENESIS_TX = "013c01ff0001ffffffffffff0302df5d56da0c7d643ddd1ce61901c7bdc5fb1738bfe39fbe69c28a3a7032729c0f2101168d0c4ca86fb55a4cf6a36d31431be1c53a3bd7411bb24e8832410289fa6f3b";
     uint32_t const GENESIS_NONCE = 10002;
-    uint64_t const POS_DEPOSIT_START_HEIGHT = 0;
+    std::vector<std::string> const SEED_NODES = { };
+    std::vector<std::string> const DNS_CHECKPOINT_NAMES = { };
+    uint64_t const POS_START_HEIGHT = 0;
+    const char POS_START_PARENT_ID[] = "";
+    uint64_t const POS_GENESIS_TIME = 0;
+    std::vector<std::string> const POS_GENESIS_VALIDATORS = { };
   }
 }
 
@@ -466,7 +400,12 @@ namespace cryptonote
     boost::uuids::uuid const NETWORK_ID;
     std::string const GENESIS_TX;
     uint32_t const GENESIS_NONCE;
-    uint64_t const POS_DEPOSIT_START_HEIGHT;
+    std::vector<std::string> const SEED_NODES;
+    std::vector<std::string> const DNS_CHECKPOINT_NAMES;
+    uint64_t const POS_START_HEIGHT;
+    std::string const POS_START_PARENT_ID;
+    uint64_t const POS_GENESIS_TIME;
+    std::vector<std::string> const POS_GENESIS_VALIDATORS;
   };
   inline const config_t& get_config(network_type nettype)
   {
@@ -480,7 +419,12 @@ namespace cryptonote
       ::config::NETWORK_ID,
       ::config::GENESIS_TX,
       ::config::GENESIS_NONCE,
-      ::config::POS_DEPOSIT_START_HEIGHT
+      ::config::SEED_NODES,
+      ::config::DNS_CHECKPOINT_NAMES,
+      ::config::POS_START_HEIGHT,
+      ::config::POS_START_PARENT_ID,
+      ::config::POS_GENESIS_TIME,
+      ::config::POS_GENESIS_VALIDATORS
     };
     static const config_t testnet = {
       ::config::testnet::CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX,
@@ -492,7 +436,12 @@ namespace cryptonote
       ::config::testnet::NETWORK_ID,
       ::config::testnet::GENESIS_TX,
       ::config::testnet::GENESIS_NONCE,
-      ::config::testnet::POS_DEPOSIT_START_HEIGHT
+      ::config::testnet::SEED_NODES,
+      ::config::testnet::DNS_CHECKPOINT_NAMES,
+      ::config::testnet::POS_START_HEIGHT,
+      ::config::testnet::POS_START_PARENT_ID,
+      ::config::testnet::POS_GENESIS_TIME,
+      ::config::testnet::POS_GENESIS_VALIDATORS
     };
     static const config_t stagenet = {
       ::config::stagenet::CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX,
@@ -504,7 +453,12 @@ namespace cryptonote
       ::config::stagenet::NETWORK_ID,
       ::config::stagenet::GENESIS_TX,
       ::config::stagenet::GENESIS_NONCE,
-      ::config::stagenet::POS_DEPOSIT_START_HEIGHT
+      ::config::stagenet::SEED_NODES,
+      ::config::stagenet::DNS_CHECKPOINT_NAMES,
+      ::config::stagenet::POS_START_HEIGHT,
+      ::config::stagenet::POS_START_PARENT_ID,
+      ::config::stagenet::POS_GENESIS_TIME,
+      ::config::stagenet::POS_GENESIS_VALIDATORS
     };
     switch (nettype)
     {

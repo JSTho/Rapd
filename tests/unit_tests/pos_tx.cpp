@@ -43,6 +43,7 @@
 #include "common/varint.h"
 #include "ringct/rctOps.h"
 #include "pos/pos_state.h"
+#include "pos_test_rules.h"
 #include "string_tools.h"
 
 using namespace cryptonote;
@@ -235,7 +236,8 @@ TEST(pos_tx, deposit_extra_layout)
 
 TEST(pos_tx, deposit_amount_is_what_the_stake_address_is_paid)
 {
-  const pos::config c = pos::test_config();
+  // (rules with a range of amounts: the one amount of the public networks is in deposit_amounts)
+  const pos::config c = ranged_stakes(pos::test_config());
   const account_base owner = make_account(), someone = make_account();
   std::vector<uint8_t> extra;
   ASSERT_TRUE(make_pos_deposit_extra(test_validator_key(2), to_withdrawal(owner.get_keys().m_account_address), c, extra));
@@ -326,7 +328,7 @@ TEST(pos_tx, deposit_amount_is_what_the_stake_address_is_paid)
 
 TEST(pos_tx, what_is_no_deposit)
 {
-  const pos::config c = pos::test_config();
+  const pos::config c = ranged_stakes(pos::test_config());
   const account_base owner = make_account();
   const pos::withdrawal_address withdrawal = to_withdrawal(owner.get_keys().m_account_address);
   const pos::bls_secret_key sk = test_validator_key(3);
@@ -766,15 +768,15 @@ namespace
   }
 }
 
-// A network's rules are the common ones with the network's own id and its start height from
+// A network's rules are the common ones with the network's own id and its start from
 // cryptonote_config.h. The id is part of everything a validator signs, so that a signature made on
 // one network is none on another.
 TEST(pos_tx, network_settings)
 {
   const std::pair<network_type, uint64_t> networks[] = {
-    {MAINNET, ::config::POS_DEPOSIT_START_HEIGHT},
-    {TESTNET, ::config::testnet::POS_DEPOSIT_START_HEIGHT},
-    {STAGENET, ::config::stagenet::POS_DEPOSIT_START_HEIGHT}};
+    {MAINNET, ::config::POS_START_HEIGHT},
+    {TESTNET, ::config::testnet::POS_START_HEIGHT},
+    {STAGENET, ::config::stagenet::POS_START_HEIGHT}};
   pos::bls_public_key pubkey;
   memset(pubkey.data, 0x21, sizeof(pubkey.data));
   pos::withdrawal_address withdrawal;
@@ -786,11 +788,43 @@ TEST(pos_tx, network_settings)
     const pos::config c = get_pos_network_config(n.first);
     std::string err;
     ASSERT_TRUE(pos::check_config(c, err)) << err;
-    ASSERT_EQ(c.deposit_start_height, n.second);
-    ASSERT_EQ(c.deposit_start_height, get_config(n.first).POS_DEPOSIT_START_HEIGHT);
+    // a public network names its first proof of stake block; none starts from deposits
+    ASSERT_EQ(c.deposit_start_height, 0);
+    ASSERT_EQ(c.start_height, n.second);
+    ASSERT_EQ(c.start_height, get_config(n.first).POS_START_HEIGHT);
     // 0 is "never"
     ASSERT_EQ(c.enabled(), n.second != 0);
+    ASSERT_EQ(c.named_start(), n.second != 0);
+    ASSERT_EQ(c.genesis_time, n.second != 0 ? get_config(n.first).POS_GENESIS_TIME : 0);
     ASSERT_EQ(0, memcmp(c.network_id, get_config(n.first).NETWORK_ID.data, sizeof(c.network_id)));
+    // every validator has the same stake
+    ASSERT_EQ(c.min_deposit_amount, c.max_deposit_amount);
+    ASSERT_EQ(c.min_deposit_amount, c.min_activation_balance);
+    ASSERT_EQ(c.max_effective_balance, c.min_activation_balance);
+    // A network with a start: the block before it and the first validators are named, and the validators are enough
+    // for the start, each with a valid signature and a key of its own. One without: nothing of it may be set.
+    const config_t &settings = get_config(n.first);
+    if (c.named_start())
+    {
+      crypto::hash parent_id;
+      std::vector<pos::deposit> validators;
+      ASSERT_TRUE(get_pos_network_start(n.first, c, parent_id, validators, err)) << err;
+      ASSERT_NE(parent_id, crypto::null_hash);
+      ASSERT_GE(validators.size(), c.min_genesis_active_validator_count);
+      ASSERT_EQ(pos::count_genesis_validators(validators, c), validators.size());
+      for (const pos::deposit &d: validators)
+        ASSERT_EQ(d.amount, c.min_activation_balance);
+      // (and the network has the nodes that a new node finds it by, and the wallet that the network tax goes to)
+      ASSERT_FALSE(settings.SEED_NODES.empty());
+      account_public_address mother;
+      ASSERT_TRUE(get_pos_mother_address(n.first, mother));
+    }
+    else
+    {
+      ASSERT_TRUE(settings.POS_START_PARENT_ID.empty());
+      ASSERT_EQ(settings.POS_GENESIS_TIME, 0);
+      ASSERT_TRUE(settings.POS_GENESIS_VALIDATORS.empty());
+    }
     // the other rules are the common ones
     ASSERT_EQ(c.seconds_per_slot, pos::mainnet_config().seconds_per_slot);
     ASSERT_EQ(c.min_activation_balance, pos::mainnet_config().min_activation_balance);
@@ -800,6 +834,126 @@ TEST(pos_tx, network_settings)
       ASSERT_NE(root, other);
     roots.push_back(root);
   }
+}
+
+// The line that names a validator of the start: made by the validator's key for a payout address, read back as
+// the deposit of one stake that the start gives the validator. It holds for one network only.
+TEST(pos_tx, genesis_entry)
+{
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  pos::bls::generate_secret_key(key);
+  ASSERT_TRUE(pos::bls::secret_key_to_public_key(key, pubkey));
+  account_base account;
+  account.generate();
+  const account_public_address &address = account.get_keys().m_account_address;
+  std::vector<std::string> entries;
+  for (network_type nettype: {MAINNET, TESTNET, STAGENET})
+  {
+    const pos::config c = get_pos_network_config(nettype);
+    std::string entry, err;
+    ASSERT_TRUE(make_pos_genesis_entry(nettype, key, address, c, entry));
+    ASSERT_EQ(entry.size(), 96 + 1 + get_account_address_as_str(nettype, false, address).size() + 1 + 192);
+    ASSERT_EQ(entry.substr(0, 97), epee::string_tools::pod_to_hex(pubkey) + ":");
+    pos::deposit d;
+    ASSERT_TRUE(parse_pos_genesis_entry(nettype, entry, c, d, err)) << err;
+    ASSERT_EQ(d.pubkey, pubkey);
+    ASSERT_EQ(d.withdrawal.spend, address.m_spend_public_key);
+    ASSERT_EQ(d.withdrawal.view, address.m_view_public_key);
+    ASSERT_EQ(d.amount, c.min_activation_balance);
+    ASSERT_TRUE(pos::is_valid_deposit_signature(d, c));
+    entries.push_back(entry);
+
+    // what does not read as an entry
+    for (const std::string &bad: {std::string(), std::string("::"), entry + ":", entry.substr(1), entry.substr(0, entry.size() - 1), entry.substr(0, 96) + entry.substr(97),
+        "zz" + entry.substr(2), entry.substr(0, entry.size() - 2) + "zz", entry.substr(0, 97) + "x" + entry.substr(97)})
+      ASSERT_FALSE(parse_pos_genesis_entry(nettype, bad, c, d, err)) << bad;
+    // a subaddress or an integrated address is no payout address
+    const std::string tail = entry.substr(entry.rfind(':'));
+    crypto::hash8 payment_id = crypto::null_hash8;
+    ASSERT_FALSE(parse_pos_genesis_entry(nettype, entry.substr(0, 97) + get_account_address_as_str(nettype, true, address) + tail, c, d, err));
+    ASSERT_FALSE(parse_pos_genesis_entry(nettype, entry.substr(0, 97) + get_account_integrated_address_as_str(nettype, address, payment_id) + tail, c, d, err));
+    // another address under the same signature reads, and is no valid deposit
+    account_base other;
+    other.generate();
+    ASSERT_TRUE(parse_pos_genesis_entry(nettype, entry.substr(0, 97) + other.get_public_address_str(nettype) + tail, c, d, err)) << err;
+    ASSERT_FALSE(pos::is_valid_deposit_signature(d, c));
+  }
+  // an entry of one network is none of another network: its signature is none there, and its address is none
+  // there either where the two networks write addresses differently (the main network and the test network
+  // write them alike, as X-Cash's did)
+  for (size_t i = 0; i < 3; ++i)
+    for (size_t j = 0; j < 3; ++j)
+    {
+      if (i == j)
+        continue;
+      const network_type nettypes[] = {MAINNET, TESTNET, STAGENET};
+      const pos::config c = get_pos_network_config(nettypes[j]);
+      pos::deposit d;
+      std::string err;
+      const bool same_form = get_config(nettypes[i]).CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX == get_config(nettypes[j]).CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX;
+      ASSERT_EQ(same_form, (i == 0 && j == 1) || (i == 1 && j == 0));
+      ASSERT_EQ(parse_pos_genesis_entry(nettypes[j], entries[i], c, d, err), same_form) << i << " " << j;
+      if (same_form)
+        ASSERT_FALSE(pos::is_valid_deposit_signature(d, c));
+      // (with the other network's form of the same address)
+      const std::string moved = entries[i].substr(0, 97) + get_account_address_as_str(nettypes[j], false, address) + entries[i].substr(entries[i].rfind(':'));
+      ASSERT_TRUE(parse_pos_genesis_entry(nettypes[j], moved, c, d, err)) << err;
+      ASSERT_FALSE(pos::is_valid_deposit_signature(d, c));
+    }
+  // a test chain reads as the main network
+  {
+    const pos::config c = get_pos_network_config(MAINNET);
+    std::string entry, err;
+    ASSERT_TRUE(make_pos_genesis_entry(FAKECHAIN, key, address, c, entry));
+    ASSERT_EQ(entry.substr(0, entry.rfind(':')), entries[0].substr(0, entries[0].rfind(':')));
+    pos::deposit d;
+    ASSERT_TRUE(parse_pos_genesis_entry(FAKECHAIN, entries[0], c, d, err)) << err;
+    ASSERT_TRUE(pos::is_valid_deposit_signature(d, c));
+  }
+}
+
+// A payment to the stake address is a deposit only in the amounts that the rules name: with one stake size, only in
+// that amount.
+TEST(pos_tx, deposit_amounts)
+{
+  pos::config c = get_pos_network_config(MAINNET);
+  const pos::bls_secret_key key = test_validator_key(9);
+  const account_base account = make_account();
+  const pos::withdrawal_address withdrawal = to_withdrawal(account.get_keys().m_account_address);
+  const account_base someone = make_account();
+  // 1: a deposit of the amount; 0: no deposit
+  const auto reads = [&](uint64_t amount, const pos::config &rules) {
+    std::vector<uint8_t> extra;
+    if (!make_pos_deposit_extra(key, withdrawal, rules, extra))
+      return -1;
+    // (the amount in one output, and in two)
+    int result = -2;
+    for (const std::vector<test_destination> &destinations: {std::vector<test_destination>{{get_pos_stake_address(), amount}, {someone.get_keys().m_account_address, 5}},
+        std::vector<test_destination>{{get_pos_stake_address(), amount - amount / 3}, {someone.get_keys().m_account_address, amount}, {get_pos_stake_address(), amount / 3}}})
+    {
+      const transaction tx = make_test_tx(extra, make_tx_key(), destinations, rct::RCTTypeBulletproof);
+      pos::deposit d;
+      int r = 0;
+      if (get_pos_deposit_from_tx(tx, rules, d))
+        r = d.amount == amount && pos::is_valid_deposit_signature(d, rules) ? 1 : -1;
+      if (result != -2 && r != result)
+        return -1;
+      result = r;
+    }
+    return result;
+  };
+  const uint64_t stake = c.min_activation_balance;
+  ASSERT_EQ(reads(stake, c), 1);
+  for (uint64_t amount: {(uint64_t)1, stake - 1, stake + 1, stake / 2, 2 * stake, 10 * stake})
+    ASSERT_EQ(reads(amount, c), 0) << amount;
+  // rules with a range of amounts
+  c.min_deposit_amount = stake / 10;
+  c.max_deposit_amount = 10 * stake;
+  for (uint64_t amount: {stake / 10, stake - 1, stake, stake + 1, 10 * stake})
+    ASSERT_EQ(reads(amount, c), 1) << amount;
+  for (uint64_t amount: {(uint64_t)1, stake / 10 - 1, 10 * stake + 1})
+    ASSERT_EQ(reads(amount, c), 0) << amount;
 }
 
 TEST(pos_block, blocks_before_proof_of_stake_are_serialized_as_before)

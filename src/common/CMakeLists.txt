@@ -40,7 +40,6 @@ set(common_sources
   password.cpp
   perf_timer.cpp
   spawn.cpp
-  send_and_receive_data.cpp
   threadpool.cpp
   updates.cpp
   aligned.c

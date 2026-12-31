@@ -131,28 +131,8 @@ TEST(AddressFromTXT, KindsOfAddress)
     EXPECT_EQ("", resolve(std::string(length, 'X')));
 }
 
-TEST(AddressFromURL, Success)
-{
-  const std::string addr = XCASH_DONATION_ADDR;
-  
-  tools::dns_utils::dnssec_status dnssec_result = tools::dns_utils::dnssec_status::unavailable;
-
-  std::vector<std::string> addresses = tools::dns_utils::addresses_from_url("donate.getxcash.org", dnssec_result);
-
-  EXPECT_EQ(1, addresses.size());
-  if (addresses.size() == 1)
-  {
-    EXPECT_STREQ(addr.c_str(), addresses[0].c_str());
-  }
-
-  // OpenAlias address with an @ instead of first .
-  addresses = tools::dns_utils::addresses_from_url("donate@getxcash.org", dnssec_result);
-  EXPECT_EQ(1, addresses.size());
-  if (addresses.size() == 1)
-  {
-    EXPECT_STREQ(addr.c_str(), addresses[0].c_str());
-  }
-}
+// (No test looks a name up with success: Rapidly has no name of its own with an address record, and the programs
+// name none. What a record yields is tested above, without the network.)
 
 TEST(AddressFromURL, Failure)
 {
@@ -172,10 +152,13 @@ TEST(AddressFromURL, Disabled)
   tools::wallet2 wallet;
   wallet.enable_dns(false);
 
+  cryptonote::account_base account;
+  account.generate();
   EXPECT_TRUE(cryptonote::get_account_address_from_str_or_url(
-      info, cryptonote::MAINNET, XCASH_DONATION_ADDR, wallet.is_dns_enabled()));
+      info, cryptonote::MAINNET, account.get_public_address_str(cryptonote::MAINNET), wallet.is_dns_enabled()));
+  // a name is not looked up
   EXPECT_FALSE(cryptonote::get_account_address_from_str_or_url(
-      info, cryptonote::MAINNET, "donate.getxcash.org", wallet.is_dns_enabled()));
+      info, cryptonote::MAINNET, "donate.example.org", wallet.is_dns_enabled()));
 
   wallet.enable_dns(true);
   wallet.set_offline();

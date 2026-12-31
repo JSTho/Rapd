@@ -37,6 +37,7 @@
 #include "cryptonote_config.h"
 #include "ringct/rctOps.h"
 #include "common/varint.h"
+#include "string_tools.h"
 
 extern "C"
 {
@@ -146,8 +147,80 @@ namespace cryptonote
     const boost::uuids::uuid network_id = get_config(nettype).NETWORK_ID;
     static_assert(sizeof(c.network_id) == sizeof(network_id.data), "the network id has 16 bytes");
     memcpy(c.network_id, network_id.data, sizeof(c.network_id));
-    c.deposit_start_height = get_config(nettype).POS_DEPOSIT_START_HEIGHT;
+    // the start that the program names for the network; not set: proof of stake is off
+    c.deposit_start_height = 0;
+    c.start_height = get_config(nettype).POS_START_HEIGHT;
+    c.genesis_time = c.start_height != 0 ? get_config(nettype).POS_GENESIS_TIME : 0;
     return c;
+  }
+  //---------------------------------------------------------------
+  bool get_pos_network_start(network_type nettype, const pos::config &c, crypto::hash &parent_id, std::vector<pos::deposit> &validators, std::string &err)
+  {
+    parent_id = crypto::null_hash;
+    validators.clear();
+    const config_t &settings = get_config(nettype);
+    if (settings.POS_START_PARENT_ID.size() != 2 * sizeof(crypto::hash) || !epee::string_tools::hex_to_pod(settings.POS_START_PARENT_ID, parent_id) || parent_id == crypto::null_hash)
+    {
+      err = "POS_START_PARENT_ID is not the id of a block (64 hex characters)";
+      return false;
+    }
+    validators.reserve(settings.POS_GENESIS_VALIDATORS.size());
+    for (size_t i = 0; i < settings.POS_GENESIS_VALIDATORS.size(); ++i)
+    {
+      pos::deposit d;
+      std::string why;
+      if (!parse_pos_genesis_entry(nettype, settings.POS_GENESIS_VALIDATORS[i], c, d, why))
+      {
+        err = "POS_GENESIS_VALIDATORS, entry " + std::to_string(i + 1) + ": " + why;
+        return false;
+      }
+      validators.push_back(d);
+    }
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool make_pos_genesis_entry(network_type nettype, const pos::bls_secret_key &validator_key, const account_public_address &payout, const pos::config &c, std::string &entry)
+  {
+    pos::deposit d;
+    if (!pos::bls::secret_key_to_public_key(validator_key, d.pubkey))
+      return false;
+    d.withdrawal.spend = payout.m_spend_public_key;
+    d.withdrawal.view = payout.m_view_public_key;
+    if (!pos::bls::sign(validator_key, pos::deposit_signing_root(d.pubkey, d.withdrawal, c), d.signature))
+      return false;
+    entry = epee::string_tools::pod_to_hex(d.pubkey) + ":" + get_account_address_as_str(nettype == FAKECHAIN ? MAINNET : nettype, false, payout) + ":" + epee::string_tools::pod_to_hex(d.signature);
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool parse_pos_genesis_entry(network_type nettype, const std::string &entry, const pos::config &c, pos::deposit &d, std::string &err)
+  {
+    const size_t first = entry.find(':'), second = first == std::string::npos ? std::string::npos : entry.find(':', first + 1);
+    if (second == std::string::npos || entry.find(':', second + 1) != std::string::npos)
+    {
+      err = "not of the form <validator key>:<payout address>:<signature>";
+      return false;
+    }
+    const std::string key = entry.substr(0, first), address = entry.substr(first + 1, second - first - 1), signature = entry.substr(second + 1);
+    if (key.size() != 2 * sizeof(d.pubkey) || !epee::string_tools::hex_to_pod(key, d.pubkey))
+    {
+      err = "the validator key is not 96 hex characters";
+      return false;
+    }
+    address_parse_info info;
+    if (!get_account_address_from_str(info, nettype == FAKECHAIN ? MAINNET : nettype, address) || info.is_subaddress || info.has_payment_id)
+    {
+      err = "the payout address is not a standard address of this network";
+      return false;
+    }
+    if (signature.size() != 2 * sizeof(d.signature) || !epee::string_tools::hex_to_pod(signature, d.signature))
+    {
+      err = "the signature is not 192 hex characters";
+      return false;
+    }
+    d.withdrawal.spend = info.address.m_spend_public_key;
+    d.withdrawal.view = info.address.m_view_public_key;
+    d.amount = c.min_activation_balance;
+    return true;
   }
   //---------------------------------------------------------------
   const crypto::secret_key &get_pos_stake_view_secret_key()
@@ -219,7 +292,7 @@ namespace cryptonote
         return false;
       amount += a;
     }
-    if (amount == 0 || amount < c.min_deposit_amount)
+    if (amount == 0 || amount < c.min_deposit_amount || amount > c.max_deposit_amount)
       return false;
     d.amount = amount;
     return true;

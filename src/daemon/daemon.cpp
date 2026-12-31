@@ -49,7 +49,6 @@
 #include "daemon/rpc.h"
 #include "daemon/command_server.h"
 #include "daemon/command_line_args.h"
-#include "daemon/temp_consensus.h"
 #include "net/net_ssl.h"
 #include "version.h"
 
@@ -120,7 +119,6 @@ private:
 public:
   t_core core;
   t_p2p p2p;
-  t_temp_consensus temp_consensus;
   std::vector<std::unique_ptr<t_rpc>> rpcs;
   std::unique_ptr<zmq_internals> zmq;
 
@@ -130,18 +128,11 @@ public:
     : core{vm}
     , protocol{vm, core, command_line::get_arg(vm, cryptonote::arg_offline)}
     , p2p{vm, protocol}
-    , temp_consensus{vm, core}
     , zmq{nullptr}
   {
     // Handle circular dependencies
     protocol.set_p2p_endpoint(p2p.get());
     core.set_protocol(protocol.get());
-
-    // Register temp consensus validator with core (Phase 2)
-    if (temp_consensus.get_validator())
-    {
-      core.get().set_temp_consensus_validator(temp_consensus.get_validator());
-    }
 
     const auto restricted = command_line::get_arg(vm, cryptonote::core_rpc_server::arg_restricted_rpc);
     const auto main_rpc_port = command_line::get_arg(vm, cryptonote::core_rpc_server::arg_rpc_bind_port);
@@ -311,15 +302,6 @@ bool t_daemon::run(bool interactive)
     if (!mp_internals->core.run())
       return false;
 
-    // Start temporary consensus services (Phase 2)
-    MINFO("=== BEFORE temp_consensus.run() ===");
-    if (!mp_internals->temp_consensus.run())
-    {
-      MERROR("Failed to start temporary consensus services");
-      return false;
-    }
-    MINFO("=== AFTER temp_consensus.run() - SUCCESS ===");
-
     for(auto& rpc: mp_internals->rpcs)
       rpc->run();
 
@@ -349,9 +331,6 @@ bool t_daemon::run(bool interactive)
 
     if (mp_internals->zmq)
       mp_internals->zmq->server.stop();
-
-    // Stop temporary consensus services
-    mp_internals->temp_consensus.stop();
 
     for(auto& rpc : mp_internals->rpcs)
       rpc->stop();

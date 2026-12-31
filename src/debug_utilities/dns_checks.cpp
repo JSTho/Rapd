@@ -129,15 +129,24 @@ int main(int argc, char* argv[])
   mlog_configure("", true);
   mlog_set_categories("+" RAPIDLY_DEFAULT_LOG_CATEGORY ":INFO");
 
-  // the names the daemon and the wallet look up (src/common/updates.cpp, src/checkpoints/checkpoints.cpp);
-  // the seed nodes are plain host names, not a DNS seed list, and there is no segregation height record
-  lookup(LOOKUP_TXT, {"updates.xcashpulse.org", "updates.xcashpulse.net", "updates.xcashpulse.co", "updates.xcashpulse.se"});
-
-  lookup(LOOKUP_TXT, {"checkpoints.xcashpulse.org", "checkpoints.xcashpulse.net", "checkpoints.xcashpulse.co", "checkpoints.xcashpulse.se"});
-
-  lookup(LOOKUP_TXT, {"testpoints.xcashpulse.org", "testpoints.xcashpulse.net", "testpoints.xcashpulse.co", "testpoints.xcashpulse.se"});
-
-  lookup(LOOKUP_TXT, {"stagenetpoints.xcashpulse.org", "stagenetpoints.xcashpulse.net", "stagenetpoints.xcashpulse.co", "stagenetpoints.xcashpulse.se"});
+  // the names that the daemon and the wallet look up (src/common/updates.cpp, src/checkpoints/checkpoints.cpp),
+  // as the program has them in cryptonote_config.h; the seed nodes are whole addresses, not a DNS seed list
+  const std::vector<std::vector<std::string>> lists = {
+    ::config::DNS_UPDATE_NAMES,
+    cryptonote::get_config(cryptonote::MAINNET).DNS_CHECKPOINT_NAMES,
+    cryptonote::get_config(cryptonote::TESTNET).DNS_CHECKPOINT_NAMES,
+    cryptonote::get_config(cryptonote::STAGENET).DNS_CHECKPOINT_NAMES
+  };
+  bool any = false;
+  for (const auto &names: lists)
+  {
+    if (names.empty())
+      continue;
+    any = true;
+    lookup(LOOKUP_TXT, names);
+  }
+  if (!any)
+    MINFO("The program has no DNS names for updates or checkpoints: nothing to look up");
 
   return 0;
   CATCH_ENTRY_L0("main", 1);

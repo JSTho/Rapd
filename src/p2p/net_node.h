@@ -353,7 +353,6 @@ namespace nodetool
     template<typename Subnet>
     bool unblock_subnet_impl(std::map<Subnet, time_t> &blocked_subnets, const Subnet &subnet);
 
-    SEED_NODES_LIST_1;
     bool islimitup=false;
     bool islimitdown=false;
 

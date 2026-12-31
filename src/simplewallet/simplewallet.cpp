@@ -78,7 +78,6 @@
 #include "pos/pos_tax.h"
 #include "version.h"
 #include <stdexcept>
-#include "common/send_and_receive_data.h"
 #include "wallet/message_store.h"
 #include "QrCode.hpp"
 #include "net/parse.h"
@@ -219,9 +218,9 @@ namespace
   const char* USAGE_SWEEP_ACCOUNT("sweep_account <account> [index=<N1>[,<N2>,...] | index=all] [<priority>] [<ring_size>] [outputs=<N>] <address> [<payment_id (obsolete)>]");
   const char* USAGE_SWEEP_BELOW("sweep_below <amount_threshold> [index=<N1>[,<N2>,...]] [<priority>] [<ring_size>] <address> [<payment_id (obsolete)>]");
   const char* USAGE_SWEEP_SINGLE("sweep_single [<priority>] [<ring_size>] [outputs=<N>] <key_image> <address> [<payment_id (obsolete)>]");
-  const char* USAGE_DONATE("donate [index=<N1>[,<N2>,...]] [<priority>] [<ring_size>] <amount>");
   const char* USAGE_VALIDATOR_NEW_KEY("validator_new_key <key_file>");
-  const char* USAGE_STAKE("stake [index=<N1>[,<N2>,...]] [<priority>] <amount> <key_file> [<validator_public_key>]");
+  const char* USAGE_STAKE("stake [index=<N1>[,<N2>,...]] [<priority>] [<amount>] <key_file> [<validator_public_key>]");
+  const char* USAGE_VALIDATOR_GENESIS_ENTRY("validator_genesis_entry <key_file> [<validator_public_key>]");
   const char* USAGE_VALIDATOR_EXIT("validator_exit <key_file> [<validator_public_key>]");
   const char* USAGE_VALIDATOR_STATUS("validator_status [<key_file>]");
   const char* USAGE_SIGN_TRANSFER("sign_transfer [export_raw] [<filename>]");
@@ -2290,7 +2289,7 @@ bool simple_wallet::welcome(const std::vector<std::string> &args)
   message_writer() << tr("Flaws in Rapd may be discovered in the future, and attacks may be developed to peek under some");
   message_writer() << tr("of the layers of privacy Rapd provides. Be safe and practice defense in depth.");
   message_writer() << "";
-  message_writer() << tr("Welcome to Rapd and financial privacy. For more information see https://xcash.tech");
+  message_writer() << tr("Welcome to Rapd and financial privacy.");
   return true;
 }
 
@@ -2993,895 +2992,6 @@ bool simple_wallet::set_inactivity_lock_timeout(const std::vector<std::string> &
   return true;
 }
 
-void sync_minutes_and_seconds(const int SETTINGS)
-{
-  if (SETTINGS == 0)
-  {
-    message_writer(console_color_yellow, false) << "Waiting until the next valid data interval, this will be less than 5 minutes. Please leave the wallet open until this time and you receive a confirmation";
-  }
-  else
-  {
-    message_writer(console_color_yellow, false) << "Sending the vote at the beginning of the hour. Please leave the wallet open until this time and you receive a confirmation";
-  }
-
-  // wait for the minutes in which the block verifiers take the message, then a random 5 to 10 seconds
-  rapidly_net::wait_for_valid_data_time(SETTINGS);
-}
-
-bool simple_wallet::vote(const std::vector<std::string>& args)
-{
-  // Variables
-  std::string public_address = "";
-  std::string reserve_proof = "";
-  tools::wallet2::transfer_container transfers;
-  boost::optional<std::pair<uint32_t, uint64_t>> account_minreserve;
-  std::string block_verifiers_IP_address[BLOCK_VERIFIERS_TOTAL_AMOUNT]; // The block verifiers IP address
-  std::string string = "";
-  std::string data2 = "";
-  std::string data3 = ""; 
-  std::string error_message;
-  std::size_t count; 
-  std::size_t count2;
-  std::size_t count3;
-  std::size_t total_delegates;
-  std::size_t total_delegates_valid_amount;
-  uint64_t current_block_height;
-
-  // define macros
-  #define PARAMETER_AMOUNT 1
-
-  try
-  {
-  CHECK_IF_BACKGROUND_SYNCING("cannot vote");
-  // error check
-  if (args.size() != PARAMETER_AMOUNT)
-  {
-    fail_msg_writer() << tr("Failed to send the vote\nInvalid parameters");
-    return true;
-  }    
-  if (m_wallet->key_on_device())
-  {
-    fail_msg_writer() << tr("Failed to send the vote\nCommand not supported by HW wallet");
-    return true;
-  }
-  if (m_wallet->watch_only() || m_wallet->get_multisig_status().multisig_is_active)
-  {
-    fail_msg_writer() << tr("Failed to send the vote\nThe reserve proof can be generated only by a full wallet");
-    return true;
-  }
-  if (!try_connect_to_daemon())
-  {
-    fail_msg_writer() << tr("Failed to send the vote\nFailed to connect to the daemon");
-    return true;
-  }
-
-  // ask for the password
-  SCOPED_WALLET_UNLOCK();
-
-  // get the wallet transfers   
-  m_wallet->get_transfers(transfers);
-
-  // get the wallets public address
-    auto print_address_sub = [this, &transfers, &public_address]()
-    {
-      bool used = std::find_if(
-        transfers.begin(), transfers.end(),
-        [this](const tools::wallet2::transfer_details& td) {
-          return td.m_subaddr_index == cryptonote::subaddress_index{ 0, 0 };
-        }) != transfers.end();
-        public_address = m_wallet->get_subaddress_as_str({0, 0});
-    };
-    print_address_sub();
-  
-  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
-  {
-    fail_msg_writer() << tr("Failed to send the vote\nInvalid public address. Only XCA addresses are allowed.");
-    return true;  
-  }
- 
-  // create a reserve proof for the wallets balance  
-  try
-  {
-    reserve_proof = m_wallet->get_reserve_proof(account_minreserve, "");
-  }
-  catch (...)
-  {
-    fail_msg_writer() << tr("Failed to create the reserve proof");
-    return true;  
-  }
-
-  // check if the reserve proof is not over the maximum length
-  if (reserve_proof.length() > BUFFER_SIZE_RESERVE_PROOF)
-  {
-    fail_msg_writer() << tr("Failed to send the vote\nReserve proof is over the maximum length");
-    return true;  
-  }
-
-  // wait until the next valid data time
-  sync_minutes_and_seconds(1);
-
-  // get the current block verifiers list
-  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
-  {
-    fail_msg_writer() << tr("Failed to send the vote\n");
-    return true; 
-  }
-
-  total_delegates = std::count(string.begin(), string.end(), '|') / 3;
-  if (total_delegates > BLOCK_VERIFIERS_AMOUNT)
-  {
-    total_delegates = BLOCK_VERIFIERS_AMOUNT;
-  }
-  total_delegates_valid_amount = ceil(total_delegates * BLOCK_VERIFIERS_VALID_AMOUNT_PERCENTAGE);
-
-  // initialize the current_block_verifiers_list struct
-  for (count = 0, count2 = string.find("block_verifiers_IP_address_list")+35, count3 = 0; count < total_delegates; count++)
-  {
-    count3 = string.find("|",count2);
-    block_verifiers_IP_address[count] = string.substr(count2,count3 - count2);
-    count2 = count3 + 1;
-  }
-
-  // get the current block height
-  current_block_height = m_wallet->get_blockchain_current_height();
- 
-  // create the data
-  data2 = "NODE_TO_BLOCK_VERIFIERS_ADD_RESERVE_PROOF|" + args.front() + "|" + reserve_proof + "|" + public_address + "|";
- 
-  // sign the data    
-  data3 = m_wallet->sign(data2);
-
-  data2 += data3 + "|";
-
-  // send the data to all block verifiers
-  for (count = 0, count2 = 0, count3 = 0; count < total_delegates; count++)
-  {
-    if ((data3 = send_and_receive_data(block_verifiers_IP_address[count],data2)) == "The vote was successfully added to the database")
-    {
-      count2++;
-      if (block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_1 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_2 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_3 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_4 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_5)
-      {
-        count3++;
-      }
-    } 
-    else
-    {
-      error_message = data3;
-    }     
-  }
-
-  // check the result of the data (allow for data to be valid if a majority of seed nodes accepted the data during registration mode, as this is when only the seed nodes will check the majority every block time)
-  if ((count2 >= total_delegates_valid_amount) || (current_block_height < HF_BLOCK_HEIGHT_PROOF_OF_STAKE && count3 >= (NETWORK_DATA_NODES_AMOUNT-1)))
-  {
-    message_writer(console_color_green, false) << "Vote has been sent successfully";             
-  }
-  else
-  {
-    fail_msg_writer() << tr("Failed to send the vote"); 
-    fail_msg_writer() << error_message;  
-  }
-  }
-  catch (...)
-  {
-    fail_msg_writer() << tr("Failed to send the vote");
-  }
-  return true;  
-
-  #undef PARAMETER_AMOUNT
-}
-
-bool simple_wallet::delegate_register(const std::vector<std::string>& args)
-{
-  // Variables
-  std::string public_address = "";
-  tools::wallet2::transfer_container transfers;
-  std::string block_verifiers_IP_address[BLOCK_VERIFIERS_TOTAL_AMOUNT]; // The block verifiers IP address
-  std::string string = "";
-  std::string data2 = "";
-  std::string data3 = ""; 
-  std::string error_message;
-  std::size_t count; 
-  std::size_t count2;
-  std::size_t count3;
-  std::size_t total_delegates;
-  std::size_t total_delegates_valid_amount;
-  uint64_t current_block_height;
-
-  // define macros
-  #define PARAMETER_AMOUNT 3
-
-  try
-  {
-  CHECK_IF_BACKGROUND_SYNCING("cannot register a delegate");
-  // error check
-  if (args.size() != PARAMETER_AMOUNT)
-  {
-    fail_msg_writer() << tr("Failed to register the delegate\nInvalid parameters");
-    return true;
-  }  
-  if (m_wallet->key_on_device())
-  {
-    fail_msg_writer() << tr("Failed to register the delegate\nCommand not supported by HW wallet");
-    return true;
-  }
-  if (m_wallet->watch_only() || m_wallet->get_multisig_status().multisig_is_active)
-  {
-    fail_msg_writer() << tr("Failed to register the delegate\nThe reserve proof can be generated only by a full wallet");
-    return true;
-  }
-  if (!try_connect_to_daemon())
-  {
-    fail_msg_writer() << tr("Failed to register the delegate\nFailed to connect to the daemon");
-    return true;
-  }
-
-  // ask for the password
-  SCOPED_WALLET_UNLOCK();
-
-  // wait until the next valid data time
-  sync_minutes_and_seconds(0);
-
-  // get the current block verifiers list
-  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
-  {
-    fail_msg_writer() << tr("Failed to register the delegate\n");
-    return true; 
-  }
-
-  total_delegates = std::count(string.begin(), string.end(), '|') / 3;
-  if (total_delegates > BLOCK_VERIFIERS_AMOUNT)
-  {
-    total_delegates = BLOCK_VERIFIERS_AMOUNT;
-  }
-  total_delegates_valid_amount = ceil(total_delegates * BLOCK_VERIFIERS_VALID_AMOUNT_PERCENTAGE);
-
-  // initialize the current_block_verifiers_list struct
-  for (count = 0, count2 = string.find("block_verifiers_IP_address_list")+35, count3 = 0; count < total_delegates; count++)
-  {
-    count3 = string.find("|",count2);
-    block_verifiers_IP_address[count] = string.substr(count2,count3 - count2);
-    count2 = count3 + 1;
-  }
-
-  // get the wallet transfers   
-  m_wallet->get_transfers(transfers);
-
-  // get the wallets public address
-  auto print_address_sub = [this, &transfers, &public_address]()
-    {
-      bool used = std::find_if(
-        transfers.begin(), transfers.end(),
-        [this](const tools::wallet2::transfer_details& td) {
-          return td.m_subaddr_index == cryptonote::subaddress_index{ 0, 0 };
-        }) != transfers.end();
-        public_address = m_wallet->get_subaddress_as_str({0, 0});
-    };
-    print_address_sub();
-  
-  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
-  {
-    fail_msg_writer() << tr("Failed to register the delegate\nInvalid public address. Only XCA addresses are allowed.");
-    return true;  
-  }
-
-  // get the current block height
-  current_block_height = m_wallet->get_blockchain_current_height();
- 
-  // create the data  
-  data2 = "NODES_TO_BLOCK_VERIFIERS_REGISTER_DELEGATE|" + args[0] + "|" + args[1] + "|" + args[2] + "|" + public_address + "|";
-
-  // sign the data    
-  data3 = m_wallet->sign(data2);
-
-  data2 += data3 + "|";
-
-  // send the data to all block verifiers
-  for (count = 0, count2 = 0, count3 = 0; count < total_delegates; count++)
-  {
-    if ((data3 = send_and_receive_data(block_verifiers_IP_address[count],data2,SEND_OR_RECEIVE_SOCKET_DATA_TIMEOUT_SETTINGS*2)) == "Registered the delegate")
-    {
-      count2++;
-      if (block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_1 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_2 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_3 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_4 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_5)
-      {
-        count3++;
-      }
-    }
-    else
-    {
-      error_message = data3;
-    }   
-  }
-
-  // check the result of the data (allow for data to be valid if a majority of seed nodes accepted the data during registration mode, as this is when only the seed nodes will check the majority every block time)
-  if ((count2 >= total_delegates_valid_amount) || (current_block_height < HF_BLOCK_HEIGHT_PROOF_OF_STAKE && count3 >= (NETWORK_DATA_NODES_AMOUNT-1)))
-  {
-    message_writer(console_color_green, false) << "The delegate has been registered successfully";             
-  }
-  else
-  {
-    fail_msg_writer() << tr("Failed to register the delegate");
-    fail_msg_writer() << error_message; 
-  }
-  }
-  catch (...)
-  {
-    fail_msg_writer() << tr("Failed to register the delegate");
-  }
-  return true;  
-
-  #undef PARAMETER_AMOUNT
-}
-
-bool simple_wallet::delegate_update(const std::vector<std::string>& args)
-{
-  // Variables
-  std::string parameters = "";
-  std::string public_address = "";
-  tools::wallet2::transfer_container transfers;
-  std::string block_verifiers_IP_address[BLOCK_VERIFIERS_TOTAL_AMOUNT]; // The block verifiers IP address
-  std::string string = "";
-  std::string data2 = "";
-  std::string data3 = ""; 
-  std::string error_message;
-  std::size_t count; 
-  std::size_t count2;
-  std::size_t count3;
-  std::size_t total_delegates;
-  std::size_t total_delegates_valid_amount;
-  uint64_t current_block_height;
-
-  // define macros
-  #define PARAMETER_AMOUNT 2
-
-  try
-  {
-  CHECK_IF_BACKGROUND_SYNCING("cannot update a delegate");
-    // check if the second paramter is multiple words and combine them
-    if (args.size() >= PARAMETER_AMOUNT && (args.front() == "about" || args.front() == "team" || args.front() == "server_specs"))
-    {
-      for (count = 1; count < args.size(); count++)
-      {
-        parameters = parameters + " " + args[count]; 
-      }
-      parameters = parameters.substr(1);
-    }
-    else if (args.size() != PARAMETER_AMOUNT)
-    {
-      fail_msg_writer() << tr("Failed to update the delegate\nInvalid parameters");
-      return true;
-    } 
-    if (m_wallet->key_on_device())
-    {
-      fail_msg_writer() << tr("Failed to update the delegate\nCommand not supported by HW wallet");
-      return true;
-    }
-    if (m_wallet->watch_only() || m_wallet->get_multisig_status().multisig_is_active)
-    {
-      fail_msg_writer() << tr("Failed to update the delegate\nThe reserve proof can be generated only by a full wallet");
-      return true;
-    }
-    if (!try_connect_to_daemon())
-    {
-      fail_msg_writer() << tr("Failed to update the delegate\nFailed to connect to the daemon");
-      return true;
-    }
-
-    // check if the item to update is a valid item
-    if (args[0] != "IP_address" && args[0] != "about" && args[0] != "website" && args[0] != "team" && args[0] != "shared_delegate_status" && args[0] != "delegate_fee" && args[0] != "server_specs")
-    { 
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid item. Valid items are: IP_address, about, website, team, shared_delegate_status, delegate_fee and server_specs");
-      return true;  
-    }
-    if (args[0] == "IP_address" && (args[1].length() > 100 || args[1].find(".") == std::string::npos))
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid IP_address. An IP address must be in IPV4 format, or a domain name and the length must be less then 255");
-      return true;  
-    }
-    if (args[0] == "about" && parameters.length() > 1024)
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid about. About length must be less than 1024");
-      return true;  
-    }
-    if (args[0] == "website" && args[1].length() > 255)
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid website. Website length must be less than 255");
-      return true;  
-    }
-    if (args[0] == "team" && parameters.length() > 255)
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid team. Team length must be less than 255");
-      return true;  
-    }
-    if (args[0] == "shared_delegate_status" && args[1] != "solo" && args[1] != "shared" && args[1] != "group")
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid shared_delegate_status. shared_delegate_status must be either solo, shared or group");
-      return true;  
-    }
-    if (args[0] == "delegate_fee" && args[1].length() > 10)
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid delegate_fee. delegate_fee length must be less than 10");
-      return true;  
-    }
-    if (args[0] == "server_specs" && parameters.length() > 255)
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid server_specs. server_specs length must be less than 255");
-      return true;  
-    }
-
-    // ask for the password
-    SCOPED_WALLET_UNLOCK();
-
-    // wait until the next valid data time
-    sync_minutes_and_seconds(0);
-
-    // get the current block verifiers list
-    if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\n");
-      return true; 
-    }
-
-    total_delegates = std::count(string.begin(), string.end(), '|') / 3;
-    if (total_delegates > BLOCK_VERIFIERS_AMOUNT)
-    {
-      total_delegates = BLOCK_VERIFIERS_AMOUNT;
-    }
-    total_delegates_valid_amount = ceil(total_delegates * BLOCK_VERIFIERS_VALID_AMOUNT_PERCENTAGE);
-
-    // initialize the current_block_verifiers_list struct
-    for (count = 0, count2 = string.find("block_verifiers_IP_address_list")+35, count3 = 0; count < total_delegates; count++)
-    {
-      count3 = string.find("|",count2);
-      block_verifiers_IP_address[count] = string.substr(count2,count3 - count2);
-      count2 = count3 + 1;
-    }
- 
-    // get the wallet transfers   
-    m_wallet->get_transfers(transfers);
-
-    // get the wallets public address
-    auto print_address_sub = [this, &transfers, &public_address]()
-      {
-        bool used = std::find_if(
-          transfers.begin(), transfers.end(),
-          [this](const tools::wallet2::transfer_details& td) {
-            return td.m_subaddr_index == cryptonote::subaddress_index{ 0, 0 };
-          }) != transfers.end();
-          public_address = m_wallet->get_subaddress_as_str({0, 0});
-      };
-      print_address_sub();
-  
-    if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information\nInvalid public address. Only XCA addresses are allowed.");
-      return true;  
-    }
-
-    // get the current block height
-    current_block_height = m_wallet->get_blockchain_current_height();
- 
-    // create the data
-    data2 = parameters != "" ? "NODES_TO_BLOCK_VERIFIERS_UPDATE_DELEGATE|" + args[0] + "|" + parameters + "|" + public_address + "|" : "NODES_TO_BLOCK_VERIFIERS_UPDATE_DELEGATE|" + args[0] + "|" + args[1] + "|" + public_address + "|";
- 
-    // sign the data    
-    data3 = m_wallet->sign(data2);
-
-    data2 += data3 + "|";
-
-    // send the data to all block verifiers
-    for (count = 0, count2 = 0, count3 = 0; count < total_delegates; count++)
-    {
-      if ((data3 = send_and_receive_data(block_verifiers_IP_address[count],data2,SEND_OR_RECEIVE_SOCKET_DATA_TIMEOUT_SETTINGS*2)) == "Updated the delegates information")
-      {
-        count2++;
-        if (block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_1 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_2 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_3 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_4 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_5)
-        {
-          count3++;
-        }
-      } 
-      else
-      {
-        error_message = data3;
-      }     
-    }
-
-    // check the result of the data (allow for data to be valid if a majority of seed nodes accepted the data during registration mode, as this is when only the seed nodes will check the majority every block time)
-    if ((count2 >= total_delegates_valid_amount) || (current_block_height < HF_BLOCK_HEIGHT_PROOF_OF_STAKE && count3 >= (NETWORK_DATA_NODES_AMOUNT-1)))
-    {
-      message_writer(console_color_green, false) << "The delegates information has been updated successfully";             
-    }
-    else
-    {
-      fail_msg_writer() << tr("Failed to update the delegates information");
-      fail_msg_writer() << error_message;  
-    }
-  }
-  catch (...)
-  {
-    fail_msg_writer() << tr("Failed to update the delegate");
-  }
-  return true;  
-
-  #undef PARAMETER_AMOUNT
-}
-
-bool simple_wallet::delegate_recover(const std::vector<std::string>& args)
-{
-  // Variables
-  std::string block_verifiers_IP_address[BLOCK_VERIFIERS_TOTAL_AMOUNT]; // The block verifiers IP address
-  std::string string = "";
-  std::string data2 = "";
-  std::string data3 = ""; 
-  std::string error_message;
-  std::size_t count; 
-  std::size_t count2;
-  std::size_t count3;
-  std::size_t total_delegates;
-  std::size_t total_delegates_valid_amount;
-  uint64_t current_block_height;
-
-  // define macros
-  #define PARAMETER_AMOUNT 1
-
-  try
-  {
-  CHECK_IF_BACKGROUND_SYNCING("cannot recover a delegate");
-  // error check
-  if (args.size() != PARAMETER_AMOUNT)
-  {
-    fail_msg_writer() << tr("Failed to recover the delegate\nInvalid parameters");
-    return true;
-  }  
-  if (m_wallet->key_on_device())
-  {
-    fail_msg_writer() << tr("Failed to recover the delegate\nCommand not supported by HW wallet");
-    return true;
-  }
-  if (m_wallet->watch_only() || m_wallet->get_multisig_status().multisig_is_active)
-  {
-    fail_msg_writer() << tr("Failed to recover the delegate\nThe reserve proof can be generated only by a full wallet");
-    return true;
-  }
-  if (!try_connect_to_daemon())
-  {
-    fail_msg_writer() << tr("Failed to recover the delegate\nFailed to connect to the daemon");
-    return true;
-  }
-
-  // ask for the password
-  SCOPED_WALLET_UNLOCK();
-
-  // wait until the next valid data time
-  sync_minutes_and_seconds(0);
-
-  // get the current block verifiers list
-  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
-  {
-    fail_msg_writer() << tr("Failed to recover the delegate\n");
-    return true; 
-  }
-
-  total_delegates = std::count(string.begin(), string.end(), '|') / 3;
-  if (total_delegates > BLOCK_VERIFIERS_AMOUNT)
-  {
-    total_delegates = BLOCK_VERIFIERS_AMOUNT;
-  }
-  total_delegates_valid_amount = ceil(total_delegates * BLOCK_VERIFIERS_VALID_AMOUNT_PERCENTAGE);
-
-  // initialize the current_block_verifiers_list struct
-  for (count = 0, count2 = string.find("block_verifiers_IP_address_list")+35, count3 = 0; count < total_delegates; count++)
-  {
-    count3 = string.find("|",count2);
-    block_verifiers_IP_address[count] = string.substr(count2,count3 - count2);
-    count2 = count3 + 1;
-  }
-
-  // get the current block height
-  current_block_height = m_wallet->get_blockchain_current_height();
- 
-  // create the data  
-  data2 = "NODES_TO_BLOCK_VERIFIERS_RECOVER_DELEGATE|" + args[0] + "|";
-
-  // send the data to all block verifiers
-  for (count = 0, count2 = 0, count3 = 0; count < total_delegates; count++)
-  {
-    if ((data3 = send_and_receive_data(block_verifiers_IP_address[count],data2,SEND_OR_RECEIVE_SOCKET_DATA_TIMEOUT_SETTINGS*2)) == "The delegate has been recovered successfully")
-    {
-      count2++;
-      if (block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_1 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_2 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_3 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_4 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_5)
-      {
-        count3++;
-      }
-    }
-    else
-    {
-      error_message = data3;
-    }   
-  }
-
-  // check the result of the data (allow for data to be valid if a majority of seed nodes accepted the data during registration mode, as this is when only the seed nodes will check the majority every block time)
-  if ((count2 >= total_delegates_valid_amount) || (current_block_height < HF_BLOCK_HEIGHT_PROOF_OF_STAKE && count3 >= (NETWORK_DATA_NODES_AMOUNT-1)))
-  {
-    message_writer(console_color_green, false) << "The delegate has been recovered successfully";             
-  }
-  else
-  {
-    fail_msg_writer() << tr("Failed to recover the delegate");
-    fail_msg_writer() << error_message; 
-  }
-  }
-  catch (...)
-  {
-    fail_msg_writer() << tr("Failed to recover the delegate");
-  }
-  return true;  
-
-  #undef PARAMETER_AMOUNT
-}
-
-bool simple_wallet::vote_status(const std::vector<std::string>& args)
-{
-  // Variables
-  std::string public_address = "";
-  tools::wallet2::transfer_container transfers;
-  boost::optional<std::pair<uint32_t, uint64_t>> account_minreserve;
-  std::string string = "";
-  std::string data2 = "";
-  std::size_t count; 
-  std::string delegate_name = "";
-  double total;
-
-  try
-  {
-  // error check   
-  if (m_wallet->key_on_device())
-  {
-    fail_msg_writer() << tr("Failed to send the vote\nCommand not supported by HW wallet");
-    return true;
-  }
-  if (m_wallet->watch_only() || m_wallet->get_multisig_status().multisig_is_active)
-  {
-    fail_msg_writer() << tr("Failed to get the vote status\nThe reserve proof can be generated only by a full wallet");
-    return true;
-  }
-  if (!try_connect_to_daemon())
-  {
-    fail_msg_writer() << tr("Failed to get the vote status\nFailed to connect to the daemon");
-    return true;
-  }
-
-  // get the wallet transfers   
-  m_wallet->get_transfers(transfers);
-
-  // get the wallets public address
-    auto print_address_sub = [this, &transfers, &public_address]()
-    {
-      bool used = std::find_if(
-        transfers.begin(), transfers.end(),
-        [this](const tools::wallet2::transfer_details& td) {
-          return td.m_subaddr_index == cryptonote::subaddress_index{ 0, 0 };
-        }) != transfers.end();
-        public_address = m_wallet->get_subaddress_as_str({0, 0});
-    };
-    print_address_sub();
-  
-  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
-  {
-    fail_msg_writer() << tr("Failed to get the vote status\nInvalid public address. Only XCA addresses are allowed.");
-    return true;  
-  }
-
-  // create the data
-  data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
-
-  // ask the network data nodes, in random order, until one of them sends the vote of this wallet
-  string = rapidly_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
-
-  if (string.empty())
-  {
-    fail_msg_writer() << tr("Failed to get the vote status");
-    return true;
-  }
-
-  delegate_name = string.substr(15,string.find(",")-15);
-  total = std::stod(string.substr(string.find("total: ")+7)) / COIN; 
-  string = "delegate_name: " + delegate_name + ", total: " + std::to_string(total);
-
-  message_writer(console_color_green, false) << string;
-  }
-  catch (...)
-  {
-    fail_msg_writer() << tr("Failed to get the vote status");
-  }
-  return true; 
-}
-
-bool simple_wallet::revote(const std::vector<std::string>& args)
-{
-  // Variables
-  std::string public_address = "";
-  std::string reserve_proof = "";
-  tools::wallet2::transfer_container transfers;
-  boost::optional<std::pair<uint32_t, uint64_t>> account_minreserve;
-  std::string block_verifiers_IP_address[BLOCK_VERIFIERS_TOTAL_AMOUNT]; // The block verifiers IP address
-  std::string string = "";
-  std::string delegate_name = "";
-  std::string data2 = "";
-  std::string data3 = ""; 
-  std::string error_message;
-  std::size_t count; 
-  std::size_t count2;
-  std::size_t count3;
-  std::size_t total_delegates;
-  std::size_t total_delegates_valid_amount;
-  uint64_t current_block_height;
-
-  try
-  {
-  CHECK_IF_BACKGROUND_SYNCING("cannot vote");
-  // error check   
-  if (m_wallet->key_on_device())
-  {
-    fail_msg_writer() << tr("Failed to revote\nCommand not supported by HW wallet");
-    return true;
-  }
-  if (m_wallet->watch_only() || m_wallet->get_multisig_status().multisig_is_active)
-  {
-    fail_msg_writer() << tr("Failed to revote\nThe reserve proof can be generated only by a full wallet");
-    return true;
-  }
-  if (!try_connect_to_daemon())
-  {
-    fail_msg_writer() << tr("Failed to revote\nFailed to connect to the daemon");
-    return true;
-  }
-
-  // ask for the password
-  SCOPED_WALLET_UNLOCK();
-
-  // get the wallet transfers   
-  m_wallet->get_transfers(transfers);
-
-  // get the wallets public address
-    auto print_address_sub = [this, &transfers, &public_address]()
-    {
-      bool used = std::find_if(
-        transfers.begin(), transfers.end(),
-        [this](const tools::wallet2::transfer_details& td) {
-          return td.m_subaddr_index == cryptonote::subaddress_index{ 0, 0 };
-        }) != transfers.end();
-        public_address = m_wallet->get_subaddress_as_str({0, 0});
-    };
-    print_address_sub();
-  
-  if (public_address.length() != RAPD_WALLET_LENGTH || public_address.substr(0,sizeof(RAPD_WALLET_PREFIX)-1) != RAPD_WALLET_PREFIX)
-  {
-    fail_msg_writer() << tr("Failed to revote\nInvalid public address. Only XCA addresses are allowed.");
-    return true;  
-  }
-
-  // create the data
-  data2 = "NODE_TO_NETWORK_DATA_NODES_CHECK_VOTE_STATUS|" + public_address + "|";  
-
-  // ask the network data nodes, in random order, until one of them sends the vote of this wallet
-  string = rapidly_net::send_and_receive_data_network_data_nodes(data2, [](const std::string& reply){return reply.find("delegate_name: ") != std::string::npos;});
-
-  if (string.empty())
-  {
-    fail_msg_writer() << tr("Failed to revote");
-    return true;
-  }
-
-  // get the delegate name
-  if (string.find("delegate_name:") == std::string::npos)
-  {
-    fail_msg_writer() << tr("Failed to revote\nNo vote is currently active for this wallet");
-    return true; 
-  }
-
-  delegate_name = string.substr(15,string.find(",")-15);
-
-  // make sure the user still wants to vote for that delegate
-  std::string prompt_str = input_line((boost::format(tr("Revoting for %s. Is this okay?")) % delegate_name).str(), true);
-  if (std::cin.eof())
-  {
-    return true;
-  }
-  if (!command_line::is_yes(prompt_str))
-  {
-    fail_msg_writer() << tr("Failed to revote\n");
-    return true; 
-  }
-
-  // create a reserve proof for the wallets balance  
-  try
-  {
-    reserve_proof = m_wallet->get_reserve_proof(account_minreserve, "");
-  }
-  catch (...)
-  {
-    fail_msg_writer() << tr("Failed to create the reserve proof");
-    return true;  
-  }
-
-  // check if the reserve proof is not over the maximum length
-  if (reserve_proof.length() > BUFFER_SIZE_RESERVE_PROOF)
-  {
-    fail_msg_writer() << tr("Failed to revote\nReserve proof is over the maximum length");
-    return true;  
-  }
-
-  // wait until the next valid data time
-  sync_minutes_and_seconds(1);
-
-  // get the current block verifiers list
-  if ((string = rapidly_net::get_current_block_verifiers_list()) == "")
-  {
-    fail_msg_writer() << tr("Failed to revote\n");
-    return true; 
-  }
-
-  total_delegates = std::count(string.begin(), string.end(), '|') / 3;
-  if (total_delegates > BLOCK_VERIFIERS_AMOUNT)
-  {
-    total_delegates = BLOCK_VERIFIERS_AMOUNT;
-  }
-  total_delegates_valid_amount = ceil(total_delegates * BLOCK_VERIFIERS_VALID_AMOUNT_PERCENTAGE);
-
-  // initialize the current_block_verifiers_list struct
-  for (count = 0, count2 = string.find("block_verifiers_IP_address_list")+35, count3 = 0; count < total_delegates; count++)
-  {
-    count3 = string.find("|",count2);
-    block_verifiers_IP_address[count] = string.substr(count2,count3 - count2);
-    count2 = count3 + 1;
-  }
-
-  // get the current block height
-  current_block_height = m_wallet->get_blockchain_current_height();
-
-   // create the data
-  data2 = "NODE_TO_BLOCK_VERIFIERS_ADD_RESERVE_PROOF|" + delegate_name + "|" + reserve_proof + "|" + public_address + "|";
- 
-  // sign the data    
-  data3 = m_wallet->sign(data2);
-
-  data2 += data3 + "|";
-
-  // send the data to all block verifiers
-  for (count = 0, count2 = 0, count3 = 0; count < total_delegates; count++)
-  {
-    if ((data3 = send_and_receive_data(block_verifiers_IP_address[count],data2)) == "The vote was successfully added to the database")
-    {
-      count2++;
-      if (block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_1 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_2 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_3 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_4 || block_verifiers_IP_address[count] == NETWORK_DATA_NODE_IP_ADDRESS_5)
-      {
-        count3++;
-      }
-    } 
-    else
-    {
-      error_message = data3;
-    }     
-  }
-
-  // check the result of the data (allow for data to be valid if a majority of seed nodes accepted the data during registration mode, as this is when only the seed nodes will check the majority every block time)
-  if ((count2 >= total_delegates_valid_amount) || (current_block_height < HF_BLOCK_HEIGHT_PROOF_OF_STAKE && count3 >= (NETWORK_DATA_NODES_AMOUNT-1)))
-  {
-    message_writer(console_color_green, false) << "Revote has been sent successfully";             
-  }
-  else
-  {
-    fail_msg_writer() << tr("Failed to revote"); 
-    fail_msg_writer() << error_message;  
-  }
-  }
-  catch (...)
-  {
-    fail_msg_writer() << tr("Failed to revote");
-  }
-  return true; 
-}
-
 bool simple_wallet::set_export_format(const std::vector<std::string> &args/* = std::vector<std::string()*/)
 {
   if (args.size() < 2)
@@ -3957,8 +3067,6 @@ bool simple_wallet::help(const std::vector<std::string> &args/* = std::vector<st
     message_writer() << tr("\"status\" - Check current status of wallet.");
     message_writer() << tr("\"version\" - Check software version.");
     message_writer() << tr("\"exit\" - Exit wallet.");
-    message_writer() << "";
-    message_writer() << tr("\"donate <amount>\" - Donate RAPIDLY to the development team.");
     message_writer() << "";
   }
   else if ((args.size() == 1) && (args.front() == "all"))
@@ -4113,10 +3221,6 @@ simple_wallet::simple_wallet()
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::sweep_single, _1),
                            tr(USAGE_SWEEP_SINGLE),
                            tr("Send a single output of the given key image to an address without change."));
-  m_cmd_binder.set_handler("donate",
-                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::donate, _1),
-                           tr(USAGE_DONATE),
-                           tr("Donate <amount> to the development team (donate.getxcash.org)."));
   m_cmd_binder.set_handler("validator_new_key",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_new_key, _1),
                            tr(USAGE_VALIDATOR_NEW_KEY),
@@ -4124,7 +3228,11 @@ simple_wallet::simple_wallet()
   m_cmd_binder.set_handler("stake",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::stake, _1),
                            tr(USAGE_STAKE),
-                           tr("Stake <amount> for the validator whose key is in <key_file>. The validator pays out to this wallet's address."));
+                           tr("Stake for the validator whose key is in <key_file>. The validator pays out to this wallet's address. Every validator has the same stake, so <amount> is not needed: on a test chain with other rules it names the amount of the deposit."));
+  m_cmd_binder.set_handler("validator_genesis_entry",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_genesis_entry, _1),
+                           tr(USAGE_VALIDATOR_GENESIS_ENTRY),
+                           tr("Print the line that names the validator whose key is in <key_file> as one of the validators that proof of stake starts with, paying out to this wallet's address. The line is for the list of first validators in the programs of a network; it moves no coins."));
   m_cmd_binder.set_handler("validator_exit",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_exit, _1),
                            tr(USAGE_VALIDATOR_EXIT),
@@ -4560,30 +3668,6 @@ simple_wallet::simple_wallet()
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::clear, _1),
                            tr(USAGE_CLEAR),
                            tr("Clear the console screen"));
-  m_cmd_binder.set_handler("vote",
-                           boost::bind(&simple_wallet::vote, this, _1),
-                           tr("vote <delegates_name|delegates_public_address>"),
-                           tr("Votes for a delegate in the DPOPS system"));
-  m_cmd_binder.set_handler("delegate_register",
-                           boost::bind(&simple_wallet::delegate_register, this, _1),
-                           tr("delegate_register <delegates_name> <delegates_IP_address> <delegates_public_key>"),
-                           tr("Registers a delegate in the DPOPS system"));
-  m_cmd_binder.set_handler("delegate_update",
-                           boost::bind(&simple_wallet::delegate_update, this, _1),
-                           tr("delegate_update [about|website|team|shared_delegate_status|delegate_fee|server_specs] <value>"),
-                           tr("Updates a registered delegates data in the DPOPS system"));
-  m_cmd_binder.set_handler("delegate_recover",
-                           boost::bind(&simple_wallet::delegate_recover, this, _1),
-                           tr("delegate_recover <domain_name>"),
-                           tr("Updates a registered delegates public address and or public key in the DPOPS system. Setup a TXT record (one for the public address, one for the public key) that you want to change on your domain. For example if you only want to change your public address setup a TXT record with the prefix string \"xcash-dpops:\" followed by the public address. Run the delegate recover function to update the public address. Remove the TXT records from the domain."));
-  m_cmd_binder.set_handler("vote_status",
-                           boost::bind(&simple_wallet::vote_status, this, _1),
-                           tr("vote_status"),
-                           tr("Gets the vote status of the wallet (delegate name voted to and the total)"));
-  m_cmd_binder.set_handler("revote",
-                           boost::bind(&simple_wallet::revote, this, _1),
-                           tr("revote"),
-                           tr("Revotes to the currently staked to delegate with the full wallet balance"));
   m_cmd_binder.set_handler("show_qr_code",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::show_qr_code, _1),
                            tr(USAGE_SHOW_QR_CODE),
@@ -8468,20 +7552,29 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
   uint32_t priority = m_wallet->get_default_priority();
   if (local_args.size() > 0 && parse_priority(local_args[0], priority))
     local_args.erase(local_args.begin());
-  if (local_args.size() < 2 || local_args.size() > 3)
+  if (local_args.size() < 1 || local_args.size() > 3)
   {
     PRINT_USAGE(USAGE_STAKE);
     return true;
   }
+  // The amount may be left out: it is then the stake that a validator needs, which on the public networks is the one
+  // amount that a deposit may have. With two words, the second tells which form it is: a validator's public key, or
+  // the key file after an amount.
+  bool with_amount = local_args.size() == 3;
+  if (local_args.size() == 2)
+  {
+    pos::bls_public_key named;
+    with_amount = !(local_args[1].size() == 2 * sizeof(named.data) && epee::string_tools::hex_to_pod(local_args[1], named));
+  }
   uint64_t amount = 0;
-  if (!cryptonote::parse_amount(amount, local_args[0]) || amount == 0)
+  if (with_amount && (!cryptonote::parse_amount(amount, local_args[0]) || amount == 0))
   {
     fail_msg_writer() << tr("amount is wrong: ") << local_args[0];
     return true;
   }
   pos::bls_secret_key key;
   pos::bls_public_key pubkey;
-  if (!get_validator_key(local_args, 1, key, pubkey))
+  if (!get_validator_key(local_args, with_amount ? 1 : 0, key, pubkey))
     return true;
   if (!try_connect_to_daemon())
     return true;
@@ -8508,6 +7601,9 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
       fail_msg_writer() << (err.empty() ? std::string(tr("The daemon's answer about the validator is not understood")) : err);
       return true;
     }
+    // (no amount named: the transaction stakes what a validator needs)
+    if (amount == 0)
+      amount = info.min_stake;
     const uint64_t held = validators.validators[0].staked + validators.validators[0].pending_deposits;
     const uint64_t total = held + amount;
 
@@ -8517,6 +7613,8 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
       << boost::format(tr("The validator's stake with this deposit: %s")) % print_money(total) << ENDL;
     if (total < info.min_stake)
       prompt << boost::format(tr("That is below the %s that a validator needs to take part: it earns nothing until the rest is staked.")) % print_money(info.min_stake) << ENDL;
+    else if (total > info.max_stake && held != 0 && info.min_deposit_amount == info.max_deposit_amount)
+      prompt << boost::format(tr("The validator has a stake already, and %s is all that counts for one validator: what is above it earns nothing and is paid out again. A second validator needs a key of its own (validator_new_key).")) % print_money(info.max_stake) << ENDL;
     else if (total > info.max_stake)
       prompt << boost::format(tr("That is above the %s that count for one validator: the rest earns nothing and is paid out again.")) % print_money(info.max_stake) << ENDL;
     prompt << boost::format(tr("The stake leaves this wallet. What the validator earns is paid to this wallet's address %s while it runs, and the stake is paid back to it after the validator has left (validator_exit) and the waiting times have passed.")) % m_wallet->get_account().get_public_address_str(m_wallet->nettype()) << ENDL
@@ -8541,6 +7639,29 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
     LOG_ERROR("unknown error");
     fail_msg_writer() << tr("unknown error");
   }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool simple_wallet::validator_genesis_entry(const std::vector<std::string> &args)
+{
+  if (args.size() < 1 || args.size() > 2)
+  {
+    PRINT_USAGE(USAGE_VALIDATOR_GENESIS_ENTRY);
+    return true;
+  }
+  pos::bls_secret_key key;
+  pos::bls_public_key pubkey;
+  if (!get_validator_key(args, 0, key, pubkey))
+    return true;
+  std::string entry, err;
+  if (!m_wallet->make_validator_genesis_entry(key, entry, err))
+  {
+    fail_msg_writer() << err;
+    return true;
+  }
+  success_msg_writer() << entry;
+  message_writer() << boost::format(tr("This line names the validator %s as one of the validators that proof of stake starts with, paying out to this wallet's address %s. It holds nothing secret. It counts only as a part of the programs that the network runs: give it to whoever sets up the network's start."))
+    % epee::string_tools::pod_to_hex(pubkey) % m_wallet->get_account().get_public_address_str(m_wallet->nettype());
   return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -8637,8 +7758,12 @@ bool simple_wallet::validator_status(const std::vector<std::string> &args)
     }
     if (!info.started)
     {
-      message_writer() << boost::format(tr("Proof of stake: not started. Deposits count from block %u on. Validators with a full stake of %s: %u of the %u that it starts with"))
-        % info.deposit_start_height % print_money(info.min_stake) % info.validators_before_start % info.min_genesis_validators;
+      if (info.start_height != 0)
+        message_writer() << boost::format(tr("Proof of stake: not started. It starts with block %u, with the %u validators that the network names, each with a stake of %s"))
+          % info.start_height % info.validators_before_start % print_money(info.min_stake);
+      else
+        message_writer() << boost::format(tr("Proof of stake: not started. Deposits count from block %u on. Validators with a full stake of %s: %u of the %u that it starts with"))
+          % info.deposit_start_height % print_money(info.min_stake) % info.validators_before_start % info.min_genesis_validators;
     }
     else
     {
@@ -8677,42 +7802,6 @@ bool simple_wallet::validator_status(const std::vector<std::string> &args)
   {
     fail_msg_writer() << tr("Failed to ask the daemon: ") << e.what();
   }
-  return true;
-}
-//----------------------------------------------------------------------------------------------------
-bool simple_wallet::donate(const std::vector<std::string> &args_)
-{
-  CHECK_IF_BACKGROUND_SYNCING("cannot donate");
-  std::vector<std::string> local_args = args_;
-  if(local_args.empty() || local_args.size() > 4)
-  {
-     PRINT_USAGE(USAGE_DONATE);
-     return true;
-  }
-  std::string amount_str;
-  // get amount and pop
-  uint64_t amount;
-  bool ok = cryptonote::parse_amount(amount, local_args.back());
-  if (ok && amount != 0)
-  {
-    amount_str = local_args.back();
-    local_args.pop_back();
-  }
-  else
-  { 
-    fail_msg_writer() << tr("amount is wrong: ") << local_args.back() << ", " << tr("expected number from 0 to ") << print_money(std::numeric_limits<uint64_t>::max());
-    return true;
-  }
-  // push back address, amount
-  if (m_wallet->nettype() != cryptonote::MAINNET)
-  {
-    fail_msg_writer() << tr("Donations are supported on mainnet only.");
-    return true;
-  }
-  local_args.push_back(XCASH_DONATION_ADDR);
-  local_args.push_back(amount_str);
-  message_writer() << (boost::format(tr("Donating %s %s to The X-CASH Project (donate.getxcash.org or %s).")) % amount_str % cryptonote::get_unit(cryptonote::get_default_decimal_point()) % XCASH_DONATION_ADDR).str();
-  transfer(local_args);
   return true;
 }
 //----------------------------------------------------------------------------------------------------

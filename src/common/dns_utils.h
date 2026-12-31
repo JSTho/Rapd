@@ -122,7 +122,7 @@ public:
    * @brief Gets a DNS address from OpenAlias format
    *
    * If the address looks good, but contains one @ symbol, replace that with a .
-   * e.g. donate@getxcash.org becomes donate.getxcash.org
+   * e.g. donate@example.org becomes donate.example.org
    *
    * @param oa_addr  OpenAlias address
    *

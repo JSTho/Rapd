@@ -33,7 +33,6 @@ set(daemon_sources
   executor.cpp
   main.cpp
   rpc_command_executor.cpp
-  temp_consensus.cpp
 )
 
 set(daemon_headers)

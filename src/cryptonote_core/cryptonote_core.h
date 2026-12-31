@@ -57,12 +57,6 @@ namespace cryptonote
      const std::pair<uint8_t, uint64_t> *hard_forks;
    };
 
-  extern const command_line::arg_descriptor<size_t> arg_rapidly_trusted_sync_block;
-  extern const command_line::arg_descriptor<std::string> arg_rapidly_dpops_backup_ip_address;
-  extern const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_ip_address;
-  extern const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_public_address;
-  extern const command_line::arg_descriptor<std::string> arg_rapidly_dpops_delegates_secret_key;
-
   extern const command_line::arg_descriptor<std::string, false, true, 3> arg_data_dir;
   extern const command_line::arg_descriptor<bool, false> arg_testnet_on;
   extern const command_line::arg_descriptor<bool, false> arg_stagenet_on;
@@ -70,15 +64,6 @@ namespace cryptonote
   extern const command_line::arg_descriptor<difficulty_type> arg_fixed_difficulty;
   extern const command_line::arg_descriptor<bool> arg_offline;
 
-
-  extern std::size_t rapidly_trusted_sync_block;
-  extern std::string rapidly_dpops_backup_ip_address;
-  extern std::string rapidly_dpops_delegates_ip_address;
-  extern std::string rapidly_dpops_delegates_public_address;
-  extern std::string rapidly_dpops_delegates_secret_key;
-
-  // Forward declaration for temp consensus (Phase 2)
-  class temp_consensus_validator;
 
   /************************************************************************/
   /*                                                                      */
@@ -395,6 +380,7 @@ namespace cryptonote
       * @return the hard forks of a regtest chain for FAKECHAIN, NULL for the other networks, which have their own tables
       */
      static const cryptonote::test_options *get_regtest_options(network_type nettype);
+     static const cryptonote::test_options *get_regtest_pos_start_options();
 
      /**
       * @brief initializes the core as needed
@@ -524,13 +510,6 @@ namespace cryptonote
       * @param pprotocol the pointer to set ours as
       */
      void set_cryptonote_protocol(i_cryptonote_protocol* pprotocol);
-
-     /**
-      * @brief set the temporary consensus validator (Phase 2)
-      *
-      * @param validator pointer to validator instance (may be null)
-      */
-     void set_temp_consensus_validator(temp_consensus_validator* validator);
 
      /**
       * @copydoc Blockchain::get_checkpoints

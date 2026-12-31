@@ -2460,24 +2460,28 @@ namespace cryptonote
       const pos::config &c = p.config();
       res.enabled = p.enabled();
       res.started = p.started();
+      res.start_height = c.start_height;
       res.deposit_start_height = c.deposit_start_height;
       res.seconds_per_slot = c.seconds_per_slot;
       res.slots_per_epoch = c.slots_per_epoch;
       res.min_deposit_amount = c.min_deposit_amount;
+      res.max_deposit_amount = c.max_deposit_amount;
       res.min_stake = c.min_activation_balance;
       res.max_stake = c.max_effective_balance;
       res.min_genesis_validators = c.min_genesis_active_validator_count;
       res.tax_rate_per_trillion = c.tax_rate_per_trillion;
       res.tax_window_slots = c.tax_window_slots;
       res.min_stake_tax_payout = c.min_partial_withdrawal;
-      res.deposits_before_start = p.old_deposit_count();
-      res.validators_before_start = p.old_validator_count();
+      // (a named start: the validators that the network names, and the time of slot 0, are known before it)
+      res.deposits_before_start = c.named_start() ? p.start_validators().size() : p.old_deposit_count();
+      res.validators_before_start = c.named_start() ? p.start_validators().size() : p.old_validator_count();
+      res.genesis_time = c.genesis_time;
       if (!p.started())
         return true;
       const pos::fork_choice *fc = p.fork_choice();
       res.anchor_height = p.anchor().height;
       res.anchor_id = epee::string_tools::pod_to_hex(p.anchor().id);
-      res.genesis_time = p.anchor().timestamp;
+      res.genesis_time = p.anchor().genesis_time;
       res.current_slot = fc->current_slot();
       res.current_epoch = fc->current_epoch();
       head = p.get_head();
@@ -2589,15 +2593,22 @@ namespace cryptonote
       c = p.config();
       if (!p.started())
       {
-        // before the start there are only deposits
+        // before the start there are only deposits: the stakes of the validators that the network names, or
+        // on a chain that starts from deposits the ones made so far
+        std::vector<pos::deposit> before_start;
+        if (c.named_start())
+          before_start = p.start_validators();
+        else
+          for (const auto &d: p.old_deposits())
+            before_start.push_back(d.second);
         std::set<pos::bls_public_key> named;      // keys of which a deposit names the address asked for
         if (by_address)
-          for (const auto &d: p.old_deposits())
-            if (d.second.withdrawal == address)
-              named.insert(d.second.pubkey);
-        for (const auto &d: p.old_deposits())
-          if (by_address ? named.count(d.second.pubkey) != 0 : asked.empty() || asked.count(d.second.pubkey))
-            deposits.push_back(d.second);
+          for (const pos::deposit &d: before_start)
+            if (d.withdrawal == address)
+              named.insert(d.pubkey);
+        for (const pos::deposit &d: before_start)
+          if (by_address ? named.count(d.pubkey) != 0 : asked.empty() || asked.count(d.pubkey))
+            deposits.push_back(d);
         return true;
       }
 

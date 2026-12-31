@@ -139,8 +139,7 @@ trusted daemon.
    a signature of the validator key. The wallet shows the fee (once proof of stake has started:
    the network tax, see "No fees: the network tax") and asks before it sends.
    - Every validator has the same stake, 10 coins, so the amount of a stake says nothing about
-     who stakes. A payment of any other amount to the stake address is no deposit. The wallet
-     makes none, and coins that other software sends there in another amount are lost.
+     who stakes. A payment of any other amount to the stake address is no deposit.
    - Who wants more coins at stake runs more validators, each with a key of its own. One wallet
      can have any number of them.
    - A second deposit for a validator does not make its stake larger: as soon as it is counted
@@ -156,7 +155,14 @@ trusted daemon.
      validator starts all the same, and its rewards fill the balance up: until the balance is
      back at the stake nothing is paid out, and from then on the stake counts in full.
    - The payout address is fixed by the deposit and cannot be changed.
-   - Coins sent to the stake address in any other way are lost.
+   - Coins reach the stake address only as a deposit. Nobody can spend coins there, so a
+     transaction that pays the stake address and is no deposit that holds is invalid: one of
+     another amount, one without the deposit field, one whose signature is not the validator
+     key's for its payout address on this network, and one with an output to the stake address
+     that the deposit does not count. Wallets refuse to send there with `transfer` or a sweep,
+     nodes refuse such a transaction (`bad_stake_payment`), and a block with one is invalid.
+     (The rule holds where deposits count: in proof of stake blocks, and on a test chain that
+     starts from deposits from its deposit height on.)
 3. Wait. A deposit counts once its block is final; the validator then waits for its turn to
    become active (one full stake may join per epoch; more once all stake together is above
    655,360 coins, up to two from 1,310,720 coins on) and starts five epochs later. With no queue this takes about ten epochs,
@@ -427,6 +433,11 @@ when it is spent, to the mother wallet:
   is made from that as when a wallet is restored from its spend key.
 - The owner of the mother wallet sees each tax amount, and so learns of every payment roughly its
   amount times the age of its coins.
+- Anyone can tell the outputs of the mother wallet's form (the tax outputs, and what is paid to
+  its address, its change too) from all others, and only the mother wallet can spend them. In
+  the ring of another output such a member would be known not to be the one spent, so the
+  wallet makes a ring of one form: for its other outputs none of them, and for a mother output
+  of the mother wallet only them, as far as there are enough of them (others fill the rest).
 - When blocks are full the coin-age rule decides which payments go first. In a block's order,
   the transaction that ends at a total of `W` bytes of the block's transactions (the miner
   transaction is not counted) needs a claim of at least `ceil(weight x 2^floor((W - F - 1) / S) / 1024)`
@@ -515,7 +526,7 @@ If every validator leaves, no block can be made any more. Where the deposit of a
 is in a block already, the chain stands still until that validator becomes active and goes on
 with its blocks. Where there is none, the chain stops for good.
 
-## Daemon RPC (JSON RPC, version 2.19)
+## Daemon RPC (JSON RPC, version 2.20)
 
 | Method | |
 |---|---|
@@ -527,7 +538,8 @@ For the network tax, `get_outs.bin` gives the slot that each output's age counts
 (`tax_slot`), and `send_raw_transaction` answers `wrong_tax_kind` for a transaction of the wrong
 kind (one without the tax after the start of proof of stake, or with it before), and
 `wrong_tax_slot` for one whose tax slot does not fit the current slot (its window has passed, or
-it is more than one slot ahead).
+it is more than one slot ahead). It answers `bad_stake_payment` for a transaction that pays the
+stake address and is no deposit that holds (see "Becoming a validator").
 
 The legacy figures of `get_coinbase_tx_sum` and the "block reward" of a block header do not
 describe proof of stake blocks. `supply` in `get_pos_info` is the count of coins ever issued

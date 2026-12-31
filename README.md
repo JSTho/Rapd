@@ -115,7 +115,9 @@ What is different from Ethereum on purpose:
   by itself. Rapidly goes on with the chain whose state has the newest justified checkpoint.
 
 Staking is done from the wallet: `validator_new_key`, `stake`, `validator_status` and
-`validator_exit` on the command line, and the same as calls of the wallet RPC. A node does a
+`validator_exit` on the command line, and the same as calls of the wallet RPC. Coins reach the
+stake address only as a deposit that `stake` makes: wallets and nodes refuse any other payment
+to it, and a block with one is invalid, as nobody could ever spend coins there. A node does a
 validator's duties when it is started with
 `--pos-validator-keys <key_file>`. A record beside the key file keeps the keys from signing
 anything that could get them slashed, also after a restart.
@@ -313,6 +315,10 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
   With cold signing: make, sign and send within those 10 minutes.
 - The owner of the mother wallet sees every tax amount, and so learns of each payment roughly
   its amount times the age of its coins.
+- Anyone can tell the outputs that only the mother wallet can spend (the tax outputs, and what
+  is paid to its address) from others. The wallet leaves them out of the rings of other outputs,
+  where they would be known not to be the one spent; the mother wallet's own rings are made of
+  them as far as there are enough.
 - When blocks are full, a sender with many coins can still fill them for longer than one with
   few, at the cost of the tax on them; a payment of a few coins that have just arrived waits
   until they have rested (the wallet says how long). The free part of a block, 20 kB, can be

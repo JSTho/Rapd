@@ -274,12 +274,12 @@ static void validate_tx_outs(
             continue;
         }
 
-        // - encoded amount: the mask is random and sent encoded with the amount, so both are decoded
-        //   with the output's amount key and checked against the destination amount
+        // - encoded amount: decoded with the output's amount key and checked against the destination amount; the
+        //   mask is sent encoded with the amount, or (a tax transaction, 8-byte amounts) made from the amount key
         crypto::secret_key amount_key;
         crypto::derivation_to_scalar(derivation, i, amount_key);
         rct::ecdhTuple amnt_data = ptx.tx.rct_signatures.ecdhInfo.at(i);
-        rct::ecdhDecode(amnt_data, rct::sk2rct(amount_key));
+        rct::ecdhDecode(amnt_data, rct::sk2rct(amount_key), ptx.tx.rct_signatures.type == rct::RCTTypeTax);
         CHECK_AND_ASSERT_THROW_MES(amnt_data.amount == rct::d2h(dest.amount),
             "validate_tx_outs: failed reproducing encoded amount");
 

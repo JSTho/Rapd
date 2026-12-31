@@ -34,6 +34,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace pos
 {
@@ -56,4 +57,35 @@ namespace pos
   // block before proof of stake), else the slot of its block, which starts at genesis_time + slot * seconds_per_slot.
   // Returns false for a block time that is no slot start after genesis_time.
   bool tax_creation_slot(uint64_t height, uint64_t anchor_height, uint64_t block_timestamp, uint64_t genesis_time, uint64_t seconds_per_slot, uint64_t &slot);
+
+  // The coin-age rule of a proof of stake block. The block's transactions are counted in their order; the one whose
+  // weight brings the sum of their weights to `cumulative` needs a claim (rct::tax_claim_amount, a lower bound of its
+  // tax that its signature proves) of
+  //   0                                                  while cumulative <= free_weight,
+  //   weight * 2^floor((cumulative - free_weight - 1) / step_weight) / 1024, rounded up, after that:
+  // a unit per 1024 bytes, doubled every step_weight bytes. In quiet times nobody needs a claim; when blocks fill, the
+  // coins that rested longest, and so have the most tax, get in first, and a sender gets in at a rate that their
+  // holdings set. (No state: every node gets the same answer from the block alone.)
+  uint64_t claim_needed(uint64_t weight, uint64_t cumulative, uint64_t free_weight, uint64_t step_weight);
+  // false if no claim can be enough (a block that heavy cannot be made)
+  bool claim_fits(uint64_t claim_amount, uint64_t weight, uint64_t cumulative, uint64_t free_weight, uint64_t step_weight);
+
+  // A transaction that a block can take: its weight and its claim (rct::tax_claim_amount).
+  struct claim_candidate
+  {
+    uint64_t weight;
+    uint64_t claim;
+  };
+  // Which of the candidates a block takes, and in which order, by the coin-age rule. The candidates come in the order of
+  // the pool: the most claim per byte first. Each one is put before those taken so far (in a block the least claim per
+  // byte comes first, where the rule asks for the least) and taken if then every one of them meets the rule; the block's
+  // transactions weigh at most max_weight. Returns the indices of the candidates taken, in the block's order.
+  std::vector<size_t> claim_block_order(const std::vector<claim_candidate> &candidates, uint64_t free_weight, uint64_t step_weight, uint64_t max_weight);
+  // the same choice: for every candidate whether it is taken (in a block those taken come last to first)
+  std::vector<bool> claim_block_taken(const std::vector<claim_candidate> &candidates, uint64_t free_weight, uint64_t step_weight, uint64_t max_weight);
+
+  // The least claim byte (rct::tax_claim_amount) with which a transaction of `weight` bytes is taken into a block made of
+  // the candidates and it: it comes after the candidates with as much claim per byte or more, as the pool has it.
+  // 0 when a block has room for it without a claim; 255 when no claim gets it in.
+  uint8_t claim_advice(std::vector<claim_candidate> candidates, uint64_t weight, uint64_t free_weight, uint64_t step_weight, uint64_t max_weight);
 }

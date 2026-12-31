@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 17
+#define CORE_RPC_VERSION_MINOR 20
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -581,6 +581,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       bool sanity_check_failed;
       bool wrong_tax_kind;      // see tx_verification_context::m_wrong_tax_kind
       bool wrong_tax_slot;      // see tx_verification_context::m_wrong_tax_slot
+      bool bad_stake_payment;   // see tx_verification_context::m_bad_stake_payment
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(status)
@@ -596,6 +597,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(sanity_check_failed)
         KV_SERIALIZE_OPT(wrong_tax_kind, false)
         KV_SERIALIZE_OPT(wrong_tax_slot, false)
+        KV_SERIALIZE_OPT(bad_stake_payment, false)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;
@@ -2314,7 +2316,11 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
   {
     struct request_t
     {
+      // with a weight: the coin-age claim that a transaction of that weight needs now (claim_advice)
+      uint64_t claim_weight;
+
       BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_OPT(claim_weight, (uint64_t)0)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<request_t> request;
@@ -2322,30 +2328,43 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
     struct response_t
     {
       std::string status;
-      bool enabled;                     // this network has a start height for deposits
+      bool enabled;                     // this network has a start of proof of stake
       bool started;                     // the chain's next block is a proof of stake block
-      uint64_t deposit_start_height;
+      uint64_t start_height;            // the height of the first proof of stake block, if the network names it (0: it does not)
+      uint64_t deposit_start_height;    // on a test chain that starts from deposits: the height from which they count
       std::string stake_address;        // deposits are transfers to this address
       std::string nettype;              // mainnet, testnet, stagenet or fakechain (a test chain)
       // the rules that a staker has to know
       uint64_t seconds_per_slot;
       uint64_t slots_per_epoch;
-      uint64_t min_deposit_amount;
+      uint64_t min_deposit_amount;      // a deposit is of an amount from this
+      uint64_t max_deposit_amount;      // to this. The public networks have one amount: every validator has the same stake
       uint64_t min_stake;               // what a validator needs to become active
       uint64_t max_stake;               // the most that one validator's stake counts
-      uint64_t min_genesis_validators;  // proof of stake starts with this many validators with a full stake
+      uint64_t min_genesis_validators;  // proof of stake needs this many validators to start
       // the network tax of the proof of stake era: the share of an output's amount taken each second, in millionths of a
       // millionth; how many slots after a transaction's tax slot it may go into a block; the address it goes to
       uint64_t tax_rate_per_trillion;
       uint64_t tax_window_slots;
       std::string mother_address;
-      // before the start
+      // the coin-age rule of blocks: the transactions of a block up to claim_free_weight bytes need no claim, after that one
+      // needs a claim (a lower bound of its tax, which its signature proves) of an atomic unit per 1024 bytes of its weight,
+      // doubled every claim_step_weight bytes
+      uint64_t claim_free_weight;
+      uint64_t claim_step_weight;
+      // asked with claim_weight: the least claim with which a transaction of that weight would be in a block made from the
+      // pool now, as a claim byte (0: none needed; 1 to 64: a claim of 2^(byte-1) atomic units; 255: no claim gets it into
+      // the next block) and as an amount
+      uint64_t claim_advice;
+      uint64_t claim_needed;
+      // before the start: the validators that the network names for it, or on a test chain that starts from
+      // deposits the deposits made so far and the validators that they give
       uint64_t deposits_before_start;
       uint64_t validators_before_start;
+      uint64_t genesis_time;            // the second at which slot 0 starts (0: not known before the start)
       // since the start
       uint64_t anchor_height;           // the last block of the old kind
       std::string anchor_id;
-      uint64_t genesis_time;
       uint64_t current_slot;
       uint64_t current_epoch;
       std::string head_id;
@@ -2380,18 +2399,24 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(status)
         KV_SERIALIZE(enabled)
         KV_SERIALIZE(started)
+        KV_SERIALIZE(start_height)
         KV_SERIALIZE(deposit_start_height)
         KV_SERIALIZE(stake_address)
         KV_SERIALIZE(nettype)
         KV_SERIALIZE(seconds_per_slot)
         KV_SERIALIZE(slots_per_epoch)
         KV_SERIALIZE(min_deposit_amount)
+        KV_SERIALIZE(max_deposit_amount)
         KV_SERIALIZE(min_stake)
         KV_SERIALIZE(max_stake)
         KV_SERIALIZE(min_genesis_validators)
         KV_SERIALIZE(tax_rate_per_trillion)
         KV_SERIALIZE(tax_window_slots)
         KV_SERIALIZE(mother_address)
+        KV_SERIALIZE(claim_free_weight)
+        KV_SERIALIZE(claim_step_weight)
+        KV_SERIALIZE(claim_advice)
+        KV_SERIALIZE(claim_needed)
         KV_SERIALIZE(deposits_before_start)
         KV_SERIALIZE(validators_before_start)
         KV_SERIALIZE(anchor_height)

@@ -28,7 +28,6 @@
 
 set(cryptonote_core_sources
   blockchain.cpp
-  blockchain_rapidly.cpp
   cryptonote_core.cpp
   tx_pool.cpp
   tx_sanity_check.cpp
@@ -37,8 +36,7 @@ set(cryptonote_core_sources
   pos_chain.cpp
   pos_validator.cpp
   pos_tx.cpp
-  temp_consensus_leader_service.cpp
-  temp_consensus_validator.cpp)
+)
 
 set(cryptonote_core_headers)
 

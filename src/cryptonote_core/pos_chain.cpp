@@ -91,6 +91,7 @@ namespace cryptonote
   //------------------------------------------------------------------
   pos_chain::pos_chain():
     m_config(pos::mainnet_config()),
+    m_start_parent_id(crypto::null_hash),
     m_started(false),
     m_old_validators(0),
     m_signed_block(crypto::null_hash),
@@ -118,14 +119,89 @@ namespace cryptonote
     if (!pos::check_config(c, err))
       return false;
     m_config = c;
+    m_start_parent_id = crypto::null_hash;
+    m_start_validators.clear();
     reset();
     return true;
+  }
+  //------------------------------------------------------------------
+  bool pos_chain::set_start(const crypto::hash &parent_id, const std::vector<pos::deposit> &validators, std::string &err)
+  {
+    if (!m_config.named_start())
+    {
+      err = "the rules name no start height";
+      return false;
+    }
+    // each entry has to make a validator of its own that is active from the start: a deposit of one
+    // stake, signed by a key that no other entry has
+    std::set<std::string> keys;
+    for (size_t i = 0; i < validators.size(); ++i)
+    {
+      const pos::deposit &d = validators[i];
+      if (d.amount != m_config.min_activation_balance || d.amount < m_config.min_deposit_amount || d.amount > m_config.max_deposit_amount)
+      {
+        err = "validator " + std::to_string(i + 1) + " does not have one stake";
+        return false;
+      }
+      if (!crypto::check_key(d.withdrawal.spend) || !crypto::check_key(d.withdrawal.view))
+      {
+        err = "the payout address of validator " + std::to_string(i + 1) + " is not valid";
+        return false;
+      }
+      if (!pos::is_valid_deposit_signature(d, m_config))
+      {
+        err = "validator " + std::to_string(i + 1) + ": the signature is not the key's signature for this payout address on this network";
+        return false;
+      }
+      if (!keys.insert(std::string(reinterpret_cast<const char*>(d.pubkey.data), sizeof(d.pubkey.data))).second)
+      {
+        err = "validator " + std::to_string(i + 1) + " has the key of an earlier one";
+        return false;
+      }
+    }
+    if (validators.size() < m_config.min_genesis_active_validator_count)
+    {
+      err = "proof of stake needs " + std::to_string(m_config.min_genesis_active_validator_count) + " validators to start, and " + std::to_string(validators.size()) + " are named";
+      return false;
+    }
+    if (validators.size() > m_config.max_supply / m_config.min_activation_balance)
+    {
+      err = "the stakes of the named validators are more coins than the rules allow";
+      return false;
+    }
+    if (pos::count_genesis_validators(validators, m_config) != validators.size())
+    {
+      err = "not every named validator would be active from the start";
+      return false;
+    }
+    m_start_parent_id = parent_id;
+    m_start_validators = validators;
+    reset();
+    return true;
+  }
+  //------------------------------------------------------------------
+  crypto::hash pos_chain::rules_hash() const
+  {
+    const crypto::hash rules = pos::config_hash(m_config);
+    if (!m_config.named_start())
+      return rules;
+    std::string text(rules.data, sizeof(rules.data));
+    text.append(m_start_parent_id.data, sizeof(m_start_parent_id.data));
+    for (const pos::deposit &d: m_start_validators)
+    {
+      text.append(reinterpret_cast<const char*>(d.pubkey.data), sizeof(d.pubkey.data));
+      text.append(reinterpret_cast<const char*>(&d.withdrawal.spend), sizeof(crypto::public_key));
+      text.append(reinterpret_cast<const char*>(&d.withdrawal.view), sizeof(crypto::public_key));
+      text.append(reinterpret_cast<const char*>(d.signature.data), sizeof(d.signature.data));
+    }
+    return crypto::cn_fast_hash(text.data(), text.size());
   }
   //------------------------------------------------------------------
   void pos_chain::reset()
   {
     ++m_resets;
     m_started = false;
+    m_start_failure.clear();
     m_anchor = anchor_info();
     m_old_deposits.clear();
     m_old_validators = 0;
@@ -169,7 +245,50 @@ namespace cryptonote
   //------------------------------------------------------------------
   bool pos_chain::on_old_block_added(uint64_t height, const crypto::hash &id, uint64_t timestamp, uint64_t supply, const std::vector<pos::deposit> &deposits, uint64_t now_ms)
   {
-    if (!enabled() || m_started || height < m_config.deposit_start_height)
+    if (!enabled() || m_started)
+      return false;
+    if (m_config.named_start())
+    {
+      // the start that the network names: this block is the anchor, or proof of stake does not start
+      if (height + 1 != m_config.start_height)
+        return false;
+      m_start_failure.clear();
+      // (set_start() has seen to it that this is no more than the rules' largest count of coins)
+      const uint64_t stakes = m_start_validators.size() * m_config.min_activation_balance;
+      if (m_start_validators.size() < m_config.min_genesis_active_validator_count)
+        m_start_failure = "no validators are named for the start";
+      else if (m_start_parent_id != crypto::null_hash && id != m_start_parent_id)
+        m_start_failure = "it is not the block that the start names, <" + epee::string_tools::pod_to_hex(m_start_parent_id) + ">";
+      else if (timestamp >= m_config.genesis_time)
+        m_start_failure = "its time, " + std::to_string(timestamp) + ", is not before the time that slot 0 starts at, " + std::to_string(m_config.genesis_time);
+      else if (supply > m_config.max_supply || stakes > m_config.max_supply - supply)
+        m_start_failure = "the coins issued up to it and the first validators' stakes are more coins than the rules allow";
+      if (!m_start_failure.empty())
+      {
+        MERROR("Proof of stake cannot start after block " << height << " <" << id << ">: " << m_start_failure);
+        return false;
+      }
+      m_anchor.height = height;
+      m_anchor.id = id;
+      m_anchor.genesis_time = m_config.genesis_time;
+      m_anchor.supply = supply + stakes;
+      try
+      {
+        start(m_start_validators, now_ms);
+      }
+      catch (const std::exception &e)
+      {
+        m_start_failure = e.what();
+        MERROR("Proof of stake could not start after block " << height << ": " << e.what());
+        m_fc.reset();
+        m_anchor = anchor_info();
+        return false;
+      }
+      MGINFO_GREEN("Proof of stake starts: block " << height << " <" << id << "> is the last block of the old kind, " << m_start_validators.size()
+          << " validators, slot 0 at the second " << m_config.genesis_time);
+      return true;
+    }
+    if (height < m_config.deposit_start_height)
       return false;
 
     for (const pos::deposit &d: deposits)
@@ -189,11 +308,15 @@ namespace cryptonote
 
     m_anchor.height = height;
     m_anchor.id = id;
-    m_anchor.timestamp = timestamp;
+    m_anchor.genesis_time = timestamp;
     m_anchor.supply = supply;
     try
     {
-      start(now_ms);
+      std::vector<pos::deposit> all;
+      all.reserve(m_old_deposits.size());
+      for (const auto &d: m_old_deposits)
+        all.push_back(d.second);
+      start(all, now_ms);
     }
     catch (const std::exception &e)
     {
@@ -206,13 +329,9 @@ namespace cryptonote
     return true;
   }
   //------------------------------------------------------------------
-  void pos_chain::start(uint64_t now_ms)
+  void pos_chain::start(const std::vector<pos::deposit> &all, uint64_t now_ms)
   {
-    std::vector<pos::deposit> all;
-    all.reserve(m_old_deposits.size());
-    for (const auto &d: m_old_deposits)
-      all.push_back(d.second);
-    const std::shared_ptr<const pos::state> genesis = std::make_shared<pos::state>(pos::initialize_state(m_anchor.id, m_anchor.timestamp, m_anchor.supply, all, m_config));
+    const std::shared_ptr<const pos::state> genesis = std::make_shared<pos::state>(pos::initialize_state(m_anchor.id, m_anchor.genesis_time, m_anchor.supply, all, m_config));
     m_fc.reset(new pos::fork_choice(m_config));
     m_fc->init(m_anchor.id, genesis, now_ms);
     m_started = true;
@@ -228,6 +347,9 @@ namespace cryptonote
     // a proof of stake block that leaves the main chain stays a block that the fork choice knows
     if (m_started && height > m_anchor.height)
       return false;
+    // (the block that could not be the anchor is gone)
+    if (!m_started && m_config.named_start() && height + 1 == m_config.start_height)
+      m_start_failure.clear();
 
     const bool was_anchor = m_started;
     if (was_anchor)

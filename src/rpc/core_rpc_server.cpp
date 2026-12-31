@@ -1066,6 +1066,8 @@ namespace cryptonote
         add_reason(res.reason, "not of the kind of the network tax (from the start of proof of stake every transaction pays it and no fee, before none can)");
       if ((res.wrong_tax_slot = tvc.m_wrong_tax_slot))
         add_reason(res.reason, "the slot that it counts its network tax to does not fit the current one (a transaction has to be sent within the tax window after it is made)");
+      if ((res.bad_stake_payment = tvc.m_bad_stake_payment))
+        add_reason(res.reason, "it pays the stake address and is no deposit that holds (coins that reach the stake address in any other way would be lost; a wallet stakes with its stake command)");
       const std::string punctuation = res.reason.empty() ? "" : ": ";
       if (tvc.m_verifivation_failed)
       {
@@ -2453,6 +2455,10 @@ namespace cryptonote
     const Blockchain &bc = m_core.get_blockchain_storage();
     res = {};
     res.own_validator_keys = m_core.get_pos_validator().key_count();
+    // (first, without the state's lock: the pool takes its own and then the chain's)
+    uint8_t advice = 0;
+    const uint64_t block_txs_weight = bc.get_current_cumulative_block_weight_limit() > CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE ? bc.get_current_cumulative_block_weight_limit() - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE : 0;
+    const bool with_advice = req.claim_weight > 0 && m_core.get_claim_advice(req.claim_weight, block_txs_weight, advice);
     crypto::hash head = crypto::null_hash, final_root = crypto::null_hash;
     // (while blocks are added, the state is ahead of what others see of the database)
     const core::state_lock lock(m_core);
@@ -2460,24 +2466,35 @@ namespace cryptonote
       const pos::config &c = p.config();
       res.enabled = p.enabled();
       res.started = p.started();
+      res.start_height = c.start_height;
       res.deposit_start_height = c.deposit_start_height;
       res.seconds_per_slot = c.seconds_per_slot;
       res.slots_per_epoch = c.slots_per_epoch;
       res.min_deposit_amount = c.min_deposit_amount;
+      res.max_deposit_amount = c.max_deposit_amount;
       res.min_stake = c.min_activation_balance;
       res.max_stake = c.max_effective_balance;
       res.min_genesis_validators = c.min_genesis_active_validator_count;
       res.tax_rate_per_trillion = c.tax_rate_per_trillion;
       res.tax_window_slots = c.tax_window_slots;
+      res.claim_free_weight = c.claim_free_weight;
+      res.claim_step_weight = c.claim_step_weight;
+      if (with_advice)
+      {
+        res.claim_advice = advice;
+        res.claim_needed = advice <= rct::TAX_CLAIM_MAX ? rct::tax_claim_amount(advice) : 0;
+      }
       res.min_stake_tax_payout = c.min_partial_withdrawal;
-      res.deposits_before_start = p.old_deposit_count();
-      res.validators_before_start = p.old_validator_count();
+      // (a named start: the validators that the network names, and the time of slot 0, are known before it)
+      res.deposits_before_start = c.named_start() ? p.start_validators().size() : p.old_deposit_count();
+      res.validators_before_start = c.named_start() ? p.start_validators().size() : p.old_validator_count();
+      res.genesis_time = c.genesis_time;
       if (!p.started())
         return true;
       const pos::fork_choice *fc = p.fork_choice();
       res.anchor_height = p.anchor().height;
       res.anchor_id = epee::string_tools::pod_to_hex(p.anchor().id);
-      res.genesis_time = p.anchor().timestamp;
+      res.genesis_time = p.anchor().genesis_time;
       res.current_slot = fc->current_slot();
       res.current_epoch = fc->current_epoch();
       head = p.get_head();
@@ -2589,15 +2606,22 @@ namespace cryptonote
       c = p.config();
       if (!p.started())
       {
-        // before the start there are only deposits
+        // before the start there are only deposits: the stakes of the validators that the network names, or
+        // on a chain that starts from deposits the ones made so far
+        std::vector<pos::deposit> before_start;
+        if (c.named_start())
+          before_start = p.start_validators();
+        else
+          for (const auto &d: p.old_deposits())
+            before_start.push_back(d.second);
         std::set<pos::bls_public_key> named;      // keys of which a deposit names the address asked for
         if (by_address)
-          for (const auto &d: p.old_deposits())
-            if (d.second.withdrawal == address)
-              named.insert(d.second.pubkey);
-        for (const auto &d: p.old_deposits())
-          if (by_address ? named.count(d.second.pubkey) != 0 : asked.empty() || asked.count(d.second.pubkey))
-            deposits.push_back(d.second);
+          for (const pos::deposit &d: before_start)
+            if (d.withdrawal == address)
+              named.insert(d.pubkey);
+        for (const pos::deposit &d: before_start)
+          if (by_address ? named.count(d.pubkey) != 0 : asked.empty() || asked.count(d.pubkey))
+            deposits.push_back(d);
         return true;
       }
 

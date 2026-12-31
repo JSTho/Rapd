@@ -1082,6 +1082,7 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::rctSig& 
     if (sig.type == rct::RCTTypeTax)
     {
       INSERT_INTO_JSON_OBJECT(dest, tax_slot, sig.taxSlot);
+      INSERT_INTO_JSON_OBJECT(dest, tax_claim, sig.taxClaim);
     }
   }
 
@@ -1096,6 +1097,8 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::rctSig& 
     INSERT_INTO_JSON_OBJECT(dest, pseudo_outs, sig.get_pseudo_outs());
     if (sig.type == rct::RCTTypeTax)
     {
+      INSERT_INTO_JSON_OBJECT(dest, bulletproofs_plus, sig.p.bulletproofs_plus);
+      INSERT_INTO_JSON_OBJECT(dest, tax_sigs, sig.p.taxSigs);
       INSERT_INTO_JSON_OBJECT(dest, scaled_outs, sig.p.scaledOuts);
       INSERT_INTO_JSON_OBJECT(dest, tax_remainder, sig.p.taxRemainder);
     }
@@ -1126,6 +1129,7 @@ void fromJsonValue(const rapidjson::Value& val, rct::rctSig& sig)
   if (sig.type == rct::RCTTypeTax)
   {
     GET_FROM_JSON_OBJECT(val, sig.taxSlot, tax_slot);
+    GET_FROM_JSON_OBJECT(val, sig.taxClaim, tax_claim);
   }
   }
 
@@ -1142,6 +1146,8 @@ void fromJsonValue(const rapidjson::Value& val, rct::rctSig& sig)
     GET_FROM_JSON_OBJECT(prunable, pseudo_outs, pseudo_outs);
     if (sig.type == rct::RCTTypeTax)
     {
+      GET_FROM_JSON_OBJECT(prunable, sig.p.bulletproofs_plus, bulletproofs_plus);
+      GET_FROM_JSON_OBJECT(prunable, sig.p.taxSigs, tax_sigs);
       GET_FROM_JSON_OBJECT(prunable, sig.p.scaledOuts, scaled_outs);
       GET_FROM_JSON_OBJECT(prunable, sig.p.taxRemainder, tax_remainder);
     }
@@ -1296,6 +1302,66 @@ void fromJsonValue(const rapidjson::Value& val, rct::boroSig& sig)
   }
 
   GET_FROM_JSON_OBJECT(val, sig.ee, ee);
+}
+
+void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::BulletproofPlus& p)
+{
+  dest.StartObject();
+
+  INSERT_INTO_JSON_OBJECT(dest, V, p.V);
+  INSERT_INTO_JSON_OBJECT(dest, A, p.A);
+  INSERT_INTO_JSON_OBJECT(dest, A1, p.A1);
+  INSERT_INTO_JSON_OBJECT(dest, B, p.B);
+  INSERT_INTO_JSON_OBJECT(dest, r1, p.r1);
+  INSERT_INTO_JSON_OBJECT(dest, s1, p.s1);
+  INSERT_INTO_JSON_OBJECT(dest, d1, p.d1);
+  INSERT_INTO_JSON_OBJECT(dest, L, p.L);
+  INSERT_INTO_JSON_OBJECT(dest, R, p.R);
+
+  dest.EndObject();
+}
+
+void fromJsonValue(const rapidjson::Value& val, rct::BulletproofPlus& p)
+{
+  if (!val.IsObject())
+  {
+    throw WRONG_TYPE("json object");
+  }
+
+  GET_FROM_JSON_OBJECT(val, p.V, V);
+  GET_FROM_JSON_OBJECT(val, p.A, A);
+  GET_FROM_JSON_OBJECT(val, p.A1, A1);
+  GET_FROM_JSON_OBJECT(val, p.B, B);
+  GET_FROM_JSON_OBJECT(val, p.r1, r1);
+  GET_FROM_JSON_OBJECT(val, p.s1, s1);
+  GET_FROM_JSON_OBJECT(val, p.d1, d1);
+  GET_FROM_JSON_OBJECT(val, p.L, L);
+  GET_FROM_JSON_OBJECT(val, p.R, R);
+}
+
+void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::taxSig& sig)
+{
+  dest.StartObject();
+
+  INSERT_INTO_JSON_OBJECT(dest, s, sig.s);
+  INSERT_INTO_JSON_OBJECT(dest, c1, sig.c1);
+  INSERT_INTO_JSON_OBJECT(dest, D, sig.D);
+  INSERT_INTO_JSON_OBJECT(dest, E, sig.E);
+
+  dest.EndObject();
+}
+
+void fromJsonValue(const rapidjson::Value& val, rct::taxSig& sig)
+{
+  if (!val.IsObject())
+  {
+    throw WRONG_TYPE("json object");
+  }
+
+  GET_FROM_JSON_OBJECT(val, sig.s, s);
+  GET_FROM_JSON_OBJECT(val, sig.c1, c1);
+  GET_FROM_JSON_OBJECT(val, sig.D, D);
+  GET_FROM_JSON_OBJECT(val, sig.E, E);
 }
 
 void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::mgSig& sig)

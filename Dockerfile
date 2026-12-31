@@ -63,10 +63,10 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Copy source code
-COPY . /build/rapidly-core-migration
+COPY . /build/rapidly
 
 # Build Rapidly
-RUN cd /build/rapidly-core-migration && \
+RUN cd /build/rapidly && \
     # Remove git references if present
     rm -rf .git .gitmodules && \
     # Determine build threads
@@ -82,7 +82,7 @@ RUN cd /build/rapidly-core-migration && \
 FROM ubuntu:22.04
 
 LABEL maintainer="Rapidly Tech"
-LABEL description="Rapidly Core Daemon - Migration Network"
+LABEL description="Rapidly daemon and wallets"
 
 # Install runtime dependencies
 RUN apt-get update && \
@@ -116,9 +116,9 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Copy binaries from builder
-COPY --from=builder /build/rapidly-core-migration/build/release/bin/rapidlyd /usr/local/bin/
-COPY --from=builder /build/rapidly-core-migration/build/release/bin/rapidly-wallet-cli /usr/local/bin/
-COPY --from=builder /build/rapidly-core-migration/build/release/bin/rapidly-wallet-rpc /usr/local/bin/
+COPY --from=builder /build/rapidly/build/release/bin/rapidlyd /usr/local/bin/
+COPY --from=builder /build/rapidly/build/release/bin/rapidly-wallet-cli /usr/local/bin/
+COPY --from=builder /build/rapidly/build/release/bin/rapidly-wallet-rpc /usr/local/bin/
 
 # Create directories
 RUN mkdir -p /data/bc /data/logs && \
@@ -130,7 +130,7 @@ RUN useradd -m -u 1000 -s /bin/bash rapidly && \
 
 WORKDIR /data
 
-# Expose migration network ports
+# Expose the test network ports
 # 58280: P2P
 # 58281: RPC
 # 58282: ZMQ RPC
@@ -143,7 +143,7 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
 # Default user
 USER rapidly
 
-# Default command for migration network (testnet mode)
+# Default command: a node of the test network
 CMD ["rapidlyd", \
      "--testnet", \
      "--data-dir", "/data/bc", \

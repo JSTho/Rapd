@@ -50,6 +50,18 @@ namespace cryptonote
   // regtest chain reads as the main network): pos::mainnet_config with the network's id, which
   // every signature of a validator is bound to.
   pos::config get_pos_network_config(network_type nettype);
+  // The start of proof of stake that the program names for a public network (POS_START_PARENT_ID and
+  // POS_GENESIS_VALIDATORS in cryptonote_config.h), for rules that have a start_height: the id of the block
+  // before that height and the first validators, each as a deposit of one stake. False with a text in err
+  // when a setting is missing or cannot be read.
+  bool get_pos_network_start(network_type nettype, const pos::config &c, crypto::hash &parent_id, std::vector<pos::deposit> &validators, std::string &err);
+  // One of the first validators as a text: "<validator key>:<payout address>:<signature>", the key as 96
+  // hex characters, the address a standard address of the network (a regtest chain reads as the main
+  // network) and the signature, 192 hex characters, the key's signature for that address on this network,
+  // which is the one that a deposit carries. The wallet prints it (validator_genesis_entry).
+  bool make_pos_genesis_entry(network_type nettype, const pos::bls_secret_key &validator_key, const account_public_address &payout, const pos::config &c, std::string &entry);
+  // Reads one; the deposit is one stake (c.min_activation_balance). The signature is checked by pos_chain::set_start.
+  bool parse_pos_genesis_entry(network_type nettype, const std::string &entry, const pos::config &c, pos::deposit &d, std::string &err);
 
   // ---- the stake address ----
 
@@ -88,8 +100,23 @@ namespace cryptonote
 
   // Reads the deposit that a transaction makes. Returns false when the transaction is no deposit,
   // which includes: no deposit field at the start of the extra, a withdrawal key that is no point
-  // of the curve, less than min_deposit_amount paid to the stake address.
+  // of the curve, less than min_deposit_amount or more than max_deposit_amount paid to the stake
+  // address (on the public networks the two are one amount: every validator has the same stake).
   bool get_pos_deposit_from_tx(const transaction &tx, const pos::config &c, pos::deposit &d);
+
+  // Whether a transaction may pay the stake address. Coins that reach it are a stake only as a
+  // deposit, and nobody can spend them: a transaction that pays it must make a deposit
+  // (get_pos_deposit_from_tx()) that adds a validator or a stake (its signature holds), and pay it
+  // only in outputs that the deposit counts (found with the transaction public key behind the
+  // deposit field, each of an amount that can be read). Outputs are looked for with the
+  // transaction's public key and its additional public keys, as a wallet makes them. A miner
+  // transaction is judged by the rules of the miner transaction. Returns false, with the reason in
+  // `why`, for a transaction that pays the stake address in any other way.
+  bool check_pos_stake_payment(const transaction &tx, const pos::config &c, std::string &why);
+  // Whether an address is the stake address, and whether an extra starts with a deposit field (the
+  // wallet sends coins to the stake address only with one).
+  bool is_pos_stake_address(const account_public_address &address);
+  bool is_pos_deposit_extra(const std::vector<uint8_t> &extra);
 
   // ---- payouts ----
 

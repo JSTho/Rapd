@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "tx_pool.h"
+#include "pos/pos_tax.h"
 #include "cryptonote_tx_utils.h"
 #include "cryptonote_basic/cryptonote_boost_serialization.h"
 #include "cryptonote_config.h"
@@ -87,6 +88,17 @@ namespace cryptonote
     uint64_t tax_slot_of(const transaction &tx)
     {
       return tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax ? tx.rct_signatures.taxSlot : 0;
+    }
+    uint8_t tax_claim_of(const transaction &tx)
+    {
+      return tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax ? tx.rct_signatures.taxClaim : 0;
+    }
+
+    // What the pool is ordered by: the fee per byte, and in the proof of stake era, which has no fees, the coin-age claim
+    // per byte (pos::claim_needed): the transactions that a full block takes first.
+    double priority_of(const txpool_tx_meta_t &meta)
+    {
+      return ((double)meta.fee + (double)rct::tax_claim_amount(meta.tax_claim)) / (double)(meta.weight ? meta.weight : 1);
     }
 
     uint64_t get_transaction_weight_limit(uint8_t version)
@@ -247,6 +259,7 @@ namespace cryptonote
       meta.bf_padding = 0;
       memset(meta.padding, 0, sizeof(meta.padding));
       meta.set_tax_slot(tax_slot_of(tx));
+      meta.tax_claim = tax_claim_of(tx);
       try
       {
         meta.double_spend_seen = tvc.m_double_spend || have_tx_keyimges_as_spent(tx, id);
@@ -257,7 +270,7 @@ namespace cryptonote
         m_blockchain.add_txpool_tx(id, blob, meta);
         if (!insert_key_images(tx, id, kept_by_block))
           return false;
-        add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.is_sensitive());
+        add_tx_to_transient_lists(id, priority_of(meta), receive_time, meta.is_sensitive());
         if (!lock.commit())
         {
           forget_unwritten_tx(tx, id, meta.is_sensitive());
@@ -293,6 +306,7 @@ namespace cryptonote
       meta.bf_padding = 0;
       memset(meta.padding, 0, sizeof(meta.padding));
       meta.set_tax_slot(tax_slot_of(tx));
+      meta.tax_claim = tax_claim_of(tx);
 
       try
       {
@@ -309,7 +323,7 @@ namespace cryptonote
         m_blockchain.add_txpool_tx(id, blob, meta);
         if (!insert_key_images(tx, id, kept_by_block))
           return false;
-        add_tx_to_transient_lists(id, fee / (double)(tx_weight ? tx_weight : 1), receive_time, meta.is_sensitive());
+        add_tx_to_transient_lists(id, priority_of(meta), receive_time, meta.is_sensitive());
         if (!lock.commit())
         {
           forget_unwritten_tx(tx, id, meta.is_sensitive());
@@ -336,7 +350,7 @@ namespace cryptonote
 
     ++m_cookie;
 
-    MINFO("Transaction added to pool: txid " << id << " weight: " << tx_weight << " fee/byte: " << (fee / (double)(tx_weight ? tx_weight : 1)) << ", count: " << m_added_txs_by_id.size());
+    MINFO("Transaction added to pool: txid " << id << " weight: " << tx_weight << " fee/byte: " << (fee / (double)(tx_weight ? tx_weight : 1)) << " claim: " << rct::tax_claim_amount(tax_claim_of(tx)) << ", count: " << m_added_txs_by_id.size());
 
     // Not for one that comes with a block: the pool may already hold others of that block, and they
     // are not marked as such. (Room is made when the block does not need them any more, or by the
@@ -399,6 +413,16 @@ namespace cryptonote
     {
       tvc.m_verifivation_failed = true;
       tvc.m_fee_too_low = true;
+      tvc.m_no_drop_offense = true;
+      return false;
+    }
+
+    // and one that no block can take, not even as its only transaction: too heavy for its coin-age claim
+    if (!m_blockchain.claim_can_fit(tx, weight))
+    {
+      LOG_PRINT_L1("Transaction with id= " << id << " weighs " << weight << " bytes, more than any block takes with its coin-age claim of " << rct::tax_claim_amount(tax_claim_of(tx)));
+      tvc.m_verifivation_failed = true;
+      tvc.m_too_big = true;
       tvc.m_no_drop_offense = true;
       return false;
     }
@@ -694,7 +718,7 @@ namespace cryptonote
       // (it is not a new one: nothing can have taken its place)
       if (!insert_key_images(tx, id, true))
         return false;
-      add_tx_to_transient_lists(id, meta.fee / (double)(meta.weight ? meta.weight : 1), meta.receive_time, meta.is_sensitive());
+      add_tx_to_transient_lists(id, priority_of(meta), meta.receive_time, meta.is_sensitive());
       if (!lock.commit())
       {
         forget_unwritten_tx(tx, id, meta.is_sensitive());
@@ -925,19 +949,23 @@ namespace cryptonote
     CRITICAL_REGION_LOCAL(m_transactions_lock);
     CRITICAL_REGION_LOCAL1(m_blockchain);
     const uint64_t now = time(nullptr);
-    // (in the proof of stake era a transaction that has been here longer has a tax slot that no block can take)
+    // (in the proof of stake era a transaction that has been here longer has a tax slot that no block can take. Its time
+    // counts from slot 0: before, the slots stand still, and one that comes then counts its tax to slot 0)
     const uint64_t tax_lifetime = m_blockchain.tax_pool_lifetime();
+    const uint64_t tax_clock_start = m_blockchain.with_pos([](const pos_chain &p) { return p.started() ? p.anchor().genesis_time : (uint64_t)0; });
     // One that came alone goes as soon as its tax window has passed. (One that came with a block stays as long as above: the
     // block can come back.)
     const uint64_t oldest_tax_slot = m_blockchain.oldest_tax_slot_now();
     std::list<std::pair<crypto::hash, uint64_t>> remove;
-    m_blockchain.for_all_txpool_txes([this, &remove, now, tax_lifetime, oldest_tax_slot](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
+    m_blockchain.for_all_txpool_txes([this, &remove, now, tax_lifetime, tax_clock_start, oldest_tax_slot](const crypto::hash &txid, const txpool_tx_meta_t &meta, const cryptonote::blobdata_ref*) {
       const uint64_t tx_age = now >= meta.receive_time ? now - meta.receive_time : 0;
+      const uint64_t tax_since = std::max<uint64_t>(meta.receive_time, tax_clock_start);
+      const uint64_t tax_age = now >= tax_since ? now - tax_since : 0;
       const bool tax_window_passed = !meta.kept_by_block && meta.get_tax_slot() < oldest_tax_slot;
 
       if((tx_age > CRYPTONOTE_MEMPOOL_TX_LIVETIME && !meta.kept_by_block) ||
          (tx_age > CRYPTONOTE_MEMPOOL_TX_FROM_ALT_BLOCK_LIVETIME && meta.kept_by_block) ||
-         (tax_lifetime != 0 && tx_age > tax_lifetime) || tax_window_passed)
+         (tax_lifetime != 0 && tax_age > tax_lifetime) || tax_window_passed)
       {
         if (tax_window_passed)
           LOG_PRINT_L1("Tx " << txid << " removed from tx pool: the window of the slot that it counts its tax to, " << meta.get_tax_slot() << ", has passed");
@@ -1145,7 +1173,7 @@ namespace cryptonote
     for (const auto &tx: shown)
     {
       const txpool_tx_meta_t &meta = tx.second;
-      add_tx_to_transient_lists(tx.first, meta.fee / (double)(meta.weight ? meta.weight : 1), meta.receive_time, meta.is_sensitive());
+      add_tx_to_transient_lists(tx.first, priority_of(meta), meta.receive_time, meta.is_sensitive());
       ++m_cookie;
     }
   }
@@ -2071,6 +2099,32 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------------------------
+  bool tx_memory_pool::get_claim_advice(uint64_t weight, uint64_t max_weight, uint8_t &claim) const
+  {
+    uint64_t free_weight = 0, step_weight = 0;
+    if (!m_blockchain.get_claim_rule(free_weight, step_weight))
+      return false;
+    std::vector<pos::claim_candidate> candidates;
+    {
+      CRITICAL_REGION_LOCAL(m_transactions_lock);
+      CRITICAL_REGION_LOCAL1(m_blockchain);
+      uint64_t total = 0;
+      for (const auto &entry: m_txs_by_fee_and_receive_time)
+      {
+        txpool_tx_meta_t meta;
+        if (!m_blockchain.get_txpool_tx_meta(entry.second, meta) || meta.is_sensitive())
+          continue;
+        // as fill_block_template: no more than a block can weigh
+        if (meta.weight > max_weight || total > max_weight - meta.weight)
+          continue;
+        total += meta.weight;
+        candidates.push_back({meta.weight, rct::tax_claim_amount(meta.tax_claim)});
+      }
+    }
+    claim = pos::claim_advice(std::move(candidates), weight, free_weight, step_weight, max_weight);
+    return true;
+  }
+  //---------------------------------------------------------------------------------
   size_t tx_memory_pool::validate(uint8_t version)
   {
     CRITICAL_REGION_LOCAL(m_transactions_lock);
@@ -2273,7 +2327,7 @@ namespace cryptonote
           MFATAL("Failed to insert key images from txpool tx");
           return false;
         }
-        add_tx_to_transient_lists(txid, meta.fee / (double)meta.weight, meta.receive_time, meta.is_sensitive());
+        add_tx_to_transient_lists(txid, priority_of(meta), meta.receive_time, meta.is_sensitive());
         m_txpool_weight += meta.weight;
         return true;
       }, true);

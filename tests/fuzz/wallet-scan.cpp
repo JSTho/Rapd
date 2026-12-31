@@ -180,11 +180,13 @@ static cryptonote::transaction build_tx(FuzzedDataProvider &fdp, bool miner_tx, 
       memcpy(shared_secret.bytes, shared_secret_scalar.data, sizeof(shared_secret.bytes));
       rct::ecdhTuple ecdh;
       ecdh.amount = rct::d2h(amount);
-      ecdh.mask = rct::sk2rct(consume_scalar(fdp));
+      // (a tax transaction keeps 8 bytes of the amount and makes the mask from the amount key)
+      const bool short_amount = rct_type == rct::RCTTypeTax;
+      ecdh.mask = short_amount ? rct::genCommitmentMask(shared_secret) : rct::sk2rct(consume_scalar(fdp));
       const rct::key commitment = fdp.ConsumeIntegralInRange<int>(0, 7) == 0
           ? rct::scalarmultBase(rct::sk2rct(consume_scalar(fdp)))
           : rct::commit(amount, ecdh.mask);
-      rct::ecdhEncode(ecdh, shared_secret);
+      rct::ecdhEncode(ecdh, shared_secret, short_amount);
       tx.rct_signatures.ecdhInfo.push_back(ecdh);
       rct::ctkey out_pk;
       out_pk.dest = rct::pk2rct(out_key);

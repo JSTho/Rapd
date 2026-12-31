@@ -18,7 +18,7 @@ If you find a bug, please open an issue on GitHub with:
 
 We love new ideas! To suggest a feature:
 
-1. Check if it's already been suggested in [Issues](https://github.com/Xcash-Tech/xcash-tech-core/issues)
+1. Check if it's already been suggested in [Issues](https://github.com/JSTho/Rapd/issues)
 2. Open a new issue with the `enhancement` label
 3. Describe the feature and its use case
 4. Explain why it would benefit the project
@@ -30,8 +30,8 @@ We love new ideas! To suggest a feature:
 1. **Fork the repository**
    ```bash
    # Click "Fork" on GitHub, then:
-   git clone https://github.com/YOUR_USERNAME/xcash-tech-core.git
-   cd rapidly-tech-core
+   git clone https://github.com/YOUR_USERNAME/Rapd.git
+   cd Rapd
    ```
 
 2. **Create a feature branch**
@@ -158,21 +158,14 @@ Before submitting, make sure:
 
 **DO NOT** open public issues for security vulnerabilities.
 
-Instead, email: **security@xcash.tech**
+Instead, report it privately on GitHub: open the repository's **Security** tab and choose
+**Report a vulnerability** (https://github.com/JSTho/Rapd/security/advisories/new).
 
 Include:
 - Description of the vulnerability
 - Steps to reproduce
 - Potential impact
 - Suggested fix (if any)
-
-## 💬 Community
-
-Join our community for discussions and support:
-
-- **Discord**: [discord.gg/4CAahnd](https://discord.gg/4CAahnd)
-- **Twitter**: [@XcashTech](https://twitter.com/XcashTech)
-- **Telegram**: [t.me/xcashtech](https://t.me/xcashtech)
 
 ## 📜 Code of Conduct
 
@@ -209,4 +202,4 @@ Thank you for making Rapidly Tech better! 🚀
 
 ---
 
-**Questions?** Reach out on [Discord](https://discord.gg/4CAahnd) or open an issue.
+**Questions?** Open an [issue](https://github.com/JSTho/Rapd/issues).

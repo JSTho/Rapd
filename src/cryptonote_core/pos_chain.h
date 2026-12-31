@@ -55,12 +55,23 @@
 //    state after it) and the pools of votes, exits and proofs of offences that are passed on to
 //    other nodes and put into blocks.
 //
-// How proof of stake starts: deposits count from the height config.deposit_start_height on. The
-// first block from that height on after which the validators with a full stake number at least
-// config.min_genesis_active_validator_count is the "anchor": the last block of the old kind. Its
-// id is the root that proof of stake starts from (slot 0), its timestamp the start of time for
-// the slots, the chain's count of the coins issued up to it the figure that the rewards add to.
-// Every later block is a proof of stake block (HF_VERSION_ETH_POS).
+// How proof of stake starts. The last block of the old kind is the "anchor": its id is the root
+// that proof of stake starts from (slot 0), and every later block is a proof of stake block
+// (HF_VERSION_ETH_POS). There are two ways to it.
+//
+// A public network names its start (config.start_height above zero, and set_start()): the anchor
+// is the block before that height, which has to have the id that the network names; slot 0 starts
+// at config.genesis_time, which is later than the anchor's time; and the first validators are the
+// ones that the network names, each with one stake (config.min_deposit_amount). Those stakes are
+// coins that the start makes: the count of the coins issued, which the rewards add to, starts at
+// the chain's count up to the anchor plus these stakes. Nothing that a block of the old kind holds
+// has a say in it, so nobody can bring the start about, or take it over, with deposits of their own.
+//
+// A test chain can start from deposits instead (config.deposit_start_height above zero): deposits in
+// blocks of the old kind count from that height on, and the first block from that height on after
+// which the validators with a stake number at least config.min_genesis_active_validator_count is
+// the anchor. Its timestamp is the start of time for the slots, the chain's count of the coins
+// issued up to it the figure that the rewards add to.
 
 namespace cryptonote
 {
@@ -99,9 +110,9 @@ namespace cryptonote
     {
       uint64_t height;
       crypto::hash id;
-      uint64_t timestamp;
-      uint64_t supply;
-      anchor_info(): height(0), id(crypto::null_hash), timestamp(0), supply(0) {}
+      uint64_t genesis_time;    // the second at which slot 0 starts
+      uint64_t supply;          // the count of the coins issued that the rewards add to
+      anchor_info(): height(0), id(crypto::null_hash), genesis_time(0), supply(0) {}
     };
 
     // what the chain has to know of a proof of stake block to check its miner transaction
@@ -121,18 +132,32 @@ namespace cryptonote
     // ---- setup ----
     bool set_config(const pos::config &c, std::string &err);
     const pos::config &config() const { return m_config; }
-    // false: this network has no start height for deposits; nothing here is used
+    // The start that a network names, after set_config() with a start_height: the id of the block
+    // before that height (null: any block, for test chains) and the first validators, each a
+    // deposit of one stake that its key has signed. False, and nothing is set, unless every one of
+    // them is a validator from the start and they are as many as a start needs.
+    bool set_start(const crypto::hash &parent_id, const std::vector<pos::deposit> &validators, std::string &err);
+    const crypto::hash &start_parent_id() const { return m_start_parent_id; }
+    const std::vector<pos::deposit> &start_validators() const { return m_start_validators; }
+    // A hash of everything that the validators' state follows from, apart from the blocks: the rules
+    // and the named start. What was worked out under them is stored with it.
+    crypto::hash rules_hash() const;
+    // false: this network has no start of proof of stake; nothing here is used
     bool enabled() const { return m_config.enabled(); }
-    // forgets everything but the configuration
+    // forgets everything but the configuration and the named start
     void reset();
     // how often that was done: what is known of blocks beside the main chain and of votes goes with it
     uint64_t resets() const { return m_resets; }
 
     // ---- the time before proof of stake ----
-    // A block of the old kind, at a height from config.deposit_start_height on, has joined the
-    // main chain; `deposits` are the deposits of its transactions, in their order. Returns true
-    // if the block is the anchor: proof of stake has started with it.
+    // A block of the old kind has joined the main chain: the block before config.start_height, or,
+    // on a chain that starts from deposits, a block at a height from config.deposit_start_height on,
+    // with `deposits` the deposits of its transactions, in their order. `supply` is the chain's
+    // count of the coins issued up to the block. Returns true if the block is the anchor: proof of
+    // stake has started with it.
     bool on_old_block_added(uint64_t height, const crypto::hash &id, uint64_t timestamp, uint64_t supply, const std::vector<pos::deposit> &deposits, uint64_t now_ms);
+    // Why the block before config.start_height could not be the anchor (empty: it was not tried, or it could).
+    const std::string &start_failure() const { return m_start_failure; }
     // The top block of the main chain, at this height, has left it. Returns true if that block was
     // the anchor: proof of stake has not started any more.
     bool on_block_removed(uint64_t height);
@@ -327,7 +352,7 @@ namespace cryptonote
       std::map<uint64_t, pos::bls_public_key> keys;     // by the validators' numbers
     };
 
-    void start(uint64_t now_ms);
+    void start(const std::vector<pos::deposit> &deposits, uint64_t now_ms);
     // `early`: the block's slot has not started, but clocks may differ by as much. `drawn`: the
     // state of the block's parent knows the validator of the slot, and it is the block's proposer.
     block_result check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, bool &early, bool &drawn, std::string &err);
@@ -359,6 +384,10 @@ namespace cryptonote
     std::shared_ptr<const pos::state> head_state() const;
 
     pos::config m_config;
+    // the named start (set_start)
+    crypto::hash m_start_parent_id;
+    std::vector<pos::deposit> m_start_validators;
+    std::string m_start_failure;
     bool m_started;
     anchor_info m_anchor;
     // the deposits made from config.deposit_start_height on, with the heights of their blocks

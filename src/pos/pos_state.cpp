@@ -1687,7 +1687,7 @@ namespace pos
       // process_deposit_request: the deposit waits until its block is final and the churn lets it in
       for (const deposit &d: body.deposits)
       {
-        POS_CHECK(d.amount >= c.min_deposit_amount, "deposit below the smallest amount");
+        POS_CHECK(d.amount >= c.min_deposit_amount && d.amount <= c.max_deposit_amount, "the deposit is not of an amount that the rules allow");
         pending_deposit pd;
         pd.pubkey = d.pubkey;
         pd.withdrawal = d.withdrawal;

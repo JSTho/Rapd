@@ -35,6 +35,7 @@ set(unit_tests_sources
   block_queue.cpp
   block_reward.cpp
   bulletproofs.cpp
+  bulletproofs_plus.cpp
   canonical_amounts.cpp
   chacha.cpp
   checkpoints.cpp
@@ -99,6 +100,7 @@ set(unit_tests_sources
   ringct.cpp
   tax.cpp
   pos_tax.cpp
+  pos_claim.cpp
   output_selection.cpp
   vercmp.cpp
   ringdb.cpp

@@ -138,17 +138,26 @@ namespace rct {
     // amounts of the real inputs, taxFactors[i][j] the factor of ring member j of input i, index[i] the
     // real member. The outputs before the last must sum to tax_decayed_total of the inputs with their
     // real members' factors, the last is the rest of the inputs' sum. outMasks are the masks of the
-    // outputs: the key of an output of the mother wallet is made from its commitment, so its mask is
-    // known before the signature is made.
+    // outputs, genCommitmentMask of their amount keys (the receiver makes the mask from the amount key, and
+    // the key of an output of the mother wallet is made from its commitment, so the mask is known before
+    // the signature is made). taxClaim is the coin-age claim: the tax output must hold at least
+    // tax_claim_amount(taxClaim).
     //
     // Per input, a commitment S_i to p a (p the real member's factor, a its amount) and a ring signature
-    // with three rows per member j: its key P_j; C_j - C' (C' the input's pseudo output: the amounts
-    // are the same); p_j C' - S_i (S_i commits to p_j times that amount). The real member's row of
-    // secrets proves all three. For the transaction a commitment E to the remainder:
+    // in CLSAG form with three keys per member j: its key P_j; C_j - C' (C' the input's pseudo output:
+    // the amounts are the same); p_j C' - S_i (S_i commits to p_j times that amount). The real member's
+    // secrets open all three. For the transaction a commitment E to the remainder:
     //   sum_i S_i = 2^64 (sum of the outputs before the last) + E,
-    // and E is proved to be below 2^64 with the outputs' range proof. So the outputs before the last sum
-    // to floor(sum_i p_i a_i / 2^64), and as all outputs sum to the inputs, the last one is the tax.
-    rctSig genRctTax(const key &message, const ctkeyV &inSk, const keyV &destinations, const std::vector<xmr_amount> &inamounts, const std::vector<xmr_amount> &outamounts, const keyV &outMasks, const ctkeyM &mixRing, const std::vector<keyV> &taxFactors, uint64_t taxSlot, const keyV &amount_keys, const std::vector<unsigned int> &index, ctkeyV &outSk, hw::device &hwdev);
+    // and one Bulletproof+ proves E, the outputs before the last and the tax output less the claim to be
+    // below 2^64. So the outputs before the last sum to floor(sum_i p_i a_i / 2^64), and as all outputs sum
+    // to the inputs, the last one is the tax, which holds at least the claim. The amounts are encrypted in
+    // 8 bytes (ecdhEncode with v2).
+    rctSig genRctTax(const key &message, const ctkeyV &inSk, const keyV &destinations, const std::vector<xmr_amount> &inamounts, const std::vector<xmr_amount> &outamounts, const keyV &outMasks, const ctkeyM &mixRing, const std::vector<keyV> &taxFactors, uint64_t taxSlot, uint8_t taxClaim, const keyV &amount_keys, const std::vector<unsigned int> &index, ctkeyV &outSk, hw::device &hwdev);
+    // The ring signature of one input of a tax signature, see genRctTax: pubs is the ring, factors[j] the tax factor of
+    // member j, C_offset the input's pseudo output C', S the commitment to its amount times its factor; x, z and w are the
+    // secrets of the real member l: P_l = x G, C_l - C' = z G, p_l C' - S = w G. The key image is x Hp(P_l).
+    taxSig proveRctTaxSig(const key &message, const ctkeyV &pubs, const keyV &factors, const key &C_offset, const key &S, const key &x, const key &z, const key &w, unsigned int l);
+    bool verRctTaxSig(const key &message, const taxSig &sig, const ctkeyV &pubs, const keyV &factors, const key &C_offset, const key &S);
     bool verRctSemanticsSimple(const rctSig & rv);
     bool verRctSemanticsSimple(const std::vector<const rctSig*> & rv);
     bool verRctNonSemanticsSimple(const rctSig & rv);

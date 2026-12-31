@@ -324,6 +324,18 @@ namespace cryptonote
     bool fill_block_template(block &bl, size_t median_weight, uint64_t already_generated_coins, size_t &total_weight, uint64_t &fee, uint64_t &expected_reward, uint8_t version, uint64_t height, bool include_sensitive = true);
 
     /**
+     * @brief the least coin-age claim with which a transaction of this weight would be in a block made from the pool now
+     * (pos::claim_advice over the transactions that the public network has)
+     *
+     * @param weight the transaction's weight
+     * @param max_weight what the transactions of a block may weigh together
+     * @param claim the claim byte (rct::tax_claim_amount): 0 in quiet times, 255 if no claim gets it into the next block
+     *
+     * @return false if proof of stake is off
+     */
+    bool get_claim_advice(uint64_t weight, uint64_t max_weight, uint8_t &claim) const;
+
+    /**
      * @brief get a list of all transactions in the pool
      *
      * @param txs return-by-reference the list of transactions

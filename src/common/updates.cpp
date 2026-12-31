@@ -46,15 +46,9 @@ namespace tools
 
     MDEBUG("Checking updates for " << buildtag << " " << software);
 
-    // All four RapidlyPulse domains have DNSSEC on and valid
-    static const std::vector<std::string> dns_urls = {
-        "updates.xcashpulse.org",
-        "updates.xcashpulse.net",
-        "updates.xcashpulse.co",
-        "updates.xcashpulse.se"
-    };
-
-    if (!tools::dns_utils::load_txt_records_from_dns(records, dns_urls))
+    // the names that the program has for this (DNS_UPDATE_NAMES in cryptonote_config.h): with none, nothing is
+    // looked up and no update is found
+    if (!tools::dns_utils::load_txt_records_from_dns(records, ::config::DNS_UPDATE_NAMES))
       return false;
 
     for (const auto& record : records)
@@ -99,7 +93,10 @@ namespace tools
 
   std::string get_update_url(const std::string &software, const std::string &subdir, const std::string &buildtag, const std::string &version, bool user)
   {
-    const char *base = user ? "https://downloads.getxcash.org/" : "https://updates.getxcash.org/";
+    // (UPDATE_URL_USER and UPDATE_URL_AUTO in cryptonote_config.h; there is no address while they are empty)
+    const std::string base = user ? ::config::UPDATE_URL_USER : ::config::UPDATE_URL_AUTO;
+    if (base.empty())
+      return std::string();
 #ifdef _WIN32
     static const char *extension = strncmp(buildtag.c_str(), "source", 6) ? (strncmp(buildtag.c_str(), "install-", 8) ? ".zip" : ".exe") : ".tar.bz2";
 #elif defined(__APPLE__)

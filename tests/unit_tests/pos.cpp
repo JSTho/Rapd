@@ -39,6 +39,7 @@
 #include <vector>
 #include <boost/multiprecision/cpp_int.hpp>
 #include "gtest/gtest.h"
+#include "pos_test_rules.h"
 #include "cryptonote_config.h"
 #include "cryptonote_basic/connection_context.h"
 #include "cryptonote_protocol/cryptonote_protocol_defs.h"
@@ -420,17 +421,37 @@ TEST(pos_config, presets_are_consistent)
   ASSERT_EQ(c.seconds_per_slot, 1);
   ASSERT_EQ(c.seconds_per_epoch(), 32);
   ASSERT_EQ(c.epoch_at_slot(63), 1);
-  // the numbers that were asked for
+  // the numbers that were asked for: one stake size for every validator, and no other amount is a deposit
   ASSERT_EQ(c.min_activation_balance, 10 * COIN);
-  ASSERT_EQ(c.min_deposit_amount, 1 * COIN);
-  ASSERT_EQ(c.max_effective_balance, 100 * COIN);
+  ASSERT_EQ(c.min_deposit_amount, 10 * COIN);
+  ASSERT_EQ(c.max_deposit_amount, 10 * COIN);
+  ASSERT_EQ(c.max_effective_balance, 10 * COIN);
   ASSERT_EQ(c.ejection_balance, 5 * COIN);
+  // (the rules of test chains follow them, with their own slot length)
+  {
+    const pos::config t = pos::test_config();
+    ASSERT_EQ(t.min_activation_balance, c.min_activation_balance);
+    ASSERT_EQ(t.min_deposit_amount, c.min_deposit_amount);
+    ASSERT_EQ(t.max_deposit_amount, c.max_deposit_amount);
+    ASSERT_EQ(t.max_effective_balance, c.max_effective_balance);
+    ASSERT_EQ(t.ejection_balance, c.ejection_balance);
+  }
+  // (and the rules with a range of amounts, which the tests of the general rules use, are the numbers
+  // that the main network had before: deposits from 1 coin, a largest stake of 100)
+  {
+    const pos::config r = ranged_stakes(c);
+    ASSERT_TRUE(pos::check_config(r, err)) << err;
+    ASSERT_EQ(r.min_deposit_amount, 1 * COIN);
+    ASSERT_EQ(r.max_effective_balance, 100 * COIN);
+    ASSERT_EQ(r.min_activation_balance, c.min_activation_balance);
+    ASSERT_NE(pos::config_hash(r), pos::config_hash(c));
+  }
   ASSERT_EQ(c.min_genesis_active_validator_count, 5);
   ASSERT_EQ(c.min_per_epoch_churn_limit, 1 * c.min_activation_balance);
   ASSERT_EQ(c.max_per_epoch_activation_exit_churn_limit, 2 * c.min_activation_balance);
   // a full stake is 32 increments, as in Ethereum, and so are the other amounts as many as there
   ASSERT_EQ(c.min_activation_balance / c.effective_balance_increment, 32);
-  ASSERT_EQ(c.max_effective_balance / c.effective_balance_increment, 320);
+  ASSERT_EQ(c.max_effective_balance / c.effective_balance_increment, 32);
   ASSERT_EQ(c.ejection_balance / c.effective_balance_increment, 16);
   // what Ethereum means as hours and days stays so: 27 hours 18 minutes, 36 days 10 hours
   ASSERT_EQ(c.min_validator_withdrawability_delay * c.seconds_per_epoch(), 256 * 384);
@@ -789,7 +810,8 @@ TEST(pos_types, bitlist)
 //---------------------------------------------------------------------------
 TEST(pos_state, genesis)
 {
-  simulation sim(24);
+  // (rules with a range of deposit amounts: what a start makes of deposits of every kind)
+  simulation sim(24, true, ranged_stakes(pos::test_config()));
   const pos::config &c = sim.c;
   std::vector<pos::deposit> deposits;
   for (size_t i = 0; i < 16; ++i)
@@ -975,11 +997,12 @@ TEST(pos_state, mainnet_rules_the_first_payout_comes_after_a_day)
   }
 }
 
-// The rules of the main network with one validator at the largest stake (100 coins, ten times a
-// full stake) among ten with a full stake: it holds half of all stake, and the amounts stay exact.
+// The numbers of the main network, with a range of stakes in place of its one stake size: one
+// validator at the largest stake (100 coins, ten times a full stake) among ten with a full stake.
+// It holds half of all stake, and the amounts stay exact.
 TEST(pos_state, mainnet_rules_with_a_validator_at_the_largest_stake)
 {
-  simulation sim(11, true, pos::mainnet_config());
+  simulation sim(11, true, ranged_stakes(pos::mainnet_config()));
   const pos::config &c = sim.c;
   const uint64_t small = c.min_activation_balance, large = c.max_effective_balance;
   ASSERT_EQ(large, UINT64_C(100000000));
@@ -1520,7 +1543,8 @@ TEST(pos_state, deposits_become_validators_and_add_to_stakes)
 {
   // (without the network tax, so that a balance is what was deposited: what the tax takes from a deposit that
   // waits and from a stake is in a_deposit_pays_the_network_tax_for_the_time_that_it_waits)
-  simulation sim(20, true, untaxed(pos::test_config()));
+  // (and with a range of deposit amounts; under one stake size: every_validator_has_one_stake)
+  simulation sim(20, true, untaxed(ranged_stakes(pos::test_config())));
   const pos::config &c = sim.c;
   sim.start(16, c.min_activation_balance);
   const uint64_t stake = c.min_activation_balance;
@@ -1629,7 +1653,7 @@ TEST(pos_state, deposits_become_validators_and_add_to_stakes)
 
 TEST(pos_state, a_stake_above_the_largest_is_paid_back)
 {
-  simulation sim(16);
+  simulation sim(16, true, ranged_stakes(pos::test_config()));
   const pos::config &c = sim.c;
   std::vector<pos::deposit> deposits;
   for (size_t i = 0; i < 15; ++i)
@@ -1658,6 +1682,85 @@ TEST(pos_state, a_stake_above_the_largest_is_paid_back)
   for (const auto &e: proposed)
     if (e.first != 15)
       ASSERT_GT(proposed[15], 3 * e.second) << e.first;
+}
+
+// The rules of the public networks: one stake size. No other amount can be listed as a deposit, and a
+// second deposit to a validator does not lift its stake: the block that counts it in pays it back.
+TEST(pos_state, every_validator_has_one_stake)
+{
+  for (const pos::config &rules: {untaxed(pos::test_config()), untaxed(pos::mainnet_config())})
+  {
+    simulation sim(20, false, rules);
+    const pos::config &c = sim.c;
+    const uint64_t stake = c.min_activation_balance;
+    ASSERT_EQ(c.min_deposit_amount, stake);
+    ASSERT_EQ(c.max_deposit_amount, stake);
+    ASSERT_EQ(c.max_effective_balance, stake);
+    sim.start(16, stake);
+    for (size_t i = 0; i < 16; ++i)
+    {
+      ASSERT_EQ(sim.head.validators()[i].staked, stake) << i;
+      ASSERT_EQ(sim.head.validators()[i].effective_balance, stake) << i;
+    }
+    ASSERT_TRUE(sim.run_to_slot(4)) << sim.err;
+
+    // no block can list a deposit of another amount, for a new validator or for one that there is
+    for (const uint64_t amount: {(uint64_t)1, stake / 10, stake / 2, stake - 1, stake + 1, stake + c.effective_balance_increment, 2 * stake, 10 * stake, std::numeric_limits<uint64_t>::max()})
+      for (const size_t key: {(size_t)16, (size_t)3})
+      {
+        pos::block_body other;
+        other.deposits.push_back(sim.make_deposit(key, amount));
+        sim_block bad;
+        ASSERT_FALSE(sim.make_block(sim.head, sim.slot + 1, other, bad)) << amount << " for " << key;
+        // (and not behind a deposit that is one)
+        other.deposits.insert(other.deposits.begin(), sim.make_deposit(17, stake));
+        ASSERT_FALSE(sim.make_block(sim.head, sim.slot + 1, other, bad)) << amount << " for " << key;
+      }
+
+    // in the block of slot 5: a new validator, and a second stake for validator 3
+    pos::block_body body;
+    body.deposits.push_back(sim.make_deposit(16, stake));
+    body.deposits.push_back(sim.make_deposit(3, stake));
+    ASSERT_TRUE(sim.step(everyone, body)) << sim.err;
+    ASSERT_EQ(sim.head.pending_deposits.size(), 2);
+    const uint64_t supply = sim.head.genesis_supply;
+
+    // the new validator comes into the registry with one stake, and gets its first epoch
+    const auto registered = [&sim]() { return sim.head.validators().size() == 17; };
+    while (!registered() && sim.epoch() < 12)
+      ASSERT_TRUE(sim.step()) << sim.err;
+    ASSERT_TRUE(registered());
+    ASSERT_EQ(sim.head.validators()[16].pubkey, sim.pks[16]);
+    ASSERT_EQ(sim.head.validators()[16].staked, stake);
+    ASSERT_EQ(sim.head.validators()[16].effective_balance, stake);
+    ASSERT_EQ(sim.head.balances[16], stake);
+
+    // the second stake of validator 3: its turn comes an epoch later. The epoch counts it in, and the first
+    // block of the epoch pays out what is above the one stake, which is all of it.
+    const uint64_t before = sim.withdrawn.count(3) ? sim.withdrawn[3] : 0;
+    while (!sim.head.pending_deposits.empty() && sim.epoch() < 14)
+      ASSERT_TRUE(sim.step()) << sim.err;
+    ASSERT_TRUE(sim.head.pending_deposits.empty());
+    ASSERT_EQ(sim.head.validators()[3].staked, stake);
+    ASSERT_EQ(sim.head.validators()[3].effective_balance, stake);
+    ASSERT_GE(sim.withdrawn[3], before + stake);
+    ASSERT_LT(sim.head.balances[3], stake + c.min_partial_withdrawal + c.effective_balance_increment);
+    // it counts and earns as every other validator
+    ASSERT_EQ(pos::get_base_reward(sim.head, 3, c), pos::get_base_reward(sim.head, 4, c));
+    ASSERT_EQ(pos::get_base_reward(sim.head, 3, c), base_reward(c, stake));
+
+    // the new validator becomes active, and every active validator counts the same
+    const uint64_t first_epoch_seen = sim.epoch();
+    while (!sim.head.validators()[16].is_active(sim.epoch()) && sim.epoch() < first_epoch_seen + 12)
+      ASSERT_TRUE(sim.step()) << sim.err;
+    ASSERT_TRUE(sim.head.validators()[16].is_active(sim.epoch()));
+    ASSERT_EQ(pos::get_active_validator_indices(sim.head, sim.epoch()).size(), 17);
+    ASSERT_EQ(pos::get_total_active_balance(sim.head, c), 17 * stake);
+    for (size_t i = 0; i < 17; ++i)
+      ASSERT_EQ(sim.head.validators()[i].effective_balance, stake) << i;
+    // no coin was made or lost by the two deposits (deposits are coins of the chain that move in)
+    ASSERT_EQ(sim.head.genesis_supply, supply);
+  }
 }
 
 TEST(pos_state, a_validator_leaves_and_gets_its_coins_back)
@@ -1829,7 +1932,8 @@ TEST(pos_state, many_validators_leave_through_a_queue)
 
 TEST(pos_state, every_balance_pays_the_network_tax_of_an_epoch)
 {
-  for (const pos::config &c: {pos::mainnet_config(), pos::test_config()})
+  // (with a range of deposit amounts, for balances of every size)
+  for (const pos::config &c: {ranged_stakes(pos::mainnet_config()), ranged_stakes(pos::test_config())})
   {
     ASSERT_EQ(c.tax_rate_per_trillion, 3359);
     ASSERT_EQ(c.seconds_per_epoch(), 32);
@@ -1922,7 +2026,7 @@ TEST(pos_state, every_balance_pays_the_network_tax_of_an_epoch)
 // left, as of coins in a wallet.
 TEST(pos_state, a_stake_that_earns_nothing_loses_a_tenth_in_a_year)
 {
-  const pos::config c = pos::mainnet_config();
+  const pos::config c = ranged_stakes(pos::mainnet_config());
   const uint64_t d = c.fraction_denominator();
   simulation sim(2, false, c);
   std::vector<pos::deposit> deposits;
@@ -2084,12 +2188,13 @@ TEST(pos_state, rewards_are_counted_exactly_under_penalties_and_the_tax)
   ASSERT_GT(tax_owed(sim.head, c) + u128(sim.stake_tax_paid) * c.fraction_denominator(), 0);
 }
 
-// The rules of the main network: the tax of the 5 validators that it starts with is paid out once
-// it has gathered to 0.05 coins, as a validator's rewards are. With stakes of 100 coins that takes
-// a little more than eight hours. No signatures here: the run is that long.
+// The numbers of the main network: the tax of the 5 validators that it starts with is paid out once
+// it has gathered to 0.05 coins, as a validator's rewards are. With stakes of 100 coins (a range of
+// stakes in place of the one stake size, which makes the run ten times shorter) that takes a little
+// more than eight hours. No signatures here: the run is that long.
 TEST(pos_state, mainnet_rules_the_tax_on_the_stakes_is_paid_out_from_a_twentieth_of_a_coin)
 {
-  simulation sim(5, false, pos::mainnet_config());
+  simulation sim(5, false, ranged_stakes(pos::mainnet_config()));
   const pos::config &c = sim.c;
   const uint64_t d = c.fraction_denominator();
   const uint64_t stake = c.max_effective_balance;
@@ -2133,7 +2238,7 @@ TEST(pos_state, mainnet_rules_the_tax_on_the_stakes_is_paid_out_from_a_twentieth
 
 TEST(pos_state, a_deposit_pays_the_network_tax_for_the_time_that_it_waits)
 {
-  simulation sim(20);
+  simulation sim(20, true, ranged_stakes(pos::test_config()));
   const pos::config &c = sim.c;
   const uint64_t d = c.fraction_denominator();
   sim.start(16, c.min_activation_balance);
@@ -3052,7 +3157,7 @@ TEST(pos_types, copies_of_a_shared_queue_share_their_entries)
 
 TEST(pos_state, copies_of_a_state_share_the_deposits_that_wait)
 {
-  simulation sim(16);
+  simulation sim(16, true, ranged_stakes(pos::test_config()));
   const pos::config &c = sim.c;
   sim.start(16, c.min_activation_balance);
   ASSERT_TRUE(sim.run_to_slot(2)) << sim.err;

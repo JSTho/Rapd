@@ -599,7 +599,7 @@ namespace cryptonote
         const bool ok = bc.with_pos([&](const pos_chain &p) {
           if (!p.started())
             return false;
-          genesis_time = p.anchor().timestamp;
+          genesis_time = p.anchor().genesis_time;
           seconds_per_slot = p.config().seconds_per_slot;
           attestation_due_bps = p.config().attestation_due_bps;
           clock_disparity_ms = p.config().maximum_clock_disparity_ms;

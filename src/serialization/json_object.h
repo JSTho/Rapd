@@ -292,6 +292,12 @@ void fromJsonValue(const rapidjson::Value& val, rct::Bulletproof& p);
 void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::boroSig& sig);
 void fromJsonValue(const rapidjson::Value& val, rct::boroSig& sig);
 
+void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::BulletproofPlus& p);
+void fromJsonValue(const rapidjson::Value& val, rct::BulletproofPlus& p);
+
+void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::taxSig& sig);
+void fromJsonValue(const rapidjson::Value& val, rct::taxSig& sig);
+
 void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::mgSig& sig);
 void fromJsonValue(const rapidjson::Value& val, rct::mgSig& sig);
 

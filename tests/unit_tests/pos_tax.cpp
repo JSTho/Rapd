@@ -147,7 +147,7 @@ namespace
     crypto::secret_key scalar;
     crypto::derivation_to_scalar(derivation, n, scalar);
     rct::ecdhTuple ecdh = tx.rct_signatures.ecdhInfo[n];
-    rct::ecdhDecode(ecdh, rct::sk2rct(scalar));
+    rct::ecdhDecode(ecdh, rct::sk2rct(scalar), tx.rct_signatures.type == rct::RCTTypeTax);
     return rct::h2d(amount, ecdh.amount) && rct::commit(amount, ecdh.mask) == tx.rct_signatures.outPk[n].mask;
   }
 

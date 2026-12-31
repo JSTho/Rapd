@@ -48,8 +48,13 @@
 //  - a slot lasts one second (Ethereum: 12), an epoch still has 32 slots. Ethereum's waiting times
 //    that are meant as hours or days are kept in hours and days, which makes them 12 times as
 //    many epochs;
-//  - the coin amounts: a full stake is 10 coins where Ethereum has 32 ETH, the smallest deposit
-//    1 coin, the largest stake 100 coins, and a validator is made to leave at 5 coins;
+//  - the coin amounts: every validator has the same stake, 10 coins, where Ethereum has stakes from
+//    32 to 2048 ETH. A deposit is that amount exactly, so that the amounts on the chain say nothing
+//    about who stakes, and a validator is made to leave at 5 coins;
+//  - the start. On a public network the program names the height of the first proof of stake
+//    block, the block before it, the time of slot 0 and the first validators (start_height below,
+//    pos_chain.h), where Ethereum counted deposits on its old chain. A test chain can still start
+//    that way (deposit_start_height);
 //  - one committee per slot. Ethereum splits the validators of a slot into up to 64 committees to
 //    spread the load of its gossip network, which Rapd does not have;
 //  - the network tax (pos_tax.h). Coins at stake pay it as coins in wallets do: at the end of
@@ -124,12 +129,17 @@ namespace pos
     uint64_t epochs_per_historical_vector;          // RANDAO mixes kept
     uint64_t slots_per_historical_root;             // block roots kept
 
-    // start of proof of stake
-    uint64_t deposit_start_height;                  // deposits count from this block height on; 0: proof of stake is off
+    // start of proof of stake, in one of two ways (both 0: proof of stake is off)
+    uint64_t start_height;                          // the height of the first proof of stake block, which the validators
+                                                    // that the network's settings name make (pos_chain::set_start)
+    uint64_t genesis_time;                          // with start_height: the second (Unix time) at which slot 0 starts
+    uint64_t deposit_start_height;                  // test chains: deposits in blocks of the old kind count from this
+                                                    // height on, and proof of stake starts once enough validators have a stake
     uint64_t min_genesis_active_validator_count;
 
     // amounts, in atomic units
     uint64_t min_deposit_amount;
+    uint64_t max_deposit_amount;                    // a payment to the stake address of more is no deposit either
     uint64_t min_activation_balance;
     uint64_t max_effective_balance;
     uint64_t effective_balance_increment;
@@ -182,6 +192,10 @@ namespace pos
     // millionth, and how many slots after the slot that a transaction counts its tax to it may be in a block
     uint64_t tax_rate_per_trillion;
     uint64_t tax_window_slots;
+    // coin-age rule (pos::claim_needed): the transactions of a block up to this weight, in bytes, need no claim; after
+    // it a transaction needs a claim of a unit per 1024 bytes of its weight, doubled every claim_step_weight bytes
+    uint64_t claim_free_weight;
+    uint64_t claim_step_weight;
 
     uint64_t seconds_per_epoch() const { return seconds_per_slot * slots_per_epoch; }
     // The unit of state::balance_fractions: the base reward of an epoch is a whole number of these,
@@ -190,10 +204,14 @@ namespace pos
     uint64_t epoch_at_slot(uint64_t slot) const { return slot / slots_per_epoch; }
     uint64_t start_slot_at_epoch(uint64_t epoch) const { return epoch * slots_per_epoch; }
     uint64_t activation_exit_epoch(uint64_t epoch) const { return epoch + 1 + max_seed_lookahead; }
-    bool enabled() const { return deposit_start_height != 0; }
+    bool enabled() const { return start_height != 0 || deposit_start_height != 0; }
+    // whether the network's settings name the start (and not the deposits on the old chain)
+    bool named_start() const { return start_height != 0; }
+    // the lowest height that a proof of stake block can have
+    uint64_t first_pos_height() const { return start_height != 0 ? start_height : deposit_start_height + 1; }
   };
 
-  // Ethereum's values for a 1 second slot and Rapd's stakes (a full stake of 10 coins).
+  // Ethereum's values for a 1 second slot and Rapd's stake (10 coins for every validator).
   config mainnet_config();
   // Small numbers and short times for test chains (regtest), after the "minimal" preset of the specification.
   config test_config();

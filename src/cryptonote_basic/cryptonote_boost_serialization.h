@@ -243,6 +243,30 @@ namespace boost
   }
 
   template <class Archive>
+  inline void serialize(Archive &a, rct::BulletproofPlus &x, const boost::serialization::version_type ver)
+  {
+    a & x.V;
+    a & x.A;
+    a & x.A1;
+    a & x.B;
+    a & x.r1;
+    a & x.s1;
+    a & x.d1;
+    a & x.L;
+    a & x.R;
+  }
+
+  template <class Archive>
+  inline void serialize(Archive &a, rct::taxSig &x, const boost::serialization::version_type ver)
+  {
+    a & x.s;
+    a & x.c1;
+    // a & x.I; // not serialized, we can recover it from the tx vin
+    a & x.D;
+    a & x.E;
+  }
+
+  template <class Archive>
   inline void serialize(Archive &a, rct::boroSig &x, const boost::serialization::version_type ver)
   {
     a & x.s0;
@@ -319,7 +343,14 @@ namespace boost
     serializeOutPk(a, x.outPk, ver);
     a & x.txnFee;
     if (x.type == rct::RCTTypeTax)
+    {
       a & x.taxSlot;
+      // (version 1: the coin-age claim)
+      if (ver >= 1)
+        a & x.taxClaim;
+      else if (!typename Archive::is_saving())
+        x.taxClaim = 0;
+    }
   }
 
   template <class Archive>
@@ -336,6 +367,11 @@ namespace boost
       return;
     a & x.scaledOuts;
     a & x.taxRemainder;
+    // (version 2: the Bulletproof+ and the ring signatures of a tax signature)
+    if (ver < 2)
+      return;
+    a & x.bulletproofs_plus;
+    a & x.taxSigs;
   }
 
   template <class Archive>
@@ -354,7 +390,14 @@ namespace boost
     serializeOutPk(a, x.outPk, ver);
     a & x.txnFee;
     if (x.type == rct::RCTTypeTax)
+    {
       a & x.taxSlot;
+      // (version 1: the coin-age claim and the parts of a tax signature since it is a CLSAG with a Bulletproof+)
+      if (ver >= 1)
+        a & x.taxClaim;
+      else if (!typename Archive::is_saving())
+        x.taxClaim = 0;
+    }
     //--------------
     a & x.p.rangeSigs;
     if (x.p.rangeSigs.empty())
@@ -366,6 +409,11 @@ namespace boost
     {
       a & x.p.scaledOuts;
       a & x.p.taxRemainder;
+      if (ver >= 1)
+      {
+        a & x.p.bulletproofs_plus;
+        a & x.p.taxSigs;
+      }
     }
   }
 }
@@ -373,5 +421,8 @@ namespace boost
 
 //}
 
-// (version 1: the parts of a tax signature)
-BOOST_CLASS_VERSION(rct::rctSigPrunable, 1)
+// (version 1: the parts of a tax signature; 2: its Bulletproof+ and ring signatures in CLSAG form)
+BOOST_CLASS_VERSION(rct::rctSigPrunable, 2)
+// (version 1: the coin-age claim of a tax signature)
+BOOST_CLASS_VERSION(rct::rctSigBase, 1)
+BOOST_CLASS_VERSION(rct::rctSig, 1)

@@ -123,9 +123,27 @@ TEST(device, ecdh)
   tuple.amount = rct::skGen();
   tuple.senderPk = rct::pkGen();
   tuple2 = tuple;
-  dev.ecdhEncode(tuple, key);
-  dev.ecdhDecode(tuple, key);
+  dev.ecdhEncode(tuple, key, false);
+  dev.ecdhDecode(tuple, key, false);
   ASSERT_EQ(tuple2.mask, tuple.mask);
   ASSERT_EQ(tuple2.amount, tuple.amount);
   ASSERT_EQ(tuple2.senderPk, tuple.senderPk);
+}
+
+// 8-byte amounts (the tax transactions): the mask is made from the amount key, not sent
+TEST(device, ecdh_short_amount)
+{
+  hw::core::device_default dev;
+  rct::ecdhTuple tuple;
+  const rct::key key = rct::skGen();
+  tuple.mask = rct::skGen();
+  tuple.amount = rct::d2h(1234567890123ull);
+  dev.ecdhEncode(tuple, key, true);
+  ASSERT_EQ(tuple.mask, rct::zero());
+  for (size_t i = 8; i < 32; ++i)
+    ASSERT_EQ(tuple.amount.bytes[i], 0);
+  dev.ecdhDecode(tuple, key, true);
+  ASSERT_EQ(tuple.mask, dev.genCommitmentMask(key));
+  ASSERT_EQ(tuple.mask, rct::genCommitmentMask(key));
+  ASSERT_EQ(tuple.amount, rct::d2h(1234567890123ull));
 }

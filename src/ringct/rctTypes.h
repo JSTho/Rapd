@@ -220,10 +220,67 @@ namespace rct {
       END_SERIALIZE()
     };
 
+    struct BulletproofPlus
+    {
+      rct::keyV V;
+      rct::key A, A1, B;
+      rct::key r1, s1, d1;
+      rct::keyV L, R;
+
+      BulletproofPlus(): V(), A(), A1(), B(), r1(), s1(), d1(), L(), R() {}
+      BulletproofPlus(const rct::key &V, const rct::key &A, const rct::key &A1, const rct::key &B, const rct::key &r1, const rct::key &s1, const rct::key &d1, const rct::keyV &L, const rct::keyV &R):
+        V({V}), A(A), A1(A1), B(B), r1(r1), s1(s1), d1(d1), L(L), R(R) {}
+      BulletproofPlus(const rct::keyV &V, const rct::key &A, const rct::key &A1, const rct::key &B, const rct::key &r1, const rct::key &s1, const rct::key &d1, const rct::keyV &L, const rct::keyV &R):
+        V(V), A(A), A1(A1), B(B), r1(r1), s1(s1), d1(d1), L(L), R(R) {}
+
+      bool operator==(const BulletproofPlus &other) const { return V == other.V && A == other.A && A1 == other.A1 && B == other.B && r1 == other.r1 && s1 == other.s1 && d1 == other.d1 && L == other.L && R == other.R; }
+
+      BEGIN_SERIALIZE_OBJECT()
+        // Commitments aren't saved, they're restored via outPk
+        // FIELD(V)
+        FIELD(A)
+        FIELD(A1)
+        FIELD(B)
+        FIELD(r1)
+        FIELD(s1)
+        FIELD(d1)
+        FIELD(L)
+        FIELD(R)
+
+        if (L.empty() || L.size() != R.size())
+          return false;
+      END_SERIALIZE()
+    };
+
     size_t n_bulletproof_amounts(const Bulletproof &proof);
     size_t n_bulletproof_max_amounts(const Bulletproof &proof);
     size_t n_bulletproof_amounts(const std::vector<Bulletproof> &proofs);
     size_t n_bulletproof_max_amounts(const std::vector<Bulletproof> &proofs);
+
+    size_t n_bulletproof_plus_amounts(const BulletproofPlus &proof);
+    size_t n_bulletproof_plus_max_amounts(const BulletproofPlus &proof);
+    size_t n_bulletproof_plus_amounts(const std::vector<BulletproofPlus> &proofs);
+    size_t n_bulletproof_plus_max_amounts(const std::vector<BulletproofPlus> &proofs);
+
+    // The ring signature of an input of a tax transaction (RCTTypeTax): CLSAG (Goodell, Noether and
+    // RandomRun, https://eprint.iacr.org/2019/654) with three keys per ring member, see genRctTax.
+    struct taxSig
+    {
+        keyV s; // scalars, one per ring member
+        key c1;
+
+        key I; // the input's key image (not serialized: the input holds it)
+        key D; // the image of the commitment key, times 1/8
+        key E; // the image of the tax key, times 1/8
+
+        BEGIN_SERIALIZE_OBJECT()
+            FIELD(s)
+            FIELD(c1)
+            // FIELD(I) - not serialized, it can be reconstructed
+            FIELD(D)
+            FIELD(E)
+        END_SERIALIZE()
+    };
 
     //A container to hold all signatures necessary for RingCT
     // rangeSigs holds all the rangeproof data of a transaction
@@ -238,11 +295,16 @@ namespace rct {
       RCTTypeSimple = 2,
       RCTTypeBulletproof = 3,
       // The payments of proof of stake blocks: no fee, and the network tax of every input goes to the
-      // mother wallet in the last output. Each ring signature has a third row that proves the tax of
-      // the real input; see genRctTax.
+      // mother wallet in the last output. Each input's ring signature (CLSAG form) has a third key per
+      // ring member that proves the tax of the real input; one Bulletproof+ proves the outputs, the
+      // remainder of the tax and the coin-age claim; amounts are encrypted in 8 bytes. See genRctTax.
       RCTTypeTax = 4,
     };
     enum RangeProofType { RangeProofBorromean, RangeProofBulletproof, RangeProofMultiOutputBulletproof, RangeProofPaddedBulletproof };
+    // the largest coin-age claim of a tax transaction (rctSigBase::taxClaim): "at least 2^63 atomic units"
+    static const uint8_t TAX_CLAIM_MAX = 64;
+    // the amount that a coin-age claim says the tax output holds at least
+    inline xmr_amount tax_claim_amount(uint8_t claim) { return claim == 0 || claim > TAX_CLAIM_MAX ? 0 : (xmr_amount)1 << (claim - 1); }
     struct rctSigBase {
         uint8_t type;
         key message;
@@ -253,12 +315,15 @@ namespace rct {
         ctkeyV outPk;
         xmr_amount txnFee; // contains b
         uint64_t taxSlot; // RCTTypeTax: the slot to which the age of the inputs is counted
+        // RCTTypeTax: the coin-age claim, 0 for none, k from 1 to 64 for "the tax output holds at least
+        // 2^(k-1) atomic units" (the range proof shows it, see genRctTax and tax_claim_amount)
+        uint8_t taxClaim;
         // RCTTypeTax: the tax factor of every ring member, by input (not serialized: the verifier works
         // it out from the chain, as the ring members themselves), see genRctTax
         std::vector<keyV> taxFactors;
 
         rctSigBase() :
-          type(RCTTypeNull), message{}, mixRing{}, pseudoOuts{}, ecdhInfo{}, outPk{}, txnFee(0), taxSlot(0)
+          type(RCTTypeNull), message{}, mixRing{}, pseudoOuts{}, ecdhInfo{}, outPk{}, txnFee(0), taxSlot(0), taxClaim(0)
         {}
 
         template<bool W, template <bool> class Archive>
@@ -271,7 +336,12 @@ namespace rct {
             return false;
           VARINT_FIELD(txnFee)
           if (type == RCTTypeTax)
+          {
             VARINT_FIELD(taxSlot)
+            FIELD(taxClaim)
+            if (taxClaim > TAX_CLAIM_MAX)
+              return false;
+          }
           // inputs/outputs not saved, only here for serialization help
           // FIELD(message) - not serialized, it can be reconstructed
           // FIELD(mixRing) - not serialized, it can be reconstructed
@@ -293,12 +363,34 @@ namespace rct {
 
           ar.tag("ecdhInfo");
           ar.begin_array();
-          PREPARE_CUSTOM_VECTOR_SERIALIZATION(outputs, ecdhInfo, sizeof(key) * 2); // mask and amount
+          // a tax transaction keeps 8 bytes of the amount and no mask: the mask comes from the amount key
+          const bool compressed_ecdh = type == RCTTypeTax;
+          const std::size_t min_size = compressed_ecdh ? sizeof(crypto::hash8) : sizeof(key) * 2;
+          PREPARE_CUSTOM_VECTOR_SERIALIZATION(outputs, ecdhInfo, min_size);
           if (ecdhInfo.size() != outputs)
             return false;
           for (size_t i = 0; i < outputs; ++i)
           {
-            FIELDS(ecdhInfo[i])
+            if (compressed_ecdh)
+            {
+              ar.begin_object();
+              crypto::hash8 trunc_amount; // placeholder variable needed to maintain "strict aliasing"
+              if (!typename Archive<W>::is_saving()) // loading
+                memset(ecdhInfo[i].amount.bytes, 0, sizeof(ecdhInfo[i].amount.bytes));
+              else // saving
+                memcpy(trunc_amount.data, ecdhInfo[i].amount.bytes, sizeof(trunc_amount));
+              FIELD_N("amount", trunc_amount);
+              if (!typename Archive<W>::is_saving()) // loading
+              {
+                memcpy(ecdhInfo[i].amount.bytes, trunc_amount.data, sizeof(trunc_amount));
+                memset(ecdhInfo[i].mask.bytes, 0, sizeof(ecdhInfo[i].mask.bytes));
+              }
+              ar.end_object();
+            }
+            else
+            {
+              FIELDS(ecdhInfo[i])
+            }
             if (outputs - i > 1)
               ar.delimit_array();
           }
@@ -328,13 +420,18 @@ namespace rct {
           FIELD(outPk)
           VARINT_FIELD(txnFee)
           if (type == RCTTypeTax)
+          {
             VARINT_FIELD(taxSlot)
+            FIELD(taxClaim)
+          }
         END_SERIALIZE()
     };
     struct rctSigPrunable {
         std::vector<rangeSig> rangeSigs;
         std::vector<Bulletproof> bulletproofs;
+        std::vector<BulletproofPlus> bulletproofs_plus; // RCTTypeTax
         std::vector<mgSig> MGs; // simple rct has N, full has 1
+        std::vector<taxSig> taxSigs; // RCTTypeTax: one per input
         keyV pseudoOuts; //C - for simple rct
         // RCTTypeTax: for each input, a commitment to its amount times its tax factor, and for the
         // transaction one to the remainder of their sum below 2^64 (see genRctTax). Both times 1/8, as
@@ -355,7 +452,9 @@ namespace rct {
             return ar.good();
           if (type != RCTTypeFull && type != RCTTypeSimple && type != RCTTypeBulletproof && type != RCTTypeTax)
             return false;
-          if (type == RCTTypeBulletproof || type == RCTTypeTax)
+          if (type == RCTTypeTax)
+            return serialize_tax_prunable(ar, inputs, outputs, mixin);
+          if (type == RCTTypeBulletproof)
           {
             uint32_t nbp = bulletproofs.size();
             FIELD(nbp)
@@ -370,8 +469,7 @@ namespace rct {
               if (nbp - i > 1)
                 ar.delimit_array();
             }
-            // (a tax transaction proves one more amount: the remainder)
-            if (n_bulletproof_max_amounts(bulletproofs) < outputs + (type == RCTTypeTax ? 1 : 0))
+            if (n_bulletproof_max_amounts(bulletproofs) < outputs)
               return false;
             ar.end_array();
           }
@@ -395,7 +493,7 @@ namespace rct {
           ar.begin_array();
           // we keep a byte for size of MGs, because we don't know whether this is
           // a simple or full rct signature, and it's starting to annoy the hell out of me
-          size_t mg_elements = (type == RCTTypeSimple || type == RCTTypeBulletproof || type == RCTTypeTax) ? inputs : 1;
+          size_t mg_elements = (type == RCTTypeSimple || type == RCTTypeBulletproof) ? inputs : 1;
 
           // Each MGs has `cc` (`key`) AND at least 1 MGs[i].ss which has at least 1 `key`
           PREPARE_CUSTOM_VECTOR_SERIALIZATION(mg_elements, MGs, sizeof(key) * 2);
@@ -417,8 +515,7 @@ namespace rct {
             for (size_t j = 0; j < mixin + 1; ++j)
             {
               ar.begin_array();
-              // (the third row of a tax signature proves the tax)
-              size_t mg_ss2_elements = type == RCTTypeTax ? 3 : ((type == RCTTypeSimple || type == RCTTypeBulletproof) ? 1 : inputs) + 1;
+              size_t mg_ss2_elements = ((type == RCTTypeSimple || type == RCTTypeBulletproof) ? 1 : inputs) + 1;
               PREPARE_CUSTOM_VECTOR_SERIALIZATION(mg_ss2_elements, MGs[i].ss[j], sizeof(key));
               if (MGs[i].ss[j].size() != mg_ss2_elements)
                 return false;
@@ -444,7 +541,7 @@ namespace rct {
                ar.delimit_array();
           }
           ar.end_array();
-          if (type == RCTTypeBulletproof || type == RCTTypeTax)
+          if (type == RCTTypeBulletproof)
           {
             ar.tag("pseudoOuts");
             ar.begin_array();
@@ -459,30 +556,106 @@ namespace rct {
             }
             ar.end_array();
           }
-          if (type == RCTTypeTax)
+          return ar.good();
+        }
+
+        // RCTTypeTax: one Bulletproof+ for the outputs and the remainder, a ring signature per input,
+        // the pseudo outputs, the commitments to the scaled amounts, the remainder
+        template<bool W, template <bool> class Archive>
+        bool serialize_tax_prunable(Archive<W> &ar, size_t inputs, size_t outputs, size_t mixin)
+        {
+          uint32_t nbp = bulletproofs_plus.size();
+          VARINT_FIELD(nbp)
+          ar.tag("bpp");
+          ar.begin_array();
+          if (nbp > outputs)
+            return false;
+          PREPARE_CUSTOM_VECTOR_SERIALIZATION(nbp, bulletproofs_plus, sizeof(key) * 6);
+          for (size_t i = 0; i < nbp; ++i)
           {
-            ar.tag("scaledOuts");
+            FIELDS(bulletproofs_plus[i])
+            if (nbp - i > 1)
+              ar.delimit_array();
+          }
+          // (a tax transaction proves one more amount: the remainder)
+          if (n_bulletproof_plus_max_amounts(bulletproofs_plus) < outputs + 1)
+            return false;
+          ar.end_array();
+
+          ar.tag("taxSigs");
+          ar.begin_array();
+          PREPARE_CUSTOM_VECTOR_SERIALIZATION(inputs, taxSigs, sizeof(key) * 4);
+          if (taxSigs.size() != inputs)
+            return false;
+          for (size_t i = 0; i < inputs; ++i)
+          {
+            // the contents directly, without the sizes, which the reader knows
+            ar.begin_object();
+            ar.tag("s");
             ar.begin_array();
-            PREPARE_CUSTOM_VECTOR_SERIALIZATION(inputs, scaledOuts, sizeof(key));
-            if (scaledOuts.size() != inputs)
+            PREPARE_CUSTOM_VECTOR_SERIALIZATION(mixin + 1, taxSigs[i].s, sizeof(key));
+            if (taxSigs[i].s.size() != mixin + 1)
               return false;
-            for (size_t i = 0; i < inputs; ++i)
+            for (size_t j = 0; j <= mixin; ++j)
             {
-              FIELDS(scaledOuts[i])
-              if (inputs - i > 1)
+              FIELDS(taxSigs[i].s[j])
+              if (mixin + 1 - j > 1)
                 ar.delimit_array();
             }
             ar.end_array();
-            FIELD(taxRemainder)
+
+            ar.tag("c1");
+            FIELDS(taxSigs[i].c1)
+            // taxSigs[i].I not saved, it can be reconstructed
+            ar.tag("D");
+            FIELDS(taxSigs[i].D)
+            ar.tag("E");
+            FIELDS(taxSigs[i].E)
+            ar.end_object();
+
+            if (inputs - i > 1)
+               ar.delimit_array();
           }
+          ar.end_array();
+
+          ar.tag("pseudoOuts");
+          ar.begin_array();
+          PREPARE_CUSTOM_VECTOR_SERIALIZATION(inputs, pseudoOuts, sizeof(key));
+          if (pseudoOuts.size() != inputs)
+            return false;
+          for (size_t i = 0; i < inputs; ++i)
+          {
+            FIELDS(pseudoOuts[i])
+            if (inputs - i > 1)
+              ar.delimit_array();
+          }
+          ar.end_array();
+
+          ar.tag("scaledOuts");
+          ar.begin_array();
+          PREPARE_CUSTOM_VECTOR_SERIALIZATION(inputs, scaledOuts, sizeof(key));
+          if (scaledOuts.size() != inputs)
+            return false;
+          for (size_t i = 0; i < inputs; ++i)
+          {
+            FIELDS(scaledOuts[i])
+            if (inputs - i > 1)
+              ar.delimit_array();
+          }
+          ar.end_array();
+          FIELD(taxRemainder)
           return ar.good();
         }
 
         BEGIN_SERIALIZE_OBJECT()
           FIELD(rangeSigs)
           FIELD(bulletproofs)
+          FIELD(bulletproofs_plus)
           FIELD(MGs)
+          FIELD(taxSigs)
           FIELD(pseudoOuts)
+          FIELD(scaledOuts)
+          FIELD(taxRemainder)
         END_SERIALIZE()
     };
     struct rctSig: public rctSigBase {
@@ -603,6 +776,7 @@ namespace rct {
 
     bool is_rct_simple(int type);
     bool is_rct_bulletproof(int type);
+    bool is_rct_bulletproof_plus(int type);
     bool is_rct_borromean(int type);
 
     static inline const rct::key &pk2rct(const crypto::public_key &pk) { return (const rct::key&)pk; }
@@ -656,6 +830,8 @@ VARIANT_TAG(debug_archive, rct::rangeSig, "rct::rangeSig");
 VARIANT_TAG(debug_archive, rct::boroSig, "rct::boroSig");
 VARIANT_TAG(debug_archive, rct::rctSig, "rct::rctSig");
 VARIANT_TAG(debug_archive, rct::Bulletproof, "rct::bulletproof");
+VARIANT_TAG(debug_archive, rct::BulletproofPlus, "rct::bulletproof_plus");
+VARIANT_TAG(debug_archive, rct::taxSig, "rct::taxSig");
 VARIANT_TAG(debug_archive, rct::multisig_kLRki, "rct::multisig_kLRki");
 VARIANT_TAG(debug_archive, rct::multisig_out, "rct::multisig_out");
 
@@ -674,6 +850,8 @@ VARIANT_TAG(binary_archive, rct::rctSig, 0x9b);
 VARIANT_TAG(binary_archive, rct::Bulletproof, 0x9c);
 VARIANT_TAG(binary_archive, rct::multisig_kLRki, 0x9d);
 VARIANT_TAG(binary_archive, rct::multisig_out, 0x9e);
+VARIANT_TAG(binary_archive, rct::BulletproofPlus, 0xa0);
+VARIANT_TAG(binary_archive, rct::taxSig, 0xa1);
 
 VARIANT_TAG(json_archive, rct::key, "rct_key");
 VARIANT_TAG(json_archive, rct::key64, "rct_key64");
@@ -688,6 +866,8 @@ VARIANT_TAG(json_archive, rct::rangeSig, "rct_rangeSig");
 VARIANT_TAG(json_archive, rct::boroSig, "rct_boroSig");
 VARIANT_TAG(json_archive, rct::rctSig, "rct_rctSig");
 VARIANT_TAG(json_archive, rct::Bulletproof, "rct_bulletproof");
+VARIANT_TAG(json_archive, rct::BulletproofPlus, "rct_bulletproof_plus");
+VARIANT_TAG(json_archive, rct::taxSig, "rct_taxSig");
 VARIANT_TAG(json_archive, rct::multisig_kLRki, "rct_multisig_kLR");
 VARIANT_TAG(json_archive, rct::multisig_out, "rct_multisig_out");
 

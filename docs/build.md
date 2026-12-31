@@ -311,12 +311,11 @@ make release -j2  # Use only 2 parallel jobs
 
 If you encounter build issues:
 
-1. Check [GitHub Issues](https://github.com/Xcash-Tech/xcash-tech-core/issues)
-2. Join [Discord](https://discord.gg/4CAahnd) for community support
-3. Review CMake output for specific error messages
-4. Ensure all dependencies are correctly installed
+1. Check [GitHub Issues](https://github.com/JSTho/Rapd/issues)
+2. Review CMake output for specific error messages
+3. Ensure all dependencies are correctly installed
 
 ---
 
 **Last Updated**: December 2025  
-**Rapidly Tech Core Version**: Migration Network Branch
+**Rapidly version**: main branch

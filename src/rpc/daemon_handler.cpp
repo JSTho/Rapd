@@ -452,6 +452,11 @@ namespace rpc
         if (!res.error_details.empty()) res.error_details += " and ";
         res.error_details += "the slot of its network tax does not fit the current one";
       }
+      if (tvc.m_bad_stake_payment)
+      {
+        if (!res.error_details.empty()) res.error_details += " and ";
+        res.error_details += "it pays the stake address and is no deposit that holds";
+      }
       if (res.error_details.empty())
       {
         res.error_details = "an unknown issue was found with the transaction";

@@ -10,16 +10,21 @@ its own consensus and its own economics:
 - **Proof of stake after Ethereum's design**, with a block every second and blocks that become
   final in about a minute.
 - **A fixed reward for staking**: a validator that does its duties earns twice its stake per year.
+- **One stake size**: every validator stakes 10 Rapd, so a stake's amount says nothing about
+  who stakes.
 - **No transaction fees.** Instead all coins pay a **network tax** of 10.6 % a year, counted every
   second, to one wallet, the mother wallet. Coins at stake pay it as coins in wallets do.
+- **A network of its own.** Rapidly keeps the balances of X-Cash's chain up to one block that the
+  program names, and uses none of X-Cash's servers, names or signers. Every block after that
+  block is a proof of stake block.
 
-> **State of this code.** Proof of stake, the end of fees and the network tax are in the code and
-> switched off: no network has a start height yet (`POS_DEPOSIT_START_HEIGHT` is 0 in
-> `src/cryptonote_config.h`), and the mother wallet's address (`MOTHER_ADDRESS`) is empty, without
-> which proof of stake cannot start on the main network. Until it starts, a chain follows the
-> rules that it inherited from X-Cash (see [Before proof of stake](#before-proof-of-stake)).
-> The signature that enforces the network tax is new cryptography. It should be checked by
-> outside cryptographers before it holds real money.
+> **State of this code.** No network is launched. The start of a network is named in the program
+> (`src/cryptonote_config.h`): the last block of the history, the first validators, the time of
+> the first slot, the network's seed nodes, and for the main network the mother wallet's address.
+> All of these are unset, so the programs make no proof of stake block and find no other nodes
+> by themselves (see [Launching a network](#launching-a-network)). The signature that enforces
+> the network tax is new cryptography. It should be checked by outside cryptographers before it
+> holds real money.
 
 ## Contents
 
@@ -32,7 +37,8 @@ its own consensus and its own economics:
 - [Programs](#programs)
 - [Building](#building)
 - [Running](#running)
-- [Before proof of stake](#before-proof-of-stake)
+- [Launching a network](#launching-a-network)
+- [The history: X-Cash's chain](#the-history-x-cashs-chain)
 - [Limits to know](#limits-to-know)
 - [Tests](#tests)
 - [Documentation](#documentation)
@@ -56,10 +62,13 @@ its own consensus and its own economics:
 Inherited from Monero, through X-Cash:
 
 - **Ring signatures** with a fixed ring size of 21: the output that a payment spends is hidden
-  among 20 others.
+  among 20 others. Under proof of stake they have the form of Monero's CLSAG, extended to prove
+  the network tax as well (see "No fees: the network tax").
 - **One-time addresses**: an address never appears on the chain, so nobody but the sender and
   the receiver can tell who was paid.
-- **Hidden amounts**: RingCT with Bulletproofs range proofs.
+- **Hidden amounts**: RingCT. Under proof of stake as Monero's main network has them today:
+  Bulletproofs+ range proofs, and amounts encrypted in 8 bytes with masks made from the shared
+  secret; X-Cash's blocks before it have Bulletproofs.
 - **Subaddresses and accounts**, integrated addresses and payment ids.
 - **View keys**: a view-only wallet sees what comes in and cannot spend.
 - **Proofs**: of a payment (`get_tx_key`, `get_tx_proof`), of having spent (`get_spend_proof`),
@@ -81,15 +90,13 @@ blocks, vote on the chain every epoch, and are penalised or slashed for breaking
 |---|---|
 | Block time | 1 second (one slot); 32 slots are an epoch |
 | Finality | a block is final when two epochs in a row have been voted for by two thirds of the stake: about a minute |
-| Full stake | 10 Rapd: a validator becomes active once its deposits add up to it |
-| Smallest deposit | 1 Rapd |
-| Largest stake | 100 Rapd per validator; one wallet can run any number of validators |
+| Stake | 10 Rapd for every validator, in one deposit. No other amount is a deposit; one wallet can run any number of validators |
 | Forced exit | a validator whose balance falls to 5 Rapd is made to leave and is paid out |
-| Start | proof of stake starts with the block after which 5 validators hold a full stake |
-| Joining and leaving | one full stake per epoch, up to two as all stake together grows |
+| Start | at the block that the program names, with the validators that it names (5 or more), each with one stake |
+| Joining and leaving | one validator per epoch, up to two as all stake together grows |
 | Leaving | possible after 27 hours of duty; the stake is paid out 27 hours after the last duty |
 | Reward | twice the stake per year for a validator that does all its duties, counted to a fraction of the smallest unit so that small stakes earn exactly as much |
-| Payouts | what a balance holds above the stake is paid to the wallet that made the first deposit, from 0.05 Rapd on |
+| Payouts | what a balance holds above the stake is paid to the wallet that made the deposit, from 0.05 Rapd on |
 | Missed votes | cost what the vote would have earned |
 | No finality | if no block becomes final for more than four epochs, validators that do not vote lose stake faster and faster until the others hold two thirds again |
 | Slashing | for two blocks in one slot, two votes in one epoch or a vote that surrounds another: 1/4096 of the stake at once, forced exit, and later three times the share of all stake that was slashed around the same time; the proposer who brings the proof earns 1/4096 |
@@ -98,23 +105,27 @@ What is different from Ethereum on purpose:
 
 - the reward (a fixed two times the stake per year instead of a reward that falls as stake grows);
 - one-second slots, with Ethereum's waiting times kept in hours and days;
-- the amounts above (Ethereum: 32 ETH for a full stake);
+- the amounts above, and one stake size for all (Ethereum: 32 ETH to start, up to 2,048 ETH
+  for one validator);
 - one committee per slot, no sync committees, no execution layer;
 - the network tax on the coins at stake (next section);
-- a validator takes its turn to become active when its deposits add up to a full stake, and a
-  stake counts in full again as soon as its balance covers it;
+- a stake counts in full again as soon as its balance covers it;
 - the head of the chain after a slashing that takes a justification back: Ethereum's rule can
   then leave no block to build on, and a chain of few validators stops and does not start again
   by itself. Rapidly goes on with the chain whose state has the newest justified checkpoint.
 
 Staking is done from the wallet: `validator_new_key`, `stake`, `validator_status` and
-`validator_exit` on the command line, and the same as calls of the wallet RPC. The command line
-wallet stakes every validator from a staking wallet of its own, which it makes from its seed, so
-that a deposit does not publish the wallet's address
-([docs/STAKING_WALLET.md](docs/STAKING_WALLET.md)). A node does a
+`validator_exit` on the command line, and the same as calls of the wallet RPC. Coins reach the
+stake address only as a deposit that `stake` makes: wallets and nodes refuse any other payment
+to it, and a block with one is invalid, as nobody could ever spend coins there. A node does a
 validator's duties when it is started with
 `--pos-validator-keys <key_file>`. A record beside the key file keeps the keys from signing
 anything that could get them slashed, also after a restart.
+
+A validator can keep the network address of its node to itself by running it behind **relay
+nodes** of its own: the node connects only to them, and no other node learns its address.
+"Relay nodes in front of a validator" in [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md) has
+the steps.
 
 ## No fees: the network tax
 
@@ -129,14 +140,34 @@ From the start of proof of stake a transaction pays no fee. Instead:
 | Where it goes | to the mother wallet: as the last output of every transaction, and for the stakes as an output of a block once 0.05 Rapd have gathered |
 | The mother wallet | the tax that it receives, and its change, pay no tax when they are spent; its address is part of the program |
 | Time to send | a transaction must be in a block within 10 minutes of being made |
+| Full blocks | when blocks are full, payments whose coins have rested longest go first (the coin-age rule below) |
 
 A validator that does all its duties is still paid out about 1.9 times its stake per year: the
 reward of an epoch on 10 Rapd is 20.28 of the smallest unit, the tax on them 1.07.
 
-The network enforces the tax with a ring signature of its own kind (`RCTTypeTax`): it proves that
-a transaction's outputs are worth exactly what its inputs are worth after the tax for their age,
-without telling which ring member is spent. The mother wallet's outputs are recognised from
-their form alone, without a list.
+The network enforces the tax with a ring signature of its own kind (`RCTTypeTax`), in the form of
+Monero's CLSAG with three keys for every ring member: it proves that a transaction's outputs are
+worth exactly what its inputs are worth after the tax for their age, without telling which ring
+member is spent. One Bulletproof+ covers the outputs and what the rounding of the tax leaves. The
+mother wallet's outputs are recognised from their form alone, without a list.
+
+### When blocks are full: the coin-age rule
+
+There are no fees to bid with, so the coins' age decides. The first 20 kB of every block are
+free for any transaction, about seven payments a second. Past them a transaction must show that
+the tax it pays is at least a certain amount: 0.000001 Rapd per kilobyte of the transaction,
+doubled with every further 10 kB of the block. Its signature proves this without telling the
+tax: the transaction names a power of two, and its range proof covers the tax less that amount.
+A block puts the transactions that show the least per byte first.
+
+The tax grows with the amount and with the time since the coins last moved, so the coins that
+have rested longest go first, and a sender's rate is tied to what they hold. For example, a
+minimum of 0.0001 Rapd means that 10 Rapd have to rest 50 minutes between payments, and 1,000
+Rapd half a minute. In quiet times nothing changes: nobody needs to show anything. The wallet
+asks its node what a transaction needs, shows it before sending, and when the coins have not
+accrued enough yet, says how long to wait. A transaction weighs at most 20 kB, so a payment
+with many inputs is split into more transactions. The mother wallet's own outputs pay no tax,
+so its transactions use the free part of a block only.
 
 ## Wallets
 
@@ -146,9 +177,8 @@ their form alone, without a list.
 - accounts and subaddresses, an address book, notes and descriptions;
 - sending to one or many receivers, sweeping, locked transfers, payment URIs (`rapd:`) and QR
   codes;
-- **staking**: validator keys, deposits, exits and the state of the wallet's validators; every
-  validator is staked from a staking wallet of its own, so that the wallet's address is in no
-  deposit (`staking`, `from_staking`; see [docs/STAKING_WALLET.md](docs/STAKING_WALLET.md));
+- **staking**: validator keys, deposits, exits, the state of the wallet's validators, and the
+  entry of a first validator for the start of a network (`validator_genesis_entry`);
 - **cold signing**: an offline wallet signs what a view-only wallet prepared (`sign_transfer`,
   `submit_transfer`, `export_outputs`, `import_key_images`);
 - **multisig** wallets (N of M) with the message system `mms`, and **Ledger** hardware wallets
@@ -159,9 +189,7 @@ their form alone, without a list.
   [Haveno](https://github.com/haveno-dex/haveno) network (`savings`, `to_savings`,
   `to_checking`, `swap`); see [docs/SAVINGS.md](docs/SAVINGS.md);
 - control over the decoys (`print_ring`, `set_ring`) and over single outputs (`freeze`, `thaw`);
-- background sync with the view key only;
-- the commands of X-Cash's delegated proof of stake (`vote`, `delegate_register` and others),
-  for chains that are still under those rules.
+- background sync with the view key only.
 
 A library for other programs is built from `src/wallet/api`.
 
@@ -230,65 +258,89 @@ To try proof of stake, the end of fees and the tax on a private chain on one mac
 the node with `--regtest --regtest-pos deposit_start_height=1`. That chain uses small numbers
 (4-second slots, 8 slots per epoch, 4 validators to start) and a test mother wallet whose keys
 are public. Any rule can be set on the command line, for example
-`--regtest-pos deposit_start_height=1,seconds_per_slot=1`. Proof of stake starts on it once four
-validators hold a full stake. A validator is made in the wallet with
+`--regtest-pos deposit_start_height=1,seconds_per_slot=1`. On such a test chain proof of stake
+starts once four validators have made their deposits. A validator is made in the wallet with
 
 ```
 validator_new_key keys.txt
-stake 10 keys.txt
+stake keys.txt
 validator_status keys.txt
 ```
 
 and the node that is to do its duties is started with `--pos-validator-keys keys.txt`.
-"For developers: test chains" in [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md) has the rest.
+"For developers: test chains" in [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md) has the rest,
+also how a test chain names its start as a public network does.
 
-To turn proof of stake on for a real network, set that network's `POS_DEPOSIT_START_HEIGHT` to
-a future height and, for the main network, `MOTHER_ADDRESS` to the mother wallet's public
-address, and have every node and wallet run that version before the height is reached.
+## Launching a network
 
-## Before proof of stake
+A network starts at a block that the program names, with validators that the program names.
+For each network `src/cryptonote_config.h` holds the height of the first proof of stake block
+(`POS_START_HEIGHT`), the id of the block before it (`POS_START_PARENT_ID`), the time of slot 0
+(`POS_GENESIS_TIME`), the first validators (`POS_GENESIS_VALIDATORS`) and the network's seed nodes
+(`SEED_NODES`), and for the main network the mother wallet's public address (`MOTHER_ADDRESS`).
 
-Until proof of stake starts on a network, its chain follows the rules that X-Cash's chain has
-had, unchanged:
+For the main network:
 
-| Blocks | Rules |
-|---|---|
-| 0 to 799,999 | proof of work (CryptoNight variants), blocks every 1 and later 2 minutes |
-| from 800,000 | X-Cash's delegated proof of stake (DPOPS): delegates take turns, blocks every 5 minutes |
-| from 1,085,620 | X-Cash's temporary consensus of the migration: blocks signed by one of the leaders named in the program |
-| from the start of proof of stake | Rapidly's proof of stake (block version 14) |
+1. Choose the last block of X-Cash's chain that Rapidly keeps, on a machine with a synchronized
+   X-Cash data directory, and run `utils/launch/make-block-hash-file.sh`. It writes the hashes of
+   X-Cash's blocks up to that block into the program, with the start height and the block's id.
+2. Each first validator makes a key and an entry in the wallet (`validator_new_key`,
+   `validator_genesis_entry`). At least 5 are needed. Each gets one stake of 10 Rapd at the
+   start: these are new coins.
+3. Set the time of slot 0, the seed nodes and the mother wallet's address, build, and hand out
+   that version. The first validators' nodes have to run when slot 0 starts.
 
-Under the old rules transactions pay fees as before, and there is no network tax.
-[docs/start.md](docs/start.md) and [docs/deployment.md](docs/deployment.md) describe the
-migration network and how its leader and follower nodes are set up, with the Docker files in
-`scripts/`.
+"How a network starts" in [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md) has the details. The
+test networks (testnet, stagenet) are new chains without a history: they start with proof of
+stake at block 1 once their start is named.
 
-Rapidly carries Monero's later work where it does not change those rules: the security fixes
-and the improvements of the node, the wallet and the network code up to Monero's master branch
-of December 2026.
+## The history: X-Cash's chain
+
+The main network's chain is X-Cash's up to the block before the start of proof of stake:
+
+| Blocks | Made by | What a Rapidly node checks |
+|---|---|---|
+| 0 to 799,999 | proof of work (CryptoNight variants) | the work, as always |
+| from 800,000 | X-Cash's delegates, and from 1,085,620 the leaders of its temporary consensus | the block's hash against the block hashes in the program: no X-Cash server is asked, and no signature of X-Cash's is trusted |
+| from the start height | Rapidly's validators (block version 14) | the rules of proof of stake |
+
+Balances of the history are balances of Rapidly, with the same keys and seeds. Payments of the
+history paid fees; from the start of proof of stake there are none, and the network tax counts
+from that start for older coins.
+
+Rapidly carries Monero's later work where it fits: the security fixes and the improvements of
+the node, the wallet and the network code up to Monero's master branch of December 2026.
 
 ## Limits to know
 
-- Proof of stake is off, and the main network cannot start it without the mother wallet's
-  address (see the note at the top).
-- The tax signature has had no outside review.
+- No network is launched (see the note at the top).
+- The first validators' stakes are coins that the start makes: whoever names the first
+  validators gives each of them 10 Rapd.
+- The tax signature, in its CLSAG form with the coin-age claim, has had no outside review.
 - Once proof of stake has started, multisig wallets and hardware wallets cannot send: the tax
   signature is not part of their protocols.
 - Under the tax a payment has at most 13 receivers, and must reach a block within 10 minutes.
   With cold signing: make, sign and send within those 10 minutes.
 - The owner of the mother wallet sees every tax amount, and so learns of each payment roughly
   its amount times the age of its coins.
-- Without fees nothing makes a sender pay for room in blocks: one sender can fill every block
-  (300 kB a second) for free.
+- Anyone can tell the outputs that only the mother wallet can spend (the tax outputs, and what
+  is paid to its address) from others. The wallet leaves them out of the rings of other outputs,
+  where they would be known not to be the one spent; the mother wallet's own rings are made of
+  them as far as there are enough.
+- When blocks are full, a sender with many coins can still fill them for longer than one with
+  few, at the cost of the tax on them; a payment of a few coins that have just arrived waits
+  until they have rested (the wallet says how long). The free part of a block, 20 kB, can be
+  filled by anyone for free.
+- A coin-age claim is public: it tells that the payment's tax is at least that amount, and so
+  something of its coins' amount and age. The wallet claims what its node advises, so a node
+  that is not your own can make it claim more than it needs.
 - A validator's node needs a clock that is right to within 20 milliseconds, and a block has a
   third of a second to reach the other validators.
-- Some names in the program are still X-Cash's: the address prefix `XCA`, the seed nodes and the
-  DNS names for checkpoints and updates, and the address that `donate` pays.
-- The wallet's swaps between Rapd and Monero are trades on a Haveno network, and no Haveno
-  network lists Rapd yet. They were tested against Haveno on a local test network on one
-  computer, not on a public one ([docs/SAVINGS.md](docs/SAVINGS.md)).
-- A Rapd subaddress is written like a Monero subaddress (both start with `8`), and no program
-  can tell the two apart.
+- Addresses still start with `XCA`, as X-Cash's do, and the main network's and the test
+  network's addresses look alike.
+- The programs do not look for updates and have no DNS checkpoints: both used X-Cash's names.
+- Staking is public: a validator's public key, its payout address and its node's network address.
+  Relay nodes hide the last of the three.
 
 ## Tests
 
@@ -308,13 +360,10 @@ build/release/tests/unit_tests/unit_tests --gtest_filter='pos_*:tax*'
 
 ## Documentation
 
-- [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md): proof of stake, rewards, the network tax,
-  the RPC calls and wallet commands that belong to them
-- [docs/SAVINGS.md](docs/SAVINGS.md): the wallet's Monero savings account and the swaps between
-  Rapd and Monero; [contrib/haveno](contrib/haveno) has what a Haveno network needs to list Rapd
+- [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md): proof of stake, how a network starts, relay
+  nodes in front of a validator, rewards, the network tax, the RPC calls and wallet commands
+  that belong to them
 - [docs/build.md](docs/build.md): building on each system
-- [docs/start.md](docs/start.md), [docs/deployment.md](docs/deployment.md): the migration network
-  of the rules before proof of stake
 - [docs/ANONYMITY_NETWORKS.md](docs/ANONYMITY_NETWORKS.md), [docs/I2P_SAM.md](docs/I2P_SAM.md),
   [docs/proxies.md](docs/proxies.md): Tor, I2P and proxies
 - [docs/ZMQ.md](docs/ZMQ.md), [docs/LEVIN_PROTOCOL.md](docs/LEVIN_PROTOCOL.md),

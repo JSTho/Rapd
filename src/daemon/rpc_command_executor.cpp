@@ -50,7 +50,6 @@
 #include "serialization/binary_utils.h"
 #include "serialization/containers.h"
 #include "../../external/VRF_functions/VRF_functions.h"
-#include "common/send_and_receive_data.h"
 
 using boost::asio::ip::tcp;
 

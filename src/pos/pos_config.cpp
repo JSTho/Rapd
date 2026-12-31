@@ -65,19 +65,25 @@ namespace pos
     c.epochs_per_historical_vector = 64;
     c.slots_per_historical_root = 4 * c.slots_per_epoch;
 
+    // (the start is a setting of each network: cryptonote_config.h, get_pos_network_config)
+    c.start_height = 0;
+    c.genesis_time = 0;
     c.deposit_start_height = 0;
-    // Ethereum: 16384. Proof of stake starts once 5 validators have a full stake.
+    // Ethereum: 16384. Proof of stake needs 5 validators to start.
     c.min_genesis_active_validator_count = 5;
 
     // Ethereum: MIN_DEPOSIT_AMOUNT 1 ETH, MIN_ACTIVATION_BALANCE 32 ETH, MAX_EFFECTIVE_BALANCE_ELECTRA
-    // 2048 ETH, EFFECTIVE_BALANCE_INCREMENT 1 ETH, EJECTION_BALANCE 16 ETH. Rapd: the smallest
-    // deposit is 1 coin, a full stake (what a validator needs to become active) 10 coins, the
-    // largest stake 100 coins, and a validator whose balance falls to 5 coins is made to leave.
-    // The effective balance moves in steps of a 32nd of a full stake, as Ethereum's.
-    c.min_deposit_amount = 1 * coin;
-    c.min_activation_balance = 10 * coin;
-    c.max_effective_balance = 100 * coin;
-    c.ejection_balance = 5 * coin;
+    // 2048 ETH, EFFECTIVE_BALANCE_INCREMENT 1 ETH, EJECTION_BALANCE 16 ETH. Rapd: one stake size for
+    // every validator, 10 coins. A deposit is that amount, no more and no less; it is what a validator
+    // needs to become active and the most that counts as its stake. (A second deposit to a validator
+    // lifts its balance above the stake, and what is above the stake is paid out again.) A validator
+    // whose balance falls to 5 coins is made to leave. The effective balance moves in steps of a 32nd
+    // of the stake, as Ethereum's.
+    c.min_deposit_amount = 10 * coin;
+    c.max_deposit_amount = c.min_deposit_amount;
+    c.min_activation_balance = c.min_deposit_amount;
+    c.max_effective_balance = c.min_deposit_amount;
+    c.ejection_balance = c.min_activation_balance / 2;
     c.effective_balance_increment = c.min_activation_balance / 32;
     c.hysteresis_quotient = 4;
     c.hysteresis_downward_multiplier = 1;
@@ -105,8 +111,8 @@ namespace pos
     c.proportional_slashing_multiplier = 3;
 
     // Ethereum: MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA 128 ETH, MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT
-    // 256 ETH, CHURN_LIMIT_QUOTIENT 65536, MAX_PENDING_DEPOSITS_PER_EPOCH 16. Rapd: one full stake
-    // may join or leave in an epoch, and as the total stake grows (above 65536 full stakes) up to two.
+    // 256 ETH, CHURN_LIMIT_QUOTIENT 65536, MAX_PENDING_DEPOSITS_PER_EPOCH 16. Rapd: one validator
+    // may join or leave in an epoch, and as the total stake grows (above 65536 stakes) up to two.
     c.min_per_epoch_churn_limit = 1 * c.min_activation_balance;
     c.max_per_epoch_activation_exit_churn_limit = 2 * c.min_activation_balance;
     c.churn_limit_quotient = 65536;
@@ -122,7 +128,7 @@ namespace pos
     c.max_validators_per_withdrawals_sweep = 16384;
     // Not in Ethereum, where a payout turn comes about once in nine days. With far fewer
     // validators every turn comes within seconds: a payout is only made once it is worth an output
-    // (about a day's reward of a full stake: 0.05 coins).
+    // (about a day's reward of a stake: 0.05 coins).
     c.min_partial_withdrawal = c.min_activation_balance / 200;
 
     // Ethereum: SHUFFLE_ROUND_COUNT 90
@@ -141,6 +147,10 @@ namespace pos
     // into a block of that slot or of the slots in the 10 minutes after it.
     c.tax_rate_per_trillion = 3359;
     c.tax_window_slots = 600 / c.seconds_per_slot;
+    // When blocks fill, the coin-age rule: the first 20 kB of a block's transactions are free (about seven payments a
+    // second), after that a transaction needs a claim of a unit (0.000001 Rapd) of tax per kB, doubled every 10 kB.
+    c.claim_free_weight = 20 * 1024;
+    c.claim_step_weight = 10 * 1024;
     return c;
   }
 
@@ -183,9 +193,12 @@ namespace pos
       {"epochs_per_slashings_vector", &config::epochs_per_slashings_vector},
       {"epochs_per_historical_vector", &config::epochs_per_historical_vector},
       {"slots_per_historical_root", &config::slots_per_historical_root},
+      {"start_height", &config::start_height},
+      {"genesis_time", &config::genesis_time},
       {"deposit_start_height", &config::deposit_start_height},
       {"min_genesis_active_validator_count", &config::min_genesis_active_validator_count},
       {"min_deposit_amount", &config::min_deposit_amount},
+      {"max_deposit_amount", &config::max_deposit_amount},
       {"min_activation_balance", &config::min_activation_balance},
       {"max_effective_balance", &config::max_effective_balance},
       {"effective_balance_increment", &config::effective_balance_increment},
@@ -220,6 +233,8 @@ namespace pos
       {"maximum_clock_disparity_ms", &config::maximum_clock_disparity_ms},
       {"tax_rate_per_trillion", &config::tax_rate_per_trillion},
       {"tax_window_slots", &config::tax_window_slots},
+      {"claim_free_weight", &config::claim_free_weight},
+      {"claim_step_weight", &config::claim_step_weight},
     };
     // every number of the configuration is in the table, see config_hash()
     static_assert(sizeof(config) == sizeof(config::network_id) + sizeof(uint64_t) * (sizeof(field_names) / sizeof(field_names[0])), "a field of the proof of stake configuration is not in the table of names");
@@ -293,9 +308,13 @@ namespace pos
     POS_CONFIG_CHECK(c.epochs_per_historical_vector >= c.min_seed_lookahead + 3 && c.epochs_per_historical_vector <= (1 << 20));
     // attestations of the previous epoch are checked against block roots
     POS_CONFIG_CHECK(c.slots_per_historical_root >= 2 * c.slots_per_epoch && c.slots_per_historical_root <= (1 << 20));
+    // the start is named, or follows from the deposits on a test chain: not both
+    POS_CONFIG_CHECK(c.start_height == 0 || c.deposit_start_height == 0);
+    // (the first block is in slot 1 or later, and no block time is below the second 1)
+    POS_CONFIG_CHECK(c.start_height == 0 ? c.genesis_time == 0 : c.genesis_time >= 1 && c.genesis_time <= (UINT64_C(1) << 40));
     POS_CONFIG_CHECK(c.min_genesis_active_validator_count >= 1);
     POS_CONFIG_CHECK(c.effective_balance_increment >= 1);
-    POS_CONFIG_CHECK(c.min_deposit_amount >= 1);
+    POS_CONFIG_CHECK(c.min_deposit_amount >= 1 && c.max_deposit_amount >= c.min_deposit_amount);
     POS_CONFIG_CHECK(c.min_activation_balance >= c.effective_balance_increment && c.min_activation_balance % c.effective_balance_increment == 0);
     POS_CONFIG_CHECK(c.max_effective_balance >= c.min_activation_balance && c.max_effective_balance % c.effective_balance_increment == 0);
     POS_CONFIG_CHECK(c.ejection_balance < c.min_activation_balance);
@@ -334,6 +353,8 @@ namespace pos
     POS_CONFIG_CHECK(c.maximum_clock_disparity_ms < c.seconds_per_slot * 1000);
     POS_CONFIG_CHECK(c.tax_rate_per_trillion < UINT64_C(1000000000000));
     POS_CONFIG_CHECK(c.tax_window_slots >= 1 && c.tax_window_slots <= 86400 / c.seconds_per_slot);
+    POS_CONFIG_CHECK(c.claim_free_weight <= (UINT64_C(1) << 40));
+    POS_CONFIG_CHECK(c.claim_step_weight >= 1 && c.claim_step_weight <= (UINT64_C(1) << 40));
     return true;
   }
 

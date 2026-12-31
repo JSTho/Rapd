@@ -150,6 +150,9 @@ bool BlocksdatFile::store_blockchain_raw(Blockchain* _blockchain_storage, tx_mem
     MFATAL("failed to open raw file for write");
     return false;
   }
+  // the last block that a whole group of hashes covers
+  const uint64_t groups = (block_stop + 1) / HASH_OF_HASHES_STEP;
+  crypto::hash last_covered = crypto::null_hash;
   m_blockchain_storage->get_db().for_all_block_info(block_start,
     block_stop,
     [&, this](const uint64_t height, const crypto::hash &hash, const uint64_t weight) -> bool {
@@ -157,6 +160,8 @@ bool BlocksdatFile::store_blockchain_raw(Blockchain* _blockchain_storage, tx_mem
     // this method's height refers to 0-based height (genesis block = height 0)
     m_cur_height = height;
     write_block(hash);
+    if (height + 1 == groups * HASH_OF_HASHES_STEP)
+      last_covered = hash;
     if (m_cur_height % NUM_BLOCKS_PER_CHUNK == 0) {
       num_blocks_written += NUM_BLOCKS_PER_CHUNK;
     }
@@ -172,6 +177,11 @@ bool BlocksdatFile::store_blockchain_raw(Blockchain* _blockchain_storage, tx_mem
   std::cout << "block " << m_cur_height << "/" << block_stop << ENDL;
 
   MINFO("Number of blocks exported: " << num_blocks_written);
+  // What a network needs beside the file to name the start of proof of stake after these blocks: the height of
+  // the first proof of stake block and the id of the block before it.
+  if (groups > 0)
+    std::cout << "covered: " << groups << " groups of " << HASH_OF_HASHES_STEP << " blocks, blocks 0 to " << (groups * HASH_OF_HASHES_STEP - 1)
+        << ", last block <" << epee::string_tools::pod_to_hex(last_covered) << ">" << ENDL;
 
   return BlocksdatFile::close();
 }

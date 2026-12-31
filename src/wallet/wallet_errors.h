@@ -765,6 +765,50 @@ namespace tools
       uint64_t m_tx_weight_limit;
     };
     //----------------------------------------------------------------------------------------------------
+    // Blocks are full (the coin-age rule of the proof of stake era, pos::claim_needed): the transaction needs a claim of
+    // more tax than its coins have accrued. needed is 0 when no claim gets it into the next block.
+    struct tx_needs_coin_age : public transfer_error
+    {
+      explicit tx_needs_coin_age(std::string&& loc, uint64_t tx_weight, uint64_t needed, uint64_t tax, uint64_t rest_seconds)
+        : transfer_error(std::move(loc), make_message(needed, tax, rest_seconds))
+        , m_tx_weight(tx_weight)
+        , m_needed(needed)
+        , m_tax(tax)
+        , m_rest_seconds(rest_seconds)
+      {
+      }
+
+      uint64_t tx_weight() const { return m_tx_weight; }
+      uint64_t needed() const { return m_needed; }
+      uint64_t tax() const { return m_tax; }
+      uint64_t rest_seconds() const { return m_rest_seconds; }
+
+      std::string to_string() const
+      {
+        std::ostringstream ss;
+        ss << transfer_error::to_string() << ", tx weight = " << m_tx_weight << ", needed = " << m_needed << ", tax = " << m_tax;
+        return ss.str();
+      }
+
+    private:
+      static std::string make_message(uint64_t needed, uint64_t tax, uint64_t rest_seconds)
+      {
+        std::ostringstream ss;
+        if (needed == 0)
+          ss << "Blocks are full: no coin-age claim gets this transaction into the next block now. Try again later";
+        else
+          ss << "Blocks are full: a transaction needs coins that have rested longer now. This one has to claim a tax of at least "
+             << cryptonote::print_money(needed) << ", and its coins have accrued " << cryptonote::print_money(tax)
+             << ". Try again in about " << (rest_seconds + 59) / 60 << " minute(s), or when blocks have room again";
+        return ss.str();
+      }
+
+      uint64_t m_tx_weight;
+      uint64_t m_needed;
+      uint64_t m_tax;
+      uint64_t m_rest_seconds;
+    };
+    //----------------------------------------------------------------------------------------------------
     struct zero_amount: public transfer_error
     {
       explicit zero_amount(std::string&& loc)

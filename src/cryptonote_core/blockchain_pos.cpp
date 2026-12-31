@@ -36,6 +36,7 @@
 #include "tx_pool.h"
 #include "pos_tx.h"
 #include "pos_validator.h"
+#include "pos/pos_tax.h"
 #include "common/notify.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
@@ -108,7 +109,7 @@ namespace
 }
 
 //------------------------------------------------------------------
-bool Blockchain::set_pos_config(const pos::config &c)
+bool Blockchain::set_pos_config(const pos::config &c, const crypto::hash &start_parent_id, const std::vector<pos::deposit> &start_validators)
 {
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   CHECK_AND_ASSERT_MES(m_db == nullptr, false, "the proof of stake rules have to be set before the chain is opened");
@@ -116,6 +117,11 @@ bool Blockchain::set_pos_config(const pos::config &c)
   if (!m_pos.set_config(c, err))
   {
     MERROR("The proof of stake rules are not usable: " << err);
+    return false;
+  }
+  if (c.named_start() && !m_pos.set_start(start_parent_id, start_validators, err))
+  {
+    MERROR("The start of proof of stake is not usable: " << err);
     return false;
   }
   m_pos_config_set = true;
@@ -154,6 +160,14 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height)
   return rebuild_pos(bad_height, false, stored_state_failed);
 }
 //------------------------------------------------------------------
+bool Blockchain::set_pos_fork_height(uint64_t height)
+{
+  if (m_hardfork->get_earliest_ideal_height_for_version(HF_VERSION_ETH_POS) == height)
+    return true;
+  m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
+  return height == std::numeric_limits<uint64_t>::max() || m_hardfork->add_chain_fork(HF_VERSION_ETH_POS, height);
+}
+//------------------------------------------------------------------
 bool Blockchain::rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &stored_state_failed)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
@@ -171,13 +185,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &
   // height, or not at all. While the state cannot be worked out this node still tells its peers the
   // version of its top block, and they do not stay with a node that names a wrong one.
   constexpr uint64_t no_height = std::numeric_limits<uint64_t>::max();
-  const auto set_fork_height = [this](uint64_t height)
-  {
-    if (m_hardfork->get_earliest_ideal_height_for_version(HF_VERSION_ETH_POS) == height)
-      return true;
-    m_hardfork->remove_chain_fork(HF_VERSION_ETH_POS);
-    return height == no_height || m_hardfork->add_chain_fork(HF_VERSION_ETH_POS, height);
-  };
+  const auto set_fork_height = [this](uint64_t height) { return set_pos_fork_height(height); };
   // (this comes first and is taken back last, so that nobody sees that proof of stake has not started
   // without seeing that the state is not known, see pos_may_have_started())
   m_pos_rebuild_needed = true;  // until it has worked: if it fails, it is tried again, see retry_reload()
@@ -198,13 +206,35 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &
   const uint64_t now_ms = pos_now_ms();
   const db_rtxn_guard rtxn_guard(*m_db);
   const uint64_t height = m_db->height();
-  uint64_t h = m_pos.config().deposit_start_height;
+  const bool named_start = m_pos.config().named_start();
+  uint64_t h = named_start ? m_pos.config().start_height : m_pos.config().deposit_start_height;
   uint64_t replayed = 0;
   uint64_t from_stored = 0;     // the height of the block whose stored state the replay started from
   try
   {
+    // A named start: its height is known whatever the chain holds, and the block before it is the last of the old kind.
+    if (named_start)
+    {
+      if (!set_fork_height(h))
+      {
+        MERROR("Proof of stake starts at height " << h << ", and its block version could not be added to the fork table");
+        return false;
+      }
+      if (h <= height)
+      {
+        const block b = m_db->get_block_from_height(h - 1);
+        if (b.major_version >= HF_VERSION_ETH_POS || !m_pos.on_old_block_added(h - 1, m_db->get_block_hash_from_height(h - 1), b.timestamp, m_db->get_block_already_generated_coins(h - 1), std::vector<pos::deposit>(), now_ms))
+        {
+          // the chain of the database is not this network's: its blocks from that one on leave (see init())
+          MERROR("The block at height " << h - 1 << " is not the block that proof of stake starts from" << (m_pos.start_failure().empty() ? std::string() : ": " + m_pos.start_failure()));
+          bad_height = h - 1;
+          m_pos_rebuild_needed = false;
+          return true;
+        }
+      }
+    }
     // the blocks of the old kind from the start height for deposits on: the deposits in their transactions
-    for (; h < height && !m_pos.started(); ++h)
+    for (; !named_start && h < height && !m_pos.started(); ++h)
     {
       const block b = m_db->get_block_from_height(h);
       if (b.major_version >= HF_VERSION_ETH_POS)
@@ -304,7 +334,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &
     MERROR("Failed to work out the proof of stake state: " << e.what());
     return false;
   }
-  if (!m_pos.started())
+  if (!m_pos.started() && !named_start)
     set_fork_height(no_height);
   m_pos_started = m_pos.started();
   m_pos_rebuild_needed = false;
@@ -317,10 +347,14 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &
     // (after a replay of all blocks, so that the next start needs no more)
     store_pos_state();
   }
+  else if (named_start)
+  {
+    MINFO("Proof of stake: not started. It starts with the block at height " << m_pos.config().start_height << ", and the chain has " << height << " block(s)");
+  }
   else
   {
     MINFO("Proof of stake: not started. Deposits count from height " << m_pos.config().deposit_start_height << ", " << m_pos.old_deposit_count() << " deposit(s), "
-        << m_pos.old_validator_count() << " of " << m_pos.config().min_genesis_active_validator_count << " validators with a full stake");
+        << m_pos.old_validator_count() << " of " << m_pos.config().min_genesis_active_validator_count << " validators with a stake");
   }
   return true;
 }
@@ -351,7 +385,7 @@ bool Blockchain::load_pos_state(uint64_t db_height, uint64_t &height, crypto::ha
     return unusable("it is damaged");
   if (f.version != POS_STATE_FILE_VERSION)
     return unusable("it was written by a program of another version");
-  if (f.rules != pos::config_hash(m_pos.config()))
+  if (f.rules != m_pos.rules_hash())
     return unusable("it was worked out under other proof of stake rules");
   if (f.anchor != m_pos.anchor().id)
     return unusable("proof of stake started from another block");
@@ -386,7 +420,7 @@ void Blockchain::store_pos_state()
     return;
   stored_pos_state f;
   f.version = POS_STATE_FILE_VERSION;
-  f.rules = pos::config_hash(m_pos.config());
+  f.rules = m_pos.rules_hash();
   f.anchor = m_pos.anchor().id;
   f.height = height;
   f.block = root;
@@ -1392,7 +1426,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
     err = "the chain does not end with the block that the fork choice names";
     return false;
   }
-  if (slot > (std::numeric_limits<uint64_t>::max() / 1000 - m_pos.anchor().timestamp) / m_pos.config().seconds_per_slot)
+  if (slot > (std::numeric_limits<uint64_t>::max() / 1000 - m_pos.anchor().genesis_time) / m_pos.config().seconds_per_slot)
   {
     err = "the slot is out of range";
     return false;
@@ -1404,7 +1438,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
   b.major_version = version;
   b.minor_version = m_hardfork->get_ideal_version();
   b.prev_id = parent;
-  b.timestamp = m_pos.anchor().timestamp + slot * m_pos.config().seconds_per_slot;
+  b.timestamp = m_pos.anchor().genesis_time + slot * m_pos.config().seconds_per_slot;
   b.nonce = 0;
   b.pos_slot = slot;
   CHECK_AND_ASSERT_MES(b.major_version >= HF_VERSION_ETH_POS, false, "the fork table does not name the proof of stake version for the next block");
@@ -1419,6 +1453,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
   {
     uint64_t weight;
     uint64_t fee;
+    uint64_t claim;
     bool has_deposit;
     pos::deposit deposit;
     cryptonote::blobdata blob;
@@ -1457,13 +1492,38 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
         continue;
       c.weight = meta.weight;
       c.fee = meta.fee;
+      c.claim = tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax ? rct::tax_claim_amount(tx.rct_signatures.taxClaim) : 0;
       c.has_deposit = get_pos_deposit_from_tx(tx, m_pos.config(), c.deposit);
       if (c.has_deposit && ++n_deposits > pos::MAX_DEPOSITS_PER_BLOCK)
         break;
       kept.push_back(tx_id);
       chosen.push_back(std::move(c));
     }
-    b.tx_hashes.swap(kept);
+
+    // The coin-age rule: of those, in the pool's order (the most claim per byte first), the ones that the block can take,
+    // in the order it takes them (the least claim per byte first). In quiet times that is all of them.
+    std::vector<pos::claim_candidate> candidates;
+    candidates.reserve(chosen.size());
+    uint64_t total = 0;
+    for (const chosen_tx &c: chosen)
+    {
+      candidates.push_back({c.weight, c.claim});
+      total += c.weight;
+    }
+    const std::vector<size_t> order = pos::claim_block_order(candidates, m_pos.config().claim_free_weight, m_pos.config().claim_step_weight, total);
+    std::vector<chosen_tx> ordered;
+    std::vector<crypto::hash> ordered_ids;
+    ordered.reserve(order.size());
+    ordered_ids.reserve(order.size());
+    for (size_t i: order)
+    {
+      ordered.push_back(std::move(chosen[i]));
+      ordered_ids.push_back(kept[i]);
+    }
+    if (ordered.size() < chosen.size())
+      MDEBUG("The coin-age rule leaves " << chosen.size() - ordered.size() << " of " << chosen.size() << " transactions out of the block of slot " << slot);
+    chosen.swap(ordered);
+    b.tx_hashes.swap(ordered_ids);
   }
 
   // The miner transaction pays the withdrawals that the state names, the tax on the coins at

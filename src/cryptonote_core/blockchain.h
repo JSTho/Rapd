@@ -73,9 +73,6 @@ namespace cryptonote
 
   class tx_memory_pool;
   struct test_options;
-  
-  // Forward declaration for temp consensus (Phase 2)
-  class temp_consensus_validator;
 
   /** Declares ways in which the BlockchainDB backend should be told to sync
    *
@@ -607,6 +604,13 @@ namespace cryptonote
     bool tax_kind_fits(const transaction &tx, tx_verification_context &tvc) const;
 
     /**
+     * @brief whether a transaction may pay the stake address (check_pos_stake_payment()): where deposits count (proof of
+     * stake blocks; on a test chain that starts from deposits, the blocks from its deposit_start_height on), one that pays
+     * it must be a deposit that holds. For the pool what counts is the next block. Sets tvc.
+     */
+    bool stake_payment_fits(const transaction &tx, tx_verification_context &tvc) const;
+
+    /**
      * @brief whether a transaction of the tax type may go into a block of a slot: its tax slot is that slot or one of the
      * tax window before it (pool: also the next slot)
      */
@@ -617,6 +621,18 @@ namespace cryptonote
      * node's clock, as tax_slot_fits() has it for the pool. One of another type does (tax_kind_fits() judges its type)
      */
     bool tax_slot_fits_now(const transaction &tx) const;
+
+    /**
+     * @brief the coin-age rule of proof of stake blocks (pos::claim_needed): the free weight and the step weight of this
+     * network; false if proof of stake is off
+     */
+    bool get_claim_rule(uint64_t &free_weight, uint64_t &step_weight) const;
+
+    /**
+     * @brief whether a block can take a transaction of this weight with its coin-age claim, as its only one: false for
+     * one that no block can take. True for one without the tax type, and before proof of stake.
+     */
+    bool claim_can_fit(const transaction &tx, uint64_t weight) const;
 
     /**
      * @brief for the pool, in the proof of stake era: the oldest slot that a transaction can count its tax to and go into a
@@ -883,11 +899,15 @@ namespace cryptonote
     void set_show_time_stats(bool stats) { m_show_time_stats = stats; }
 
     /**
-     * @brief set temp consensus validator (Phase 2)
+     * @brief gives a test chain a block hash file (regtest only, before init())
      *
-     * @param validator pointer to validator (may be null)
+     * On the public networks the file is a part of the program (src/blocks/checkpoints.dat), and a block of
+     * the old delegate consensus (version 13) is taken only when its hash is known from it. A test chain has
+     * no such file and takes these blocks unchecked, unless it is given one here.
+     *
+     * @param data the file's content
      */
-    void set_temp_consensus_validator(temp_consensus_validator* validator) { m_temp_consensus_validator = validator; }
+    void set_regtest_block_hashes(const std::string &data) { m_regtest_block_hashes = data; }
 
     // ---- validator proof of stake (pos_chain.h) ----
 
@@ -896,9 +916,13 @@ namespace cryptonote
      *
      * Without it init() takes the rules of its network (none on a test chain).
      *
-     * @return false if the rules contradict themselves
+     * @param c the rules
+     * @param start_parent_id for rules with a start height: the id of the block before it (null: any block)
+     * @param start_validators for rules with a start height: the first validators, see pos_chain::set_start()
+     *
+     * @return false if the rules contradict themselves, or the named start is not usable
      */
-    bool set_pos_config(const pos::config &c);
+    bool set_pos_config(const pos::config &c, const crypto::hash &start_parent_id = crypto::null_hash, const std::vector<pos::deposit> &start_validators = std::vector<pos::deposit>());
 
     /**
      * @brief whether proof of stake has started: the chain's next block is a proof of stake block
@@ -923,7 +947,7 @@ namespace cryptonote
      *
      * The first proof of stake block comes after the start height of deposits at the earliest.
      */
-    bool pos_may_be_ahead(uint64_t height) const { return m_pos.enabled() && !m_pos_started && height > m_pos.config().deposit_start_height; }
+    bool pos_may_be_ahead(uint64_t height) const { return m_pos.enabled() && !m_pos_started && height >= m_pos.config().first_pos_height(); }
 
     /**
      * @brief whether a block that this node does not have can never be taken, because it does not
@@ -1330,9 +1354,10 @@ namespace cryptonote
     uint64_t m_max_prepare_blocks_threads;
     uint64_t m_fake_pow_calc_time;
     uint64_t m_fake_scan_time;
-    
-    // Temp consensus (Phase 2)
-    temp_consensus_validator* m_temp_consensus_validator;
+
+    // a block of the old delegate consensus (version 13) is taken only when the program knows its hash
+    bool m_delegate_blocks_need_hash = false;
+    std::string m_regtest_block_hashes;
 
     // validator proof of stake
     pos_chain m_pos;
@@ -1718,6 +1743,9 @@ namespace cryptonote
      * has started, until it works: see retry_reload()
      */
     bool rebuild_pos(uint64_t &bad_height);
+    // Puts the version of proof of stake blocks into the fork table from this height on, or takes it out
+    // (the largest number there is). False if the table cannot take it there.
+    bool set_pos_fork_height(uint64_t height);
     // the same, from the stored state if use_stored_state and that file can be used. If a block
     // after that state is not taken, stored_state_failed is set: it has to be done from the start
     bool rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &stored_state_failed);
@@ -1979,6 +2007,14 @@ namespace cryptonote
      * @param get_checkpoints if set, will be called to get checkpoints data
      */
     void load_compiled_in_block_hashes(const GetCheckpointsCallback& get_checkpoints);
+
+    /**
+     * @brief loads the content of a block hash file
+     *
+     * @param checkpoints the file's content
+     * @param check_sum whether the content has to have the SHA-256 that the program names
+     */
+    void load_block_hashes(const epee::span<const unsigned char> &checkpoints, bool check_sum);
 
     /**
      * @brief expands v2 transaction data from blockchain

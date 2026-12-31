@@ -816,11 +816,34 @@ TEST(ringct, ecdh_roundtrip)
     t0.amount = d2h(amount);
 
     t1 = t0;
-    ecdhEncode(t1, k);
-    ecdhDecode(t1, k);
+    ecdhEncode(t1, k, false);
+    ecdhDecode(t1, k, false);
     ASSERT_TRUE(t0.mask == t1.mask);
     ASSERT_TRUE(equalKeys(t0.mask, t1.mask));
     ASSERT_TRUE(t0.amount == t1.amount);
+    ASSERT_TRUE(equalKeys(t0.amount, t1.amount));
+  }
+}
+
+TEST(ringct, ecdh_roundtrip_short_amount)
+{
+  key k;
+  ecdhTuple t0, t1;
+
+  for (auto amount: test_amounts) {
+    skGen(k);
+
+    t0.mask = skGen();
+    t0.amount = d2h(amount);
+
+    t1 = t0;
+    ecdhEncode(t1, k, true);
+    // only 8 bytes of the amount are kept, and no mask
+    ASSERT_TRUE(equalKeys(t1.mask, zero()));
+    for (size_t i = 8; i < 32; ++i)
+      ASSERT_EQ(t1.amount.bytes[i], 0);
+    ecdhDecode(t1, k, true);
+    ASSERT_TRUE(equalKeys(t1.mask, genCommitmentMask(k)));
     ASSERT_TRUE(equalKeys(t0.amount, t1.amount));
   }
 }

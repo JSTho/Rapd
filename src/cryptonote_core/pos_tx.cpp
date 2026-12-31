@@ -37,6 +37,7 @@
 #include "cryptonote_config.h"
 #include "ringct/rctOps.h"
 #include "common/varint.h"
+#include "string_tools.h"
 
 extern "C"
 {
@@ -90,48 +91,62 @@ namespace cryptonote
       return keys;
     }
 
-    // What output `index` of a transaction pays, if it is an output for the stake address: the
-    // amount in the clear for transactions of version 1, the amount that the output's commitment
-    // holds otherwise. 0 if it is no such output or the amount cannot be read.
-    uint64_t get_stake_output_amount(const transaction &tx, size_t index, const crypto::key_derivation &derivation)
+    enum class stake_output { none, readable, unreadable };
+
+    // Whether output `index` of a transaction is an output for the stake address (by this
+    // derivation), and what it pays: the amount in the clear for transactions of version 1, the
+    // amount that the output's commitment holds otherwise.
+    stake_output read_stake_output(const transaction &tx, size_t index, const crypto::key_derivation &derivation, uint64_t &amount)
     {
+      amount = 0;
       const tx_out &out = tx.vout[index];
       if (out.target.type() != typeid(txout_to_key))
-        return 0;
+        return stake_output::none;
       crypto::public_key expected;
       if (!crypto::derive_public_key(derivation, index, stake_keys().address.m_spend_public_key, expected))
-        return 0;
+        return stake_output::none;
       if (expected != boost::get<txout_to_key>(out.target).key)
-        return 0;
+        return stake_output::none;
 
       if (tx.version == 1)
-        return out.amount;
+      {
+        amount = out.amount;
+        return stake_output::readable;
+      }
 
       const rct::rctSig &rv = tx.rct_signatures;
       if (rv.type != rct::RCTTypeFull && rv.type != rct::RCTTypeSimple && rv.type != rct::RCTTypeBulletproof && rv.type != rct::RCTTypeTax)
-        return 0;
+        return stake_output::unreadable;
       if (index >= rv.ecdhInfo.size() || index >= rv.outPk.size())
-        return 0;
+        return stake_output::unreadable;
 
       // the amount and its mask, as the sender encrypted them for the holder of the view key
       crypto::secret_key shared;
       crypto::derivation_to_scalar(derivation, index, shared);
+      // (a tax transaction keeps 8 bytes of the amount and makes the mask from the amount key)
       rct::ecdhTuple info = rv.ecdhInfo[index];
-      rct::ecdhDecode(info, rct::sk2rct(shared));
+      rct::ecdhDecode(info, rct::sk2rct(shared), rv.type == rct::RCTTypeTax);
       if (sc_check(info.mask.bytes) != 0 || sc_check(info.amount.bytes) != 0)
-        return 0;
+        return stake_output::unreadable;
       // they count only if they open the commitment that the transaction's sums were checked with
       rct::key commitment;
       rct::addKeys2(commitment, info.mask, info.amount, rct::H);
       if (!rct::equalKeys(commitment, rv.outPk[index].mask))
-        return 0;
+        return stake_output::unreadable;
       for (size_t i = 8; i < 32; ++i)
         if (info.amount.bytes[i] != 0)
-          return 0;
-      uint64_t amount = 0;
+          return stake_output::unreadable;
       for (size_t i = 0; i < 8; ++i)
         amount |= (uint64_t)info.amount.bytes[i] << (8 * i);
-      return amount;
+      return stake_output::readable;
+    }
+
+    // What output `index` of a transaction pays, if it is an output for the stake address. 0 if it
+    // is no such output or the amount cannot be read.
+    uint64_t get_stake_output_amount(const transaction &tx, size_t index, const crypto::key_derivation &derivation)
+    {
+      uint64_t amount;
+      return read_stake_output(tx, index, derivation, amount) == stake_output::readable ? amount : 0;
     }
   }
   //---------------------------------------------------------------
@@ -146,8 +161,80 @@ namespace cryptonote
     const boost::uuids::uuid network_id = get_config(nettype).NETWORK_ID;
     static_assert(sizeof(c.network_id) == sizeof(network_id.data), "the network id has 16 bytes");
     memcpy(c.network_id, network_id.data, sizeof(c.network_id));
-    c.deposit_start_height = get_config(nettype).POS_DEPOSIT_START_HEIGHT;
+    // the start that the program names for the network; not set: proof of stake is off
+    c.deposit_start_height = 0;
+    c.start_height = get_config(nettype).POS_START_HEIGHT;
+    c.genesis_time = c.start_height != 0 ? get_config(nettype).POS_GENESIS_TIME : 0;
     return c;
+  }
+  //---------------------------------------------------------------
+  bool get_pos_network_start(network_type nettype, const pos::config &c, crypto::hash &parent_id, std::vector<pos::deposit> &validators, std::string &err)
+  {
+    parent_id = crypto::null_hash;
+    validators.clear();
+    const config_t &settings = get_config(nettype);
+    if (settings.POS_START_PARENT_ID.size() != 2 * sizeof(crypto::hash) || !epee::string_tools::hex_to_pod(settings.POS_START_PARENT_ID, parent_id) || parent_id == crypto::null_hash)
+    {
+      err = "POS_START_PARENT_ID is not the id of a block (64 hex characters)";
+      return false;
+    }
+    validators.reserve(settings.POS_GENESIS_VALIDATORS.size());
+    for (size_t i = 0; i < settings.POS_GENESIS_VALIDATORS.size(); ++i)
+    {
+      pos::deposit d;
+      std::string why;
+      if (!parse_pos_genesis_entry(nettype, settings.POS_GENESIS_VALIDATORS[i], c, d, why))
+      {
+        err = "POS_GENESIS_VALIDATORS, entry " + std::to_string(i + 1) + ": " + why;
+        return false;
+      }
+      validators.push_back(d);
+    }
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool make_pos_genesis_entry(network_type nettype, const pos::bls_secret_key &validator_key, const account_public_address &payout, const pos::config &c, std::string &entry)
+  {
+    pos::deposit d;
+    if (!pos::bls::secret_key_to_public_key(validator_key, d.pubkey))
+      return false;
+    d.withdrawal.spend = payout.m_spend_public_key;
+    d.withdrawal.view = payout.m_view_public_key;
+    if (!pos::bls::sign(validator_key, pos::deposit_signing_root(d.pubkey, d.withdrawal, c), d.signature))
+      return false;
+    entry = epee::string_tools::pod_to_hex(d.pubkey) + ":" + get_account_address_as_str(nettype == FAKECHAIN ? MAINNET : nettype, false, payout) + ":" + epee::string_tools::pod_to_hex(d.signature);
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool parse_pos_genesis_entry(network_type nettype, const std::string &entry, const pos::config &c, pos::deposit &d, std::string &err)
+  {
+    const size_t first = entry.find(':'), second = first == std::string::npos ? std::string::npos : entry.find(':', first + 1);
+    if (second == std::string::npos || entry.find(':', second + 1) != std::string::npos)
+    {
+      err = "not of the form <validator key>:<payout address>:<signature>";
+      return false;
+    }
+    const std::string key = entry.substr(0, first), address = entry.substr(first + 1, second - first - 1), signature = entry.substr(second + 1);
+    if (key.size() != 2 * sizeof(d.pubkey) || !epee::string_tools::hex_to_pod(key, d.pubkey))
+    {
+      err = "the validator key is not 96 hex characters";
+      return false;
+    }
+    address_parse_info info;
+    if (!get_account_address_from_str(info, nettype == FAKECHAIN ? MAINNET : nettype, address) || info.is_subaddress || info.has_payment_id)
+    {
+      err = "the payout address is not a standard address of this network";
+      return false;
+    }
+    if (signature.size() != 2 * sizeof(d.signature) || !epee::string_tools::hex_to_pod(signature, d.signature))
+    {
+      err = "the signature is not 192 hex characters";
+      return false;
+    }
+    d.withdrawal.spend = info.address.m_spend_public_key;
+    d.withdrawal.view = info.address.m_view_public_key;
+    d.amount = c.min_activation_balance;
+    return true;
   }
   //---------------------------------------------------------------
   const crypto::secret_key &get_pos_stake_view_secret_key()
@@ -219,9 +306,82 @@ namespace cryptonote
         return false;
       amount += a;
     }
-    if (amount == 0 || amount < c.min_deposit_amount)
+    if (amount == 0 || amount < c.min_deposit_amount || amount > c.max_deposit_amount)
       return false;
     d.amount = amount;
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool is_pos_stake_address(const account_public_address &address)
+  {
+    return address == stake_keys().address;
+  }
+  //---------------------------------------------------------------
+  bool is_pos_deposit_extra(const std::vector<uint8_t> &extra)
+  {
+    // (the deposit field alone: the wallet passes it before the transaction's public key is put behind it)
+    return extra.size() >= deposit_tx_key_offset && memcmp(extra.data(), deposit_prefix, sizeof(deposit_prefix)) == 0;
+  }
+  //---------------------------------------------------------------
+  bool check_pos_stake_payment(const transaction &tx, const pos::config &c, std::string &why)
+  {
+    why.clear();
+    if (tx.vin.empty() || tx.vin[0].type() == typeid(txin_gen))
+      return true;
+
+    // the outputs for the stake address that the keys of the extra find: with the transaction
+    // public key (the first one of the extra), and with the additional key of the output's index
+    size_t found = 0, found_by_additional = 0, unreadable = 0;
+    const crypto::public_key tx_pub_key = get_tx_pub_key_from_extra(tx);
+    crypto::key_derivation derivation;
+    if (tx_pub_key != crypto::null_pkey && crypto::generate_key_derivation(tx_pub_key, stake_keys().view_secret_key, derivation))
+    {
+      for (size_t i = 0; i < tx.vout.size(); ++i)
+      {
+        uint64_t amount;
+        const stake_output o = read_stake_output(tx, i, derivation, amount);
+        if (o != stake_output::none)
+          ++found;
+        if (o == stake_output::unreadable)
+          ++unreadable;
+      }
+    }
+    const std::vector<crypto::public_key> additional = get_additional_tx_pub_keys_from_extra(tx);
+    for (size_t i = 0; i < additional.size() && i < tx.vout.size(); ++i)
+    {
+      crypto::key_derivation additional_derivation;
+      if (!crypto::generate_key_derivation(additional[i], stake_keys().view_secret_key, additional_derivation))
+        continue;
+      uint64_t amount;
+      if (read_stake_output(tx, i, additional_derivation, amount) != stake_output::none)
+        ++found_by_additional;
+    }
+    if (found == 0 && found_by_additional == 0)
+      return true;
+
+    if (found_by_additional != 0)
+    {
+      why = "pays the stake address in an output that no deposit counts (one of the transaction's additional public keys finds it): the coins would be lost";
+      return false;
+    }
+    pos::deposit d;
+    if (!get_pos_deposit_from_tx(tx, c, d))
+    {
+      why = c.min_deposit_amount == c.max_deposit_amount
+          ? "pays the stake address and is no deposit (a deposit has a deposit field and pays exactly " + print_money(c.min_deposit_amount) + "): the coins would be lost"
+          : "pays the stake address and is no deposit (a deposit has a deposit field and pays " + print_money(c.min_deposit_amount) + " to " + print_money(c.max_deposit_amount) + "): the coins would be lost";
+      return false;
+    }
+    if (unreadable != 0)
+    {
+      why = "pays the stake address in an output whose amount cannot be read, which the deposit does not count: the coins would be lost";
+      return false;
+    }
+    if (!pos::is_valid_deposit_signature(d, c))
+    {
+      why = "makes a deposit whose signature is not the validator key's signature for its payout address on this network: the coins would be lost";
+      return false;
+    }
     return true;
   }
   //---------------------------------------------------------------

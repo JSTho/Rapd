@@ -135,9 +135,14 @@ trusted daemon.
    that it misses and to the network tax, and only when 5 coins are left is it made to leave and
    paid out, which takes a little under six months.
 2. Stake: `stake <key_file>`. This sends a private transaction of 10 coins to the stake address
-   with the validator's public key, the wallet's main address as the payout address, and
+   with the validator's public key, a payout address, and
    a signature of the validator key. The wallet shows the fee (once proof of stake has started:
    the network tax, see "No fees: the network tax") and asks before it sends.
+   - The command line wallet does not stake from the wallet itself. It makes a staking wallet
+     for the validator out of its own seed, pays the stake into it and makes the deposit from
+     there, so the payout address is the staking wallet's and the wallet's own address is in no
+     deposit: see [STAKING_WALLET.md](STAKING_WALLET.md). The wallet RPC program stakes from
+     the wallet that it has open, and that wallet's main address is the payout address.
    - Every validator has the same stake, 10 coins, so the amount of a stake says nothing about
      who stakes. A payment of any other amount to the stake address is no deposit.
    - Who wants more coins at stake runs more validators, each with a key of its own. One wallet
@@ -172,7 +177,9 @@ trusted daemon.
    added where it applies.
 
 Payout addresses and validator public keys are public. (So is the amount, which is the same for
-every validator.)
+every validator.) With the command line wallet a validator's payout address is that of its
+staking wallet, which shows nothing of the wallet that it was made from
+([STAKING_WALLET.md](STAKING_WALLET.md)).
 
 A first validator, one that the program names for the start of a network, makes no deposit: see
 "How a network starts".
@@ -561,11 +568,14 @@ gone from the wallets and from the wallet RPC.
 
 ## For developers: test chains
 
-`rapidlyd --regtest --regtest-pos deposit_start_height=1` turns proof of stake on with small
-numbers: 4 second slots, 8 slots per epoch, 4 validators to start. On such a chain the start
+`rapidlyd --regtest --offline --regtest-pos deposit_start_height=1` turns proof of stake on with
+small numbers: 4 second slots, 8 slots per epoch, 4 validators to start. On such a chain the start
 follows from deposits, which saves a test the naming: deposits count from that height on, the
 first block after which 4 validators have their stake is the last block of the old kind, and its
-time is the start of slot 0. The public networks have no such start.
+time is the start of slot 0. The public networks have no such start. (Without `--offline` a
+daemon that has no peers does not count as synchronized, and `generateblocks` answers `BUSY`.
+Daemons that make a test network together leave it out and name each other with
+`--add-exclusive-node`.)
 
 A named start, as on a public network, is
 `--regtest-pos start_height=<height>,genesis_time=<second>` with

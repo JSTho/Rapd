@@ -115,9 +115,12 @@ What is different from Ethereum on purpose:
   by itself. Rapidly goes on with the chain whose state has the newest justified checkpoint.
 
 Staking is done from the wallet: `validator_new_key`, `stake`, `validator_status` and
-`validator_exit` on the command line, and the same as calls of the wallet RPC. Coins reach the
-stake address only as a deposit that `stake` makes: wallets and nodes refuse any other payment
-to it, and a block with one is invalid, as nobody could ever spend coins there. A node does a
+`validator_exit` on the command line, and the same as calls of the wallet RPC. The command line
+wallet stakes every validator from a staking wallet of its own, which it makes from its seed, so
+that a deposit does not publish the wallet's address
+([docs/STAKING_WALLET.md](docs/STAKING_WALLET.md)). Coins reach the stake address only as a
+deposit that `stake` makes: wallets and nodes refuse any other payment to it, and a block with
+one is invalid, as nobody could ever spend coins there. A node does a
 validator's duties when it is started with
 `--pos-validator-keys <key_file>`. A record beside the key file keeps the keys from signing
 anything that could get them slashed, also after a restart.
@@ -178,7 +181,9 @@ so its transactions use the free part of a block only.
 - sending to one or many receivers, sweeping, locked transfers, payment URIs (`rapd:`) and QR
   codes;
 - **staking**: validator keys, deposits, exits, the state of the wallet's validators, and the
-  entry of a first validator for the start of a network (`validator_genesis_entry`);
+  entry of a first validator for the start of a network (`validator_genesis_entry`); every
+  validator is staked from a staking wallet of its own, so that the wallet's address is in no
+  deposit (`staking`, `from_staking`; see [docs/STAKING_WALLET.md](docs/STAKING_WALLET.md));
 - **cold signing**: an offline wallet signs what a view-only wallet prepared (`sign_transfer`,
   `submit_transfer`, `export_outputs`, `import_key_images`);
 - **multisig** wallets (N of M) with the message system `mms`, and **Ledger** hardware wallets
@@ -340,7 +345,13 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
   network's addresses look alike.
 - The programs do not look for updates and have no DNS checkpoints: both used X-Cash's names.
 - Staking is public: a validator's public key, its payout address and its node's network address.
-  Relay nodes hide the last of the three.
+  Relay nodes hide the last of the three. With the command line wallet the payout address is
+  that of the validator's staking wallet, not the wallet's own.
+- The wallet's swaps between Rapd and Monero are trades on a Haveno network, and no Haveno
+  network lists Rapd yet. They were tested against Haveno on a local test network on one
+  computer, not on a public one ([docs/SAVINGS.md](docs/SAVINGS.md)).
+- A Rapd subaddress is written like a Monero subaddress (both start with `8`), and no program
+  can tell the two apart.
 
 ## Tests
 
@@ -363,6 +374,8 @@ build/release/tests/unit_tests/unit_tests --gtest_filter='pos_*:tax*'
 - [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md): proof of stake, how a network starts, relay
   nodes in front of a validator, rewards, the network tax, the RPC calls and wallet commands
   that belong to them
+- [docs/SAVINGS.md](docs/SAVINGS.md): the wallet's Monero savings account and the swaps between
+  Rapd and Monero; [contrib/haveno](contrib/haveno) has what a Haveno network needs to list Rapd
 - [docs/build.md](docs/build.md): building on each system
 - [docs/ANONYMITY_NETWORKS.md](docs/ANONYMITY_NETWORKS.md), [docs/I2P_SAM.md](docs/I2P_SAM.md),
   [docs/proxies.md](docs/proxies.md): Tor, I2P and proxies

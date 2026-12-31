@@ -96,7 +96,7 @@ Staking wallets do not hide amounts: every validator's stake stays public.
 
 | Command | What it does |
 |---|---|
-| `stake [index=<N1>[,<N2>,...]] [<priority>] <amount> <key_file> [<validator_public_key>]` | Stakes for the validator through its staking wallet: pays the stake and an allowance for the deposit's cost into the staking wallet, waits until the payment is in a block, and makes the deposit from there. It asks once, before anything is sent. If the staking wallet holds enough already, no payment is made. |
+| `stake [index=<N1>[,<N2>,...]] [<priority>] [<amount>] <key_file> [<validator_public_key>]` | Stakes for the validator through its staking wallet: pays the stake and an allowance for the deposit's cost into the staking wallet, waits until the payment is in a block, and makes the deposit from there. It asks once, before anything is sent. If the staking wallet holds enough already, no payment is made. Every validator stakes exactly 10 Rapd, so `<amount>` can be left out. |
 | `staking` | The staking wallets with their validators' state, what each holds, and what is on its way to it. It reads the chain for each of them. |
 | `staking new <key_file> [<validator_public_key>]` | Makes a validator's staking wallet without staking and shows its address, so that you can pay into it ahead of time. |
 | `staking restore [<key_file>] [<height>]` | Finds the staking wallets again for a wallet that was restored from its seed. They read the chain from where the wallet itself reads, or from the height that you give. With a height, a staking wallet that reads from a later block also reads the chain again from there. |
@@ -106,8 +106,9 @@ Staking wallets do not hide amounts: every validator's stake stays public.
 
 Where a command takes a validator's public key, its first six characters or more are enough.
 
-`stake` checks what would stop the deposit before any coin moves: the smallest deposit, the
-validator's state, and the address that the validator pays out to already.
+`stake` checks what would stop the deposit before any coin moves: the amount (every validator
+stakes exactly 10 Rapd), the start of proof of stake on a network that names its first block,
+the validator's state, and the address that the validator pays out to already.
 
 While `stake` waits for the payment, Ctrl-C ends the waiting and nothing else. The coins are
 then in the staking wallet or on their way there, and `stake` with the same words makes the

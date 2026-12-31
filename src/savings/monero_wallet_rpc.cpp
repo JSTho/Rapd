@@ -167,6 +167,16 @@ namespace savings
       END_KV_SERIALIZE_MAP()
     };
 
+    struct ATTRIBUTE
+    {
+      std::string key;
+      std::string value;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(key)
+        KV_SERIALIZE(value)
+      END_KV_SERIALIZE_MAP()
+    };
+
     struct AUTO_REFRESH_REQ
     {
       bool enable = true;
@@ -551,6 +561,34 @@ namespace savings
   {
     EMPTY req, res;
     invoke("refresh", req, res, LONG_CALL);
+  }
+
+  void monero_wallet_rpc_client::set_attribute(const std::string &key, const std::string &value)
+  {
+    ATTRIBUTE req;
+    req.key = key;
+    req.value = value;
+    EMPTY res;
+    invoke("set_attribute", req, res, SHORT_CALL);
+  }
+
+  bool monero_wallet_rpc_client::get_attribute(const std::string &key, std::string &value)
+  {
+    ATTRIBUTE req, res;
+    req.key = key;
+    try
+    {
+      invoke("get_attribute", req, res, SHORT_CALL);
+    }
+    catch (const rpc_error &e)
+    {
+      // Monero's WALLET_RPC_ERROR_CODE_ATTRIBUTE_NOT_FOUND
+      if (e.code == -45)
+        return false;
+      throw;
+    }
+    value = res.value;
+    return true;
   }
 
   void monero_wallet_rpc_client::set_auto_refresh(bool enable, uint32_t period_seconds)

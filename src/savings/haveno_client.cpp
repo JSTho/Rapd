@@ -142,6 +142,8 @@ namespace swaps
       r.taker_fee = t.taker_fee();
       r.buyer_security_deposit = t.buyer_security_deposit();
       r.seller_security_deposit = t.seller_security_deposit();
+      r.buyer_payout_tx_fee = t.buyer_payout_tx_fee();
+      r.seller_payout_tx_fee = t.seller_payout_tx_fee();
       r.buyer_payout_amount = t.buyer_payout_amount();
       r.seller_payout_amount = t.seller_payout_amount();
       r.price = t.price();

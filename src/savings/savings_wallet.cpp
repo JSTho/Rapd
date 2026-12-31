@@ -44,6 +44,9 @@ namespace savings
 {
   namespace
   {
+    // the name of the note in the Monero wallet's file that says from which height the account reads the chain
+    const char READ_FROM_ATTRIBUTE[] = "rapidly.read_from_height";
+
     epee::wipeable_string key_hex(const crypto::secret_key &key)
     {
       static const char digits[] = "0123456789abcdef";
@@ -258,6 +261,20 @@ namespace savings
       m_address = m_rpc->get_main_address();
       if (m_address != expected_address)
         throw rpc_error("the savings account's file belongs to another wallet (its address is " + m_address + ", this wallet's is " + expected_address + ")");
+      if (create)
+      {
+        // Written into the account's file: a swap wallet that is made later reads the chain from the same height
+        // (see read_from_height). An account without the note works as well.
+        try
+        {
+          m_rpc->set_attribute(READ_FROM_ATTRIBUTE, std::to_string(restore_height));
+          m_rpc->store();
+        }
+        catch (const rpc_error &e)
+        {
+          MWARNING("The height from which the savings account reads the chain could not be written into its file: " << e.what());
+        }
+      }
     }
     catch (const rpc_error &e)
     {
@@ -268,6 +285,22 @@ namespace savings
       return false;
     }
     m_started = true;
+    return true;
+  }
+
+  bool savings_wallet::read_from_height(uint64_t &height)
+  {
+    std::string text;
+    if (!m_started || !m_rpc->get_attribute(READ_FROM_ATTRIBUTE, text) || text.empty() || text.size() > 19)
+      return false;
+    uint64_t h = 0;
+    for (char c : text)
+    {
+      if (c < '0' || c > '9')
+        return false;
+      h = h * 10 + static_cast<uint64_t>(c - '0');
+    }
+    height = h;
     return true;
   }
 

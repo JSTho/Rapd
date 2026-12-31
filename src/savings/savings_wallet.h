@@ -71,6 +71,9 @@ namespace savings
     // Starts Monero's wallet program and opens the savings account in it, making it first if `create` (then the
     // chain is read from `restore_height` on). False with the reason in err; nothing is left running then.
     bool start(const savings_config &config, const crypto::secret_key &rapidly_spend_secret, bool create, uint64_t restore_height, std::string &err);
+    // The height of the Monero chain from which the account reads it: what it was made with, or restored with.
+    // False if the account's file does not say. Throws rpc_error.
+    bool read_from_height(uint64_t &height);
     // Saves the account and ends the program.
     void stop();
     // Started, and the program is still there.

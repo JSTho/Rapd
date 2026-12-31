@@ -126,6 +126,9 @@ namespace savings
     monero_sent sweep_all(const std::string &address, bool do_not_relay);
     // The wallet's history, newest last.
     std::vector<monero_transfer> get_transfers(bool in, bool out, bool pending, bool pool);
+    // A note that the wallet file keeps under a name. get: false if the wallet has no note of that name.
+    void set_attribute(const std::string &key, const std::string &value);
+    bool get_attribute(const std::string &key, std::string &value);
 
   private:
     template<class t_request, class t_response>

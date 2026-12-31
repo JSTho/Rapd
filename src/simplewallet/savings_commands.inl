@@ -245,7 +245,21 @@ namespace
         throw std::runtime_error("the Monero transaction that was to be sent is not the one that was made");
       const std::string metadata = std::move(m_prepared.metadata);
       m_prepared = savings::monero_prepared();
-      const std::string sent = m_s.rpc().relay(metadata);
+      std::string sent;
+      try
+      {
+        sent = m_s.rpc().relay(metadata);
+      }
+      catch (const savings::rpc_error &e)
+      {
+        // Monero's wallet program answered with an error of its own: it could not hand the transaction to its node,
+        // and keeps no record of it. (Its answer is the same when the node took the transaction and only the node's
+        // answer was lost. The swaps send only deposits this way, from the user's savings to the user's swap wallet:
+        // a second one loses nothing, and the swap wallet counts the first as soon as it sees it.)
+        if (!e.no_connection && e.code != 0)
+          throw swaps::send_refused(e.what());
+        throw;
+      }
       if (sent != txid)
         throw std::runtime_error("Monero's wallet program sent the transaction " + sent + ", not " + txid);
     }
@@ -399,8 +413,8 @@ bool simple_wallet::savings_ready()
     return true;
   if (m_savings)
   {
-    // Monero's wallet program ended behind the wallet's back
-    m_savings.reset();
+    // Monero's wallet program ended behind the wallet's back. The swaps use the savings account: they end with it.
+    stop_savings();
     fail_msg_writer() << tr("Monero's wallet program has ended. Close and open the wallet to start it again.");
     return false;
   }
@@ -824,10 +838,84 @@ void simple_wallet::write_swaps_file(const std::string &blob)
     throw std::runtime_error("could not write " + swaps_file());
 }
 //----------------------------------------------------------------------------------------------------
-// Connects to the Haveno daemon and gets its account ready. The wallet's keys must be unlocked.
-bool simple_wallet::connect_swaps()
+// Gets the Haveno daemon's account ready. The wallet's keys must be unlocked, and the savings account open.
+// The daemon's account holds its keys and its Monero wallet, the swap wallet. A daemon that has none yet gets one
+// whose Monero wallet is made from this wallet's keys, as the savings account is. A daemon that was started again
+// has its account closed, and it is opened again here. Then the daemon has to find its network and its wallet.
+// False, with a message, when the account cannot be used now; throws when the daemon does not answer.
+bool simple_wallet::ready_haveno_account(swaps::haveno_api &haveno)
 {
-  if (m_swap_engine)
+  const crypto::secret_key &spend = m_wallet->get_account().get_keys().m_spend_secret_key;
+  const epee::wipeable_string account_password = savings::derive_secret_text(spend, "Haveno account password");
+  const std::string account_password_str(account_password.data(), account_password.size());
+  const cryptonote::network_type monero_nettype = savings::monero_nettype_for(m_wallet->nettype());
+  const savings::monero_keys swap_keys = savings::derive_monero_keys(spend, savings::monero_wallet_kind::swap, monero_nettype);
+  if (!haveno.account_exists())
+  {
+    epee::wipeable_string words;
+    if (!savings::monero_seed_words(swap_keys, words))
+      throw std::runtime_error("the swap wallet's seed could not be made");
+    // The swap wallet reads the Monero chain from where the savings account reads it: its first Monero came out of
+    // savings, or came after savings were there. A wallet that makes the account anew (on another computer, or
+    // after the daemon's data folder was lost) so finds what an earlier account left in the swap wallet.
+    uint64_t height = m_savings->rpc().get_height();
+    height = height > 10 ? height - 10 : 0;
+    uint64_t savings_from = 0;
+    if (m_savings->read_from_height(savings_from) && savings_from < height)
+      height = savings_from;
+    message_writer() << (boost::format(tr("Making this wallet's account in the Haveno daemon (its Monero wallet is the swap wallet, read from block %lu of the Monero chain on)...")) % height).str();
+    haveno.create_account_from_seed(account_password_str, std::string(words.data(), words.size()), height);
+  }
+  else if (!haveno.is_account_open())
+  {
+    try
+    {
+      haveno.open_account(account_password_str);
+    }
+    catch (const swaps::swap_error &e)
+    {
+      if (e.no_connection)
+        throw;
+      fail_msg_writer() << tr("The Haveno daemon has an account that this wallet cannot open: ") << e.what();
+      fail_msg_writer() << tr("It was made by another wallet or in Haveno itself. Open it there, or give the daemon a data folder of its own for this wallet.");
+      return false;
+    }
+  }
+  // the daemon is ready when it has found its network and its wallet
+  bool told = false;
+  const time_t deadline = time(NULL) + 600;
+  // Ctrl-C ends the wait. A swap that is being followed is already watching for it.
+  const bool was_watching = m_in_swap_watch.exchange(true);
+  if (!was_watching)
+    m_swap_interrupted = false;
+  const epee::scope_guard watch_guard([&](){ m_in_swap_watch = was_watching; });
+  while (!haveno.is_app_initialized())
+  {
+    if (!told)
+      message_writer() << tr("Waiting for the Haveno daemon to find its network (Ctrl-C to stop waiting)...");
+    told = true;
+    if (m_swap_interrupted || time(NULL) > deadline)
+    {
+      fail_msg_writer() << tr("The Haveno daemon is not ready yet.");
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  }
+
+  // An account that the daemon made itself, or that was made in Haveno, has a swap wallet with a seed of its own.
+  if (!m_haveno_foreign_account_told && haveno.get_primary_address() != savings::monero_address(swap_keys, monero_nettype))
+  {
+    m_haveno_foreign_account_told = true;
+    message_writer(console_color_yellow, false) << tr("The Haveno daemon's Monero wallet (the swap wallet) was not made from this wallet's keys: this wallet's seed does not restore it. Its seed is in Haveno. (A daemon that is started with --passwordRequired=true lets the wallet make it.)");
+  }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+// With `daemon_needed` the Haveno daemon is asked each time whether its account is still open: it may have been
+// started again since the last command.
+bool simple_wallet::connect_swaps(bool daemon_needed)
+{
+  if (m_swap_engine && !daemon_needed)
     return true;
   if (!swaps::swaps_built())
   {
@@ -836,6 +924,18 @@ bool simple_wallet::connect_swaps()
   }
   if (!savings_possible(false) || !savings_ready())
     return false;
+  if (m_swap_engine)
+  {
+    try
+    {
+      return ready_haveno_account(*m_haveno);
+    }
+    catch (const std::exception &e)
+    {
+      fail_msg_writer() << tr("Swaps are not available: ") << e.what();
+      return false;
+    }
+  }
   epee::wipeable_string api_password = m_haveno_password;
   if (api_password.empty())
     if (const char *env = getenv("RAPIDLY_HAVENO_PASSWORD"))
@@ -850,64 +950,8 @@ bool simple_wallet::connect_swaps()
   {
     std::unique_ptr<swaps::haveno_api> haveno = swaps::make_haveno_client(m_haveno_address, std::string(api_password.data(), api_password.size()), m_haveno_allow_remote);
     const std::string version = haveno->get_version();
-    // The daemon's account holds its keys and its Monero wallet, the swap wallet. A daemon that has none yet gets
-    // one whose Monero wallet is made from this wallet's keys, as the savings account is.
-    const crypto::secret_key &spend = m_wallet->get_account().get_keys().m_spend_secret_key;
-    const epee::wipeable_string account_password = savings::derive_secret_text(spend, "Haveno account password");
-    const std::string account_password_str(account_password.data(), account_password.size());
-    const cryptonote::network_type monero_nettype = savings::monero_nettype_for(m_wallet->nettype());
-    const savings::monero_keys swap_keys = savings::derive_monero_keys(spend, savings::monero_wallet_kind::swap, monero_nettype);
-    if (!haveno->account_exists())
-    {
-      epee::wipeable_string words;
-      if (!savings::monero_seed_words(swap_keys, words))
-        throw std::runtime_error("the swap wallet's seed could not be made");
-      // nothing was paid to it before now
-      uint64_t height = m_savings->rpc().get_height();
-      height = height > 10 ? height - 10 : 0;
-      message_writer() << tr("Making this wallet's account in the Haveno daemon (its Monero wallet is the swap wallet)...");
-      haveno->create_account_from_seed(account_password_str, std::string(words.data(), words.size()), height);
-    }
-    else if (!haveno->is_account_open())
-    {
-      try
-      {
-        haveno->open_account(account_password_str);
-      }
-      catch (const swaps::swap_error &e)
-      {
-        if (e.no_connection)
-          throw;
-        fail_msg_writer() << tr("The Haveno daemon has an account that this wallet cannot open: ") << e.what();
-        fail_msg_writer() << tr("It was made by another wallet or in Haveno itself. Open it there, or give the daemon a data folder of its own for this wallet.");
-        return false;
-      }
-    }
-    // the daemon is ready when it has found its network and its wallet
-    bool told = false;
-    const time_t deadline = time(NULL) + 600;
-    m_swap_interrupted = false;
-    m_in_swap_watch = true;
-    const epee::scope_guard watch_guard([&](){ m_in_swap_watch = false; });
-    while (!haveno->is_app_initialized())
-    {
-      if (!told)
-        message_writer() << tr("Waiting for the Haveno daemon to find its network (Ctrl-C to stop waiting)...");
-      told = true;
-      if (m_swap_interrupted || time(NULL) > deadline)
-      {
-        fail_msg_writer() << tr("The Haveno daemon is not ready yet.");
-        return false;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    }
-
-    // An account that the daemon made itself, or that was made in Haveno, has a swap wallet with a seed of its own.
-    if (!m_haveno_foreign_account_told && haveno->get_primary_address() != savings::monero_address(swap_keys, monero_nettype))
-    {
-      m_haveno_foreign_account_told = true;
-      message_writer(console_color_yellow, false) << tr("The Haveno daemon's Monero wallet (the swap wallet) was not made from this wallet's keys: this wallet's seed does not restore it. Its seed is in Haveno. (A daemon that is started with --passwordRequired=true lets the wallet make it.)");
-    }
+    if (!ready_haveno_account(*haveno))
+      return false;
 
     m_swap_checking.reset(new swap_checking(*m_wallet, m_swap_confirmations));
     m_swap_savings.reset(new swap_savings(*m_savings));
@@ -966,9 +1010,32 @@ void simple_wallet::run_swaps(uint32_t only_number, bool follow)
   m_in_swap_watch = true;
   const epee::scope_guard watch_guard([&](){ m_in_swap_watch = false; });
   std::map<uint32_t, std::string> last_status;
-  bool told = false;
+  bool told = false, any_error = false, account_refused = false;
   while (true)
   {
+    // A Haveno daemon that was started again while its swaps are followed has its account closed, and no step can
+    // be made until it is open again. (An account that could not be opened is not tried again and again.)
+    if (any_error && !account_refused)
+    {
+      try
+      {
+        if (!m_haveno->is_account_open())
+        {
+          message_writer() << tr("The Haveno daemon was started again: opening its account...");
+          if (ready_haveno_account(*m_haveno))
+            message_writer() << tr("The Haveno daemon is ready again.");
+          else
+            account_refused = true;
+        }
+      }
+      catch (const std::exception &)
+      {
+        // it does not answer: the steps say so
+      }
+      if (m_swap_interrupted)
+        break;
+    }
+    any_error = false;
     bool any_unfinished = false, any_changed = false;
     std::vector<uint32_t> numbers;
     for (const swaps::swap_record &r : m_swap_engine->records())
@@ -978,7 +1045,8 @@ void simple_wallet::run_swaps(uint32_t only_number, bool follow)
       swaps::swap_record *r = m_swap_engine->find(number);
       if (!r || (only_number != 0 && number != only_number))
         continue;
-      if (swaps::is_final(r->get_state()) || r->get_state() == swaps::swap_state::attention)
+      // a swap that waits for the user is left alone, but for one in a dispute: the step says how the dispute stands
+      if (swaps::is_final(r->get_state()) || (r->get_state() == swaps::swap_state::attention && !r->disputed))
         continue;
       const swaps::step_result res = m_swap_engine->step(*r);
       if (res.status != last_status[number])
@@ -1003,6 +1071,7 @@ void simple_wallet::run_swaps(uint32_t only_number, bool follow)
         }
       }
       any_changed = any_changed || res.changed;
+      any_error = any_error || res.error;
       if (!swaps::is_final(r->get_state()) && r->get_state() != swaps::swap_state::attention)
         any_unfinished = true;
     }
@@ -1212,7 +1281,8 @@ bool simple_wallet::swap_cmd(const std::vector<std::string> &args)
   if (pwd_container)
     m_swap_password = pwd_container->password();
   const epee::scope_guard password_guard([this](){ m_swap_password = boost::none; });
-  if (!connect_swaps())
+  // the list is what the wallet knows: it is shown also when the daemon does not answer
+  if (!connect_swaps(sub != "list"))
     return true;
   try
   {

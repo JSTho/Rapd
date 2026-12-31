@@ -272,6 +272,8 @@ message TradeInfo {
     uint64 taker_fee = 8;
     uint64 buyer_security_deposit = 9;
     uint64 seller_security_deposit = 10;
+    uint64 buyer_payout_tx_fee = 13;
+    uint64 seller_payout_tx_fee = 14;
     uint64 buyer_payout_amount = 15;
     uint64 seller_payout_amount = 16;
     string price = 17;

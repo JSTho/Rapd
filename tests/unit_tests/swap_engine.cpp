@@ -51,6 +51,7 @@ namespace
   {
     bool initialized = true;
     bool down = false;                  // nothing answers
+    bool account_closed = false;        // as after a start: it answers, and shows no offers, no trades and no accounts
     xmr_balances bal;
     std::vector<offer_info> offers;     // of others
     std::vector<offer_info> my_offers;
@@ -131,11 +132,11 @@ namespace
 
     std::string get_version() override { check(); return "1.15.0"; }
     bool account_exists() override { check(); return true; }
-    bool is_account_open() override { check(); return true; }
+    bool is_account_open() override { check(); return !account_closed; }
     void create_account_from_seed(const std::string &, const std::string &, uint64_t) override { check(); }
     void open_account(const std::string &) override { check(); }
-    bool is_app_initialized() override { check(); return initialized; }
-    xmr_balances get_balances() override { check(); return bal; }
+    bool is_app_initialized() override { check(); return initialized && !account_closed; }
+    xmr_balances get_balances() override { check(); if (account_closed) throw swap_error("Account not open"); return bal; }
     std::string get_primary_address() override { check(); return "XMR-swap-wallet"; }
     std::string new_subaddress() override { check(); return "XMR-swap-wallet-" + std::to_string(++subaddresses); }
     std::string send_xmr(const std::string &address, uint64_t amount) override
@@ -171,7 +172,7 @@ namespace
       accounts.push_back(a);
       return a;
     }
-    std::vector<payment_account> get_payment_accounts() override { check(); return accounts; }
+    std::vector<payment_account> get_payment_accounts() override { check(); return account_closed ? std::vector<payment_account>() : accounts; }
     void delete_payment_account(const std::string &id) override
     {
       check();
@@ -189,7 +190,7 @@ namespace
       check();
       std::vector<offer_info> r;
       for (const offer_info &o : offers)
-        if (o.direction == direction)
+        if (o.direction == direction && !account_closed)
           r.push_back(o);
       return r;
     }
@@ -198,7 +199,7 @@ namespace
       check();
       std::vector<offer_info> r;
       for (const offer_info &o : my_offers)
-        if (o.direction == direction)
+        if (o.direction == direction && !account_closed)
           r.push_back(o);
       return r;
     }
@@ -273,7 +274,7 @@ namespace
     {
       check();
       const auto it = trades.find(trade_id);
-      if (it == trades.end())
+      if (it == trades.end() || account_closed)
         return false;
       trade = it->second;
       return true;
@@ -287,7 +288,7 @@ namespace
           r.push_back(t.second);
       return r;
     }
-    std::vector<trade_info> get_failed_trades() override { check(); return failed; }
+    std::vector<trade_info> get_failed_trades() override { check(); return account_closed ? std::vector<trade_info>() : failed; }
     void confirm_payment_sent(const std::string &trade_id) override { check(); ++sent_confirms; trades.at(trade_id).is_payment_sent = true; }
     void confirm_payment_received(const std::string &trade_id) override
     {
@@ -378,6 +379,7 @@ namespace
     uint64_t prepared_amount = 0;
     bool send_fails = false;
     bool send_answer_lost = false;
+    int send_refusals = 0;           // so many sends are refused with an answer: nothing is sent
 
     std::string address() override { return "XMR-savings"; }
     uint64_t unlocked_balance() override { return unlocked; }
@@ -394,6 +396,11 @@ namespace
     {
       if (txid != prepared_txid) throw std::runtime_error("not the transaction that was made");
       prepared_txid.clear();
+      if (send_refusals > 0)
+      {
+        --send_refusals;
+        throw send_refused("Failed to commit tx.");
+      }
       if (send_fails)
       {
         send_fails = false;
@@ -796,6 +803,35 @@ TEST(swap_engine, the_deposit_is_looked_for_before_it_is_sent_again)
   EXPECT_EQ(1u, v.savings.sent.size());
 }
 
+TEST(swap_engine, a_deposit_that_is_refused_is_made_again_without_the_wait)
+{
+  world w;
+  w.add_sell_offer();
+  w.take(direction::to_savings, "sell-1");
+  // Monero's wallet program answers that it did not send (its node is busy): nothing went out, nothing to look for
+  w.savings.send_refusals = 5;
+  for (int i = 0; i < 5; ++i)
+  {
+    const step_result r = w.step();
+    EXPECT_FALSE(r.changed);
+    EXPECT_NE(std::string::npos, r.status.find("could not be sent")) << r.status;
+    EXPECT_TRUE(w.savings.sent.empty());
+    EXPECT_TRUE(w.rec().fund_txid.empty());
+    EXPECT_EQ(0u, w.rec().fund_count);
+    EXPECT_EQ(swap_state::funding, w.state());
+  }
+  w.reopen();
+  // the node is ready: the deposit goes out at the next step, and counts as the first one
+  EXPECT_TRUE(w.step().changed);
+  ASSERT_EQ(1u, w.savings.sent.size());
+  EXPECT_EQ("xmr-tx-6", w.rec().fund_txid);
+  EXPECT_EQ(1u, w.rec().fund_count);
+  w.confirm_deposit();
+  w.run();
+  EXPECT_EQ(swap_state::trade_started, w.state());
+  EXPECT_EQ(1u, w.savings.sent.size());
+}
+
 TEST(swap_engine, a_deposit_that_keeps_getting_lost_stops_the_swap)
 {
   world w;
@@ -923,6 +959,98 @@ TEST(swap_engine, a_swap_cannot_start_on_what_is_not_there)
   EXPECT_EQ(12500250000ull, w.rec().rapd_amount);
   // the least deposit of Haveno (0.1) is more than 15% of half a Monero
   EXPECT_EQ(XMR / 10 + XMR / 400 + XMR / 100, w.rec().funds_needed);
+}
+
+TEST(swap_engine, a_daemon_that_is_not_ready_ends_no_swap)
+{
+  make_params p;
+  p.dir = direction::to_checking;
+  p.xmr_amount = XMR;
+  p.price = "26000";
+  // An open offer. The daemon is started again: its account is closed, and it shows no offer and no trade.
+  {
+    world w;
+    w.engine->make(p);
+    w.run();
+    w.confirm_deposit();
+    w.run();
+    ASSERT_EQ(swap_state::offer_open, w.state());
+    EXPECT_FALSE(w.step().error);
+    const int saves = w.saves;
+    w.haveno.account_closed = true;
+    const step_result r = w.step();
+    EXPECT_TRUE(r.error);
+    EXPECT_FALSE(r.changed);
+    EXPECT_NE(std::string::npos, r.status.find("not ready"));
+    EXPECT_EQ(swap_state::offer_open, w.state());
+    // it cannot be given up either: the offer is still Haveno's, and would trade with nobody following it
+    EXPECT_THROW(w.engine->cancel(w.rec()), swap_error);
+    EXPECT_EQ(swap_state::offer_open, w.state());
+    EXPECT_EQ(0, w.haveno.cancels);
+    EXPECT_EQ(0, w.haveno.deletes);
+    EXPECT_EQ(saves, w.saves);
+    // the same for a daemon that is open and still starting
+    w.haveno.account_closed = false;
+    w.haveno.initialized = false;
+    EXPECT_TRUE(w.step().error);
+    EXPECT_EQ(swap_state::offer_open, w.state());
+    // ready again: the offer is there as before, and is taken
+    w.haveno.initialized = true;
+    EXPECT_NE(std::string::npos, w.run().find("nobody took it yet"));
+    w.haveno.taken("my-offer-1", XMR);
+    w.run();
+    EXPECT_EQ(swap_state::trade_started, w.state());
+  }
+  // a swap that has not sent its deposit sends none, and does not fail for a payment account that was not taken
+  {
+    world w;
+    w.add_sell_offer();
+    w.take(direction::to_savings, "sell-1");
+    w.haveno.account_closed = true;
+    EXPECT_TRUE(w.step().error);
+    EXPECT_EQ(swap_state::funding, w.state());
+    EXPECT_TRUE(w.savings.sent.empty());
+    EXPECT_EQ(0, w.haveno.created_accounts);
+    EXPECT_THROW(w.engine->cancel(w.rec()), swap_error);
+    EXPECT_EQ(swap_state::funding, w.state());
+    w.haveno.account_closed = false;
+    w.run();
+    EXPECT_EQ(1u, w.savings.sent.size());
+  }
+  // a trade in which the Rapd is due: nothing is paid, and the trade is not taken for lost
+  {
+    world w;
+    w.buyer_until_payment_is_due();
+    w.haveno.account_closed = true;
+    EXPECT_TRUE(w.step().error);
+    EXPECT_EQ(swap_state::trade_started, w.state());
+    EXPECT_TRUE(w.checking.sent.empty());
+    w.haveno.account_closed = false;
+    w.run();
+    EXPECT_EQ(1u, w.checking.sent.size());
+  }
+  // a step that fails says so, and one that only waits does not
+  {
+    world w;
+    w.buyer_until_payment_is_due();
+    w.haveno.down = true;
+    const step_result r = w.step();
+    EXPECT_TRUE(r.error);
+    EXPECT_EQ(0u, r.status.find("not now: "));
+    w.haveno.down = false;
+    w.run();
+    EXPECT_FALSE(w.step().error);
+  }
+  // a swap that has ended asks the daemon nothing
+  {
+    world w;
+    w.engine->make(p);
+    w.run();
+    w.engine->cancel(w.rec());
+    ASSERT_EQ(swap_state::canceled, w.state());
+    w.haveno.down = true;
+    EXPECT_FALSE(w.step().error);
+  }
 }
 
 TEST(swap_engine, the_buyer_pays_the_agreed_price_and_no_other)
@@ -1214,6 +1342,144 @@ TEST(swap_engine, a_trade_that_fails_in_haveno)
     w.engine->cancel(w.rec());
     EXPECT_EQ(swap_state::canceled, w.state());
     EXPECT_FALSE(w.engine->has_unfinished());
+  }
+}
+
+TEST(swap_engine, a_dispute_is_the_users_and_its_end_is_told)
+{
+  // the buyer has paid and the trade goes to the arbitrator
+  {
+    world w;
+    w.buyer_until_payment_is_due();
+    w.run();
+    ASSERT_EQ(swap_state::payment_reported, w.state());
+    trade_info &t = w.haveno.trades["sell-1"];
+    t.dispute_state = "DISPUTE_OPENED";
+    w.run();
+    EXPECT_EQ(swap_state::attention, w.state());
+    EXPECT_TRUE(w.rec().disputed);
+    EXPECT_NE(std::string::npos, w.rec().note.find("in dispute (DISPUTE_OPENED)"));
+    // a step looks at the dispute and changes nothing while it stands as it did
+    int saves = w.saves;
+    step_result r = w.step();
+    EXPECT_FALSE(r.changed);
+    EXPECT_FALSE(r.error);
+    EXPECT_EQ(0u, r.status.find("needs you: "));
+    EXPECT_EQ(saves, w.saves);
+    // what the arbitrator's own daemon calls its states is not a decision for a trader's
+    t.dispute_state = "ARBITRATOR_SENT_DISPUTE_CLOSED_MSG";
+    w.step();
+    EXPECT_NE(std::string::npos, w.rec().note.find("in dispute (ARBITRATOR_SENT_DISPUTE_CLOSED_MSG)"));
+    // decided, and the payout is not out yet
+    t.dispute_state = "DISPUTE_CLOSED";
+    w.step();
+    EXPECT_NE(std::string::npos, w.rec().note.find("has not paid out yet"));
+    // paid out: the wallet says what came, and moves nothing by itself
+    t.is_payout_published = true;
+    t.buyer_payout_amount = XMR + XMR * 15 / 100 - 1343400000;
+    t.seller_payout_amount = XMR * 15 / 100 - 1343400000;
+    w.haveno.bal.available = w.haveno.bal.balance = t.buyer_payout_amount;
+    saves = w.saves;
+    r = w.step();
+    EXPECT_FALSE(r.changed);
+    EXPECT_EQ(saves + 1, w.saves);
+    EXPECT_EQ(swap_state::attention, w.state());
+    EXPECT_NE(std::string::npos, w.rec().note.find("the dispute is decided: the trade paid out 1.1486566 XMR to this wallet (free after 10 Monero blocks)"));
+    EXPECT_NE(std::string::npos, w.rec().note.find("swap abandon 1"));
+    t.is_payout_unlocked = true;
+    w.step();
+    EXPECT_EQ(std::string::npos, w.rec().note.find("free after"));
+    EXPECT_EQ(0, w.haveno.sweeps);
+    EXPECT_EQ(0, w.haveno.completes);
+    EXPECT_EQ(1u, w.checking.sent.size());
+    // it is kept over a restart of the wallet, and is set aside by hand
+    w.reopen();
+    EXPECT_TRUE(w.rec().disputed);
+    EXPECT_EQ(swap_state::attention, w.state());
+    w.engine->abandon(w.rec());
+    EXPECT_EQ(swap_state::canceled, w.state());
+    EXPECT_FALSE(w.step().error);
+  }
+  // the seller is told its own side of the payout
+  {
+    world w;
+    w.seller_until_payment_is_awaited();
+    trade_info &t = w.haveno.trades["buy-1"];
+    t.dispute_state = "DISPUTE_REQUESTED";
+    w.run();
+    EXPECT_EQ(swap_state::attention, w.state());
+    EXPECT_EQ(0, w.haveno.received_confirms);
+    t.dispute_state = "DISPUTE_CLOSED";
+    t.is_payout_published = t.is_payout_unlocked = true;
+    t.buyer_payout_amount = 2 * XMR;
+    t.seller_payout_amount = XMR / 4;
+    w.step();
+    EXPECT_NE(std::string::npos, w.rec().note.find("the trade paid out 0.25 XMR to this wallet."));
+    EXPECT_EQ(0, w.haveno.received_confirms);
+  }
+  // a daemon that does not answer, or does not know the trade any more, leaves the note as it is
+  {
+    world w;
+    w.buyer_until_payment_is_due();
+    w.run();
+    w.haveno.trades["sell-1"].dispute_state = "DISPUTE_OPENED";
+    w.run();
+    const std::string note = w.rec().note;
+    w.haveno.down = true;
+    EXPECT_TRUE(w.step().error);
+    EXPECT_EQ(note, w.rec().note);
+    w.haveno.down = false;
+    w.haveno.account_closed = true;
+    EXPECT_FALSE(w.step().error);
+    EXPECT_EQ(note, w.rec().note);
+    w.haveno.account_closed = false;
+    // nor does a trade that the daemon shows without a dispute
+    for (const char *state : {"NO_DISPUTE", ""})
+    {
+      w.haveno.trades["sell-1"].dispute_state = state;
+      const int saves = w.saves;
+      w.step();
+      EXPECT_EQ(note, w.rec().note);
+      EXPECT_EQ(saves, w.saves);
+    }
+    w.haveno.trades.clear();
+    w.step();
+    EXPECT_EQ(note, w.rec().note);
+    EXPECT_EQ(swap_state::attention, w.state());
+  }
+  // a swap that waits for the user for another reason asks the daemon nothing
+  {
+    world w;
+    w.buyer_until_payment_is_due();
+    w.haveno.trades["sell-1"].offer.counter_currency_code = "BTC";
+    w.run();
+    ASSERT_EQ(swap_state::attention, w.state());
+    EXPECT_FALSE(w.rec().disputed);
+    w.haveno.down = true;
+    const step_result r = w.step();
+    EXPECT_FALSE(r.error);
+    EXPECT_EQ(0u, r.status.find("needs you: "));
+  }
+  // a file of swaps from before this was remembered is read as before
+  {
+    world w;
+    w.buyer_until_payment_is_due();
+    w.run();
+    std::string blob = w.engine->store();
+    const size_t at = blob.find("\"disputed\"");
+    ASSERT_NE(std::string::npos, at);
+    // the entry and the comma before it
+    const size_t from = blob.rfind(',', at), to = blob.find_first_of(",}", at);
+    ASSERT_NE(std::string::npos, from);
+    ASSERT_NE(std::string::npos, to);
+    blob.erase(from, to - from);
+    ASSERT_EQ(std::string::npos, blob.find("disputed"));
+    world v;
+    ASSERT_TRUE(v.engine->load(blob));
+    ASSERT_EQ(1u, v.engine->records().size());
+    EXPECT_FALSE(v.rec().disputed);
+    EXPECT_EQ(w.rec().pay_txid, v.rec().pay_txid);
+    EXPECT_EQ(w.rec().state, v.rec().state);
   }
 }
 
@@ -1742,15 +2008,18 @@ TEST(swap_engine, moving_what_is_free_to_savings)
     w.haveno.bal.available = XMR / 2;
     EXPECT_TRUE(w.engine->sweep_to_savings().empty());
   }
-  // Monero that is bound in a trade or on its way stays where it is
+  // Monero that is bound in an offer or a trade, or on its way, is not free: Haveno's sweep leaves it, and all
+  // that is free moves (not "nearly all" as a payment, which Monero's wallet can fail to make from several outputs)
   {
     world w;
     w.haveno.bal.available = 3 * XMR;
+    w.haveno.bal.balance = 5 * XMR;
+    w.haveno.bal.pending = XMR / 2;
+    w.haveno.bal.reserved_offer = XMR / 2;
     w.haveno.bal.reserved_trade = XMR;
     ASSERT_EQ(1u, w.engine->sweep_to_savings().size());
-    EXPECT_EQ(0, w.haveno.sweeps);
-    ASSERT_EQ(1u, w.haveno.sends.size());
-    EXPECT_EQ(3 * XMR - XMR / 100, w.haveno.sends[0].second);
+    EXPECT_EQ(1, w.haveno.sweeps);
+    EXPECT_TRUE(w.haveno.sends.empty());
   }
   // the deposit of a swap that has not begun is not taken away from under it
   {
@@ -1888,6 +2157,37 @@ TEST(swap_engine, the_payout_moves_to_savings_when_the_swap_wallet_shows_it)
     EXPECT_EQ(swap_state::attention, w.state());
     EXPECT_EQ(0, w.haveno.sweeps);
   }
+  // A buyer without a deposit gets what it bought less its half of the payout's Monero fee (Haveno takes the fee
+  // from both sides): that is a swap that went well
+  {
+    world w;
+    w.buyer_until_payment_is_due();
+    w.run();
+    trade_info &t = w.haveno.trades["sell-1"];
+    t.is_payment_received = t.is_payout_published = t.is_payout_unlocked = true;
+    t.buyer_payout_tx_fee = 940200000;
+    t.buyer_payout_amount = XMR - t.buyer_payout_tx_fee;
+    t.payout_tx_id = "payout-1";
+    w.haveno.bal.available = w.haveno.bal.balance = t.buyer_payout_amount;
+    w.run();
+    EXPECT_EQ(swap_state::done, w.state());
+    EXPECT_EQ(1, w.haveno.sweeps);
+  }
+  // but not when more is missing than that share
+  {
+    world w;
+    w.buyer_until_payment_is_due();
+    w.run();
+    trade_info &t = w.haveno.trades["sell-1"];
+    t.is_payment_received = t.is_payout_published = t.is_payout_unlocked = true;
+    t.buyer_payout_tx_fee = 940200000;
+    t.buyer_payout_amount = XMR - t.buyer_payout_tx_fee - 1;
+    t.payout_tx_id = "payout-1";
+    w.haveno.bal.available = w.haveno.bal.balance = t.buyer_payout_amount;
+    w.run();
+    EXPECT_EQ(swap_state::attention, w.state());
+    EXPECT_EQ(0, w.haveno.sweeps);
+  }
 }
 
 TEST(swap_engine, the_file_of_the_swaps)
@@ -1903,6 +2203,7 @@ TEST(swap_engine, the_file_of_the_swaps)
   ASSERT_EQ(1u, v.engine->records().size());
   const swap_record &a = w.rec(), &b = v.rec();
   EXPECT_EQ(a.number, b.number);
+  EXPECT_EQ(a.disputed, b.disputed);
   EXPECT_EQ(a.dir, b.dir);
   EXPECT_EQ(a.maker, b.maker);
   EXPECT_EQ(a.state, b.state);

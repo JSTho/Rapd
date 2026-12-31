@@ -98,6 +98,7 @@ namespace swaps
     uint64_t pay_time = 0;
     std::string sweep_txid;
     std::string note;
+    bool disputed = false;            // the wallet stopped because the trade is in a dispute: a step says how it stands
 
     direction get_direction() const { return static_cast<direction>(dir); }
     swap_state get_state() const { return static_cast<swap_state>(state); }
@@ -122,6 +123,7 @@ namespace swaps
   struct step_result
   {
     bool changed = false;     // the record moved on: call again
+    bool error = false;       // the step could not be made now: the daemon or a node did not answer, refused, or is not ready
     std::string status;       // where the swap is, for the user
   };
 
@@ -172,6 +174,8 @@ namespace swaps
     // Starts a swap with an offer of the wallet's own.
     swap_record &make(const make_params &params);
     // Does what can be done for the swap now. Errors of the programs come back as the status, with changed false.
+    // For a swap that waits for the user nothing is done; if it waits because of a dispute, its note is brought up
+    // to how the dispute stands.
     step_result step(swap_record &record);
     // Gives up a swap that has not traded yet (takes the offer back).
     void cancel(swap_record &record);
@@ -190,6 +194,8 @@ namespace swaps
     step_result step_funding(swap_record &record);
     step_result step_offer_open(swap_record &record);
     step_result step_trade(swap_record &record);
+    step_result step_dispute(swap_record &record);
+    std::string dispute_note(const swap_record &record, const trade_info &trade) const;
     step_result pay(swap_record &record, const trade_info &trade);
     step_result begin_take(swap_record &record);
     step_result begin_make(swap_record &record);

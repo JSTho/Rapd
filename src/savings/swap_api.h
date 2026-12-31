@@ -62,6 +62,13 @@ namespace swaps
     bool no_connection; // the Haveno daemon was not reached
   };
 
+  // A transaction that the savings account's program answered it could not hand to its node (the node refused it,
+  // is busy, or did not answer). It counts as not sent. Any other error of a send leaves open whether it went out.
+  struct send_refused: public std::runtime_error
+  {
+    explicit send_refused(const std::string &what): std::runtime_error(what) {}
+  };
+
   // An offer on the Haveno network. Amounts of Monero are in piconero.
   struct offer_info
   {
@@ -98,7 +105,9 @@ namespace swaps
     uint64_t taker_fee = 0;
     uint64_t buyer_security_deposit = 0;
     uint64_t seller_security_deposit = 0;
-    uint64_t buyer_payout_amount = 0;
+    uint64_t buyer_payout_tx_fee = 0;   // each side's share of the Monero fee of the payout, taken from what it gets
+    uint64_t seller_payout_tx_fee = 0;
+    uint64_t buyer_payout_amount = 0;   // what the payout gives each side, after that share
     uint64_t seller_payout_amount = 0;
     std::string price;
     std::string volume;               // Rapd to pay, as a decimal text
@@ -245,7 +254,8 @@ namespace swaps
     virtual uint64_t unlocked_balance() = 0;
     // Makes the transaction that sends `amount` to `address` and keeps it ready: its hash. Nothing is sent.
     virtual std::string prepare_send(const std::string &address, uint64_t amount, uint64_t &fee) = 0;
-    // Sends the transaction that prepare_send made last.
+    // Sends the transaction that prepare_send made last. Throws send_refused when the account's program
+    // answers that it could not send it; after any other error it may have gone out.
     virtual void send_prepared(const std::string &txid) = 0;
     // How many blocks deep a transaction is that the account sent: 0 while it is in no block, -1 if the
     // account does not know it (it was never sent, or was dropped by the network).

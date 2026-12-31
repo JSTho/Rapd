@@ -93,6 +93,7 @@ namespace swaps
         KV_SERIALIZE_N(r.pay_time, "pay_time")
         KV_SERIALIZE_N(r.sweep_txid, "sweep_txid")
         KV_SERIALIZE_N(r.note, "note")
+        KV_SERIALIZE_N(r.disputed, "disputed")
       END_KV_SERIALIZE_MAP()
     };
 
@@ -409,14 +410,22 @@ namespace swaps
 
   step_result swap_engine::step(swap_record &record)
   {
+    step_result result;
     try
     {
-      return step_inner(record);
+      // A daemon that is starting, or whose account is not open, shows no offers and no trades (the real one answers
+      // some of these calls with empty lists, not with errors): nothing may be concluded from what it does not show.
+      const swap_state s = record.get_state();
+      if (is_final(s) || s == swap_state::attention || m_haveno.is_app_initialized())
+        return step_inner(record);
+      result = waiting("the Haveno daemon is not ready: it is starting, or its account is not open");
     }
     catch (const std::exception &e)
     {
-      return waiting(std::string("not now: ") + e.what());
+      result = waiting(std::string("not now: ") + e.what());
     }
+    result.error = true;
+    return result;
   }
 
   step_result swap_engine::step_inner(swap_record &record)
@@ -436,9 +445,40 @@ namespace swaps
       case swap_state::done: return waiting("done");
       case swap_state::failed: return waiting("failed: " + record.note);
       case swap_state::canceled: return waiting("canceled" + (record.note.empty() ? std::string() : ": " + record.note));
-      case swap_state::attention: return waiting("needs you: " + record.note);
+      case swap_state::attention: return record.disputed ? step_dispute(record) : waiting("needs you: " + record.note);
     }
     return waiting("?");
+  }
+
+  // What a trade in a dispute is to the user: the arbitrator decides, and when they have, what the trade paid out.
+  std::string swap_engine::dispute_note(const swap_record &record, const trade_info &trade) const
+  {
+    // DISPUTE_CLOSED is what a trader's Haveno says when the arbitrator has decided
+    static const std::string closed = "_CLOSED";
+    const std::string &state = trade.dispute_state;
+    if (state.size() < closed.size() || state.compare(state.size() - closed.size(), closed.size(), closed) != 0)
+      return "the trade is in dispute (" + state + "): the arbitrator decides, open Haveno to talk to them";
+    if (!trade.is_payout_published)
+      return "the dispute is decided, and the trade has not paid out yet: open Haveno to see it";
+    const uint64_t paid_out = record.get_direction() == direction::to_savings ? trade.buyer_payout_amount : trade.seller_payout_amount;
+    return "the dispute is decided: the trade paid out " + xmr(paid_out) + " to this wallet" + (trade.is_payout_unlocked ? "" : " (free after 10 Monero blocks)")
+        + ". \"swap sweep\" moves what is free in the swap wallet to savings, \"swap abandon " + std::to_string(record.number) + "\" sets this swap aside";
+  }
+
+  // A swap that stopped for a dispute stays the user's to end. The wallet only says how the dispute stands now.
+  step_result swap_engine::step_dispute(swap_record &record)
+  {
+    trade_info trade;
+    if (m_haveno.is_app_initialized() && m_haveno.get_trade(record.offer_id, trade) && !trade.dispute_state.empty() && trade.dispute_state != "NO_DISPUTE")
+    {
+      const std::string note = dispute_note(record, trade);
+      if (note != record.note)
+      {
+        record.note = note;
+        save_all();
+      }
+    }
+    return waiting("needs you: " + record.note);
   }
 
   std::string swap_engine::make_payment_account(swap_record &record)
@@ -642,7 +682,19 @@ namespace swaps
     record.fund_count += 1;
     record.updated = m_now();
     save_all();
-    m_savings->send_prepared(txid);
+    try
+    {
+      m_savings->send_prepared(txid);
+    }
+    catch (const send_refused &e)
+    {
+      // it counts as not sent: there is nothing to look for, and the next step makes the transaction anew
+      record.fund_txid.clear();
+      record.fund_count -= 1;
+      record.updated = m_now();
+      save_all();
+      return waiting(std::string("the deposit could not be sent from savings (") + e.what() + "): the Monero node may not be ready. Trying again");
+    }
     return moved(xmr(shortfall) + " sent from savings to the swap wallet as the deposit (Monero transaction " + txid + ")");
   }
 
@@ -808,7 +860,8 @@ namespace swaps
     }
     if (trade.dispute_state != "NO_DISPUTE" && !trade.dispute_state.empty())
     {
-      record.note = "the trade is in dispute (" + trade.dispute_state + "): the arbitrator decides, open Haveno to talk to them";
+      record.disputed = true;
+      record.note = dispute_note(record, trade);
       changed(record, swap_state::attention);
       return moved(record.note);
     }
@@ -920,9 +973,10 @@ namespace swaps
 
     if (state == swap_state::payout)
     {
-      // what the payout gave this wallet: the buyer its deposit and the Monero it bought, the seller its deposit
+      // What the payout gave this wallet: the buyer its deposit and the Monero it bought, the seller its deposit,
+      // each less its share of the payout's Monero fee. A buyer without a deposit so gets a little less than it bought.
       const uint64_t paid_out = dir == direction::to_savings ? trade.buyer_payout_amount : trade.seller_payout_amount;
-      if (dir == direction::to_savings && paid_out != 0 && paid_out < trade.amount)
+      if (dir == direction::to_savings && paid_out != 0 && paid_out + trade.buyer_payout_tx_fee < trade.amount)
       {
         record.note = "the trade paid out " + xmr(paid_out) + " to this wallet, less than the " + xmr(trade.amount) + " that it bought: open Haveno to see how the trade ended";
         changed(record, swap_state::attention);
@@ -1041,6 +1095,9 @@ namespace swaps
     const swap_state s = record.get_state();
     if (s == swap_state::funding || s == swap_state::offer_open)
     {
+      // as in step(): a daemon that is not ready shows neither the offer nor a trade of it
+      if (!m_haveno.is_app_initialized())
+        throw swap_error("the Haveno daemon is not ready (it is starting, or its account is not open): try again in a moment");
       // what a step may have left behind whose end the wallet did not see
       if (s == swap_state::funding && record.maker)
       {
@@ -1115,13 +1172,16 @@ namespace swaps
     if (bal.available <= keep)
       return txids;
     const std::string address = m_savings->address();
-    if (keep == 0 && bal.pending == 0 && bal.reserved_offer == 0 && bal.reserved_trade == 0)
+    if (keep == 0)
     {
+      // Nothing has to stay: Haveno's own sweep, which takes every free output that is worth its fee. What an offer
+      // or a trade holds is not free (Haveno keeps those outputs frozen), nor is what is still on its way. (A payment
+      // of nearly all that is free, as below, is one that Monero's wallet can fail to make from several outputs.)
       if (bal.available > SWEEP_DUST)
         txids = m_haveno.sweep_xmr(address);
       return txids;
     }
-    // something stays, or is bound in offers and trades: send only the part that is free and not kept
+    // something stays: send only the part that is free and not kept
     const uint64_t spare = bal.available - keep;
     if (spare > FEE_ALLOWANCE + SWEEP_DUST)
       txids.push_back(m_haveno.send_xmr(address, spare - FEE_ALLOWANCE));

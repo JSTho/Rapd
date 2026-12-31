@@ -462,7 +462,8 @@ namespace cryptonote
     std::string swaps_file() const;
     bool read_swaps_file(std::string &blob);
     void write_swaps_file(const std::string &blob);
-    bool connect_swaps();
+    bool connect_swaps(bool daemon_needed = true);
+    bool ready_haveno_account(swaps::haveno_api &haveno);
     void print_swap(const swaps::swap_record &r);
     void run_swaps(uint32_t only_number, bool follow);
     bool start_swap(swaps::direction dir, const std::vector<std::string> &args);

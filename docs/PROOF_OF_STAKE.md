@@ -331,6 +331,8 @@ takes about an hour for every year of the chain.
   paid out to the payout address once it is at least 0.05 coins, about a day's reward of a
   full stake, so rewards do not compound.
   Payouts are outputs of a block's miner transaction and unlock like any miner output.
+  In the command line wallet they arrive in the validator's staking wallet, and `from_staking`
+  moves them to the wallet ([STAKING_WALLET.md](STAKING_WALLET.md)).
 - The balance pays the network tax (see "No fees: the network tax"): at the end of every epoch
   it loses what an output loses in 32 seconds, 1.07 atomic units for 10 coins, against the 20.28
   that a validator with that stake earns in the epoch. The tax comes out of the balance before

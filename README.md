@@ -62,10 +62,13 @@ its own consensus and its own economics:
 Inherited from Monero, through X-Cash:
 
 - **Ring signatures** with a fixed ring size of 21: the output that a payment spends is hidden
-  among 20 others.
+  among 20 others. Under proof of stake they have the form of Monero's CLSAG, extended to prove
+  the network tax as well (see "No fees: the network tax").
 - **One-time addresses**: an address never appears on the chain, so nobody but the sender and
   the receiver can tell who was paid.
-- **Hidden amounts**: RingCT with Bulletproofs range proofs.
+- **Hidden amounts**: RingCT. Under proof of stake as Monero's main network has them today:
+  Bulletproofs+ range proofs, and amounts encrypted in 8 bytes with masks made from the shared
+  secret; X-Cash's blocks before it have Bulletproofs.
 - **Subaddresses and accounts**, integrated addresses and payment ids.
 - **View keys**: a view-only wallet sees what comes in and cannot spend.
 - **Proofs**: of a payment (`get_tx_key`, `get_tx_proof`), of having spent (`get_spend_proof`),
@@ -135,14 +138,34 @@ From the start of proof of stake a transaction pays no fee. Instead:
 | Where it goes | to the mother wallet: as the last output of every transaction, and for the stakes as an output of a block once 0.05 Rapd have gathered |
 | The mother wallet | the tax that it receives, and its change, pay no tax when they are spent; its address is part of the program |
 | Time to send | a transaction must be in a block within 10 minutes of being made |
+| Full blocks | when blocks are full, payments whose coins have rested longest go first (the coin-age rule below) |
 
 A validator that does all its duties is still paid out about 1.9 times its stake per year: the
 reward of an epoch on 10 Rapd is 20.28 of the smallest unit, the tax on them 1.07.
 
-The network enforces the tax with a ring signature of its own kind (`RCTTypeTax`): it proves that
-a transaction's outputs are worth exactly what its inputs are worth after the tax for their age,
-without telling which ring member is spent. The mother wallet's outputs are recognised from
-their form alone, without a list.
+The network enforces the tax with a ring signature of its own kind (`RCTTypeTax`), in the form of
+Monero's CLSAG with three keys for every ring member: it proves that a transaction's outputs are
+worth exactly what its inputs are worth after the tax for their age, without telling which ring
+member is spent. One Bulletproof+ covers the outputs and what the rounding of the tax leaves. The
+mother wallet's outputs are recognised from their form alone, without a list.
+
+### When blocks are full: the coin-age rule
+
+There are no fees to bid with, so the coins' age decides. The first 20 kB of every block are
+free for any transaction, about seven payments a second. Past them a transaction must show that
+the tax it pays is at least a certain amount: 0.000001 Rapd per kilobyte of the transaction,
+doubled with every further 10 kB of the block. Its signature proves this without telling the
+tax: the transaction names a power of two, and its range proof covers the tax less that amount.
+A block puts the transactions that show the least per byte first.
+
+The tax grows with the amount and with the time since the coins last moved, so the coins that
+have rested longest go first, and a sender's rate is tied to what they hold. For example, a
+minimum of 0.0001 Rapd means that 10 Rapd have to rest 50 minutes between payments, and 1,000
+Rapd half a minute. In quiet times nothing changes: nobody needs to show anything. The wallet
+asks its node what a transaction needs, shows it before sending, and when the coins have not
+accrued enough yet, says how long to wait. A transaction weighs at most 20 kB, so a payment
+with many inputs is split into more transactions. The mother wallet's own outputs pay no tax,
+so its transactions use the free part of a block only.
 
 ## Wallets
 
@@ -283,15 +306,20 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
 - No network is launched (see the note at the top).
 - The first validators' stakes are coins that the start makes: whoever names the first
   validators gives each of them 10 Rapd.
-- The tax signature has had no outside review.
+- The tax signature, in its CLSAG form with the coin-age claim, has had no outside review.
 - Once proof of stake has started, multisig wallets and hardware wallets cannot send: the tax
   signature is not part of their protocols.
 - Under the tax a payment has at most 13 receivers, and must reach a block within 10 minutes.
   With cold signing: make, sign and send within those 10 minutes.
 - The owner of the mother wallet sees every tax amount, and so learns of each payment roughly
   its amount times the age of its coins.
-- Without fees nothing makes a sender pay for room in blocks: one sender can fill every block
-  (300 kB a second) for free.
+- When blocks are full, a sender with many coins can still fill them for longer than one with
+  few, at the cost of the tax on them; a payment of a few coins that have just arrived waits
+  until they have rested (the wallet says how long). The free part of a block, 20 kB, can be
+  filled by anyone for free.
+- A coin-age claim is public: it tells that the payment's tax is at least that amount, and so
+  something of its coins' amount and age. The wallet claims what its node advises, so a node
+  that is not your own can make it claim more than it needs.
 - A validator's node needs a clock that is right to within 20 milliseconds, and a block has a
   third of a second to reach the other validators.
 - Addresses still start with `XCA`, as X-Cash's do, and the main network's and the test

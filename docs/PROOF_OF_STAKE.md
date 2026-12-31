@@ -390,6 +390,28 @@ when it is spent, to the mother wallet:
   telling which member is spent, that the outputs other than the tax add up to that share of the
   inputs. This is new cryptography: it should be checked by outside cryptographers before it holds
   real money.
+- Its parts are those of Monero's main network today, extended for the tax (`src/ringct/rctSigs.cpp`):
+  - For each input a pseudo output `C' = a' G + v H` and a scaled amount `S = y G + p v H`, where
+    `p` is the share that the age of the real member leaves (a 64-bit fraction, as a scalar).
+  - A ring signature of the CLSAG form with three keys for every member `i`: its output key `P_i`,
+    `C_i - C'` and `p_i C' - S`, where `p_i` is the share of that member. The signer knows the
+    secret of all three for the real member only: `x`, `z = mask - a'` and `w = p a' - y`. The
+    signature holds the key image `I = x Hp(P)` (in the input, as before), `D = z Hp(P) / 8`,
+    `E = w Hp(P) / 8`, one scalar per member and `c1`: 32 x (ring size + 3) bytes, 768 with a ring
+    of 21. The keys are combined with three hashes (domains `Rapd_tax_CLSAG_agg_0` to `_agg_2`)
+    over the ring, the shares, `C'`, `S`, `I`, `D` and `E`; the rounds hash the ring, the shares,
+    `C'`, `S`, the message and `L`, `R` (domain `Rapd_tax_CLSAG_round`).
+  - The sum check: the scaled amounts add up to `2^64` times the untaxed outputs plus a remainder
+    `R` below `2^64` (the rounding of the tax), which the transaction holds.
+  - One Bulletproof+ over the outputs, the tax output less the claim (next point), and `R`, so that
+    no amount is below zero and the remainder is below `2^64`. At most 16 values: a payment has at
+    most 13 receivers.
+  - Amounts encrypted in 8 bytes, with the masks of the outputs made from the shared secret, as in
+    Monero since 2019 (`genCommitmentMask`), so that a wallet needs no mask from the sender.
+- The coin-age claim: one byte of the transaction (`taxClaim`), 0 for none, `k` from 1 to 64 for
+  "the tax is at least `2^(k-1)` atomic units". The range proof is made for the tax output's
+  commitment less `claim x H`, so it proves the claim without telling the tax. A wallet sets it
+  only when blocks are full (next point).
 - A transaction counts its tax to a slot of its own (`taxSlot`). A block takes it only if that
   slot is the block's slot or one of the 600 seconds before it (`tax_window_slots`). After that a
   node passes it on to nobody and drops it from its pool within 30 seconds (at once if another
@@ -405,8 +427,33 @@ when it is spent, to the mother wallet:
   is made from that as when a wallet is restored from its spend key.
 - The owner of the mother wallet sees each tax amount, and so learns of every payment roughly its
   amount times the age of its coins.
-- Without fees nothing makes a sender pay for room in blocks: one sender can fill every block
-  (300 kB a second) for free and push other payments back.
+- When blocks are full the coin-age rule decides which payments go first. In a block's order,
+  the transaction that ends at a total of `W` bytes of the block's transactions (the miner
+  transaction is not counted) needs a claim of at least `ceil(weight x 2^floor((W - F - 1) / S) / 1024)`
+  atomic units if `W` is above `F`; `F` is the free part (`claim_free_weight`, 20 kB, about seven
+  payments) and `S` the step (`claim_step_weight`, 10 kB). Without a claim a block holds `F`
+  bytes of transactions; past it a unit per kilobyte is needed, doubled every 10 kB. A block whose
+  order breaks the rule is invalid. The rule needs no state: it is checked on each block alone.
+  - A proposer goes through its pool, the most claim per byte first, and puts each transaction
+    before those taken so far if they all still keep the rule; the block has the least claim per
+    byte first. A pool orders its transactions by claim per byte, and refuses one that no block
+    can take (`too_big`).
+  - Since the tax grows with the amount and the age of the coins, the coins that have rested
+    longest go first, and a sender's rate is tied to what they hold. With a minimum of 0.0001 Rapd,
+    10 Rapd have to rest 50 minutes between payments, 1,000 Rapd half a minute. In quiet times
+    nobody needs a claim.
+  - The wallet asks its node (`get_pos_info` with `claim_weight`) for the least claim with which
+    a transaction of that weight gets into the next block, and uses it if its tax covers it.
+    Otherwise it refuses and says how long the coins have to rest. A wallet makes no transaction
+    heavier than `F` in the proof of stake era: it splits a payment into more transactions instead.
+  - A claim is public: it tells that the transaction's tax is at least that amount, and so
+    something of its coins' amount and age. The wallet takes its node's advice, so a node that is
+    not the user's own can make it claim more than the block needs. With its own node a wallet
+    claims the least that gets the transaction into the next block.
+  - The mother wallet's own outputs pay no tax, so its transactions cannot claim: when blocks are
+    full past `F` they wait for room in the free part.
+  - What a sender with many coins can still do: fill blocks for longer, at the cost of the tax on
+    its coins; anyone can fill the free part for free.
 
 What the wallets show:
 
@@ -417,6 +464,9 @@ What the wallets show:
   stake has started.
 - Files of unsigned or signed transactions made by wallets of earlier versions are refused:
   make them again with this version.
+- When blocks are full, the prompt of `transfer` and of the sweeps says what the transaction shows
+  of its tax; when its coins have not accrued enough, the wallet refuses with "Blocks are full: a
+  transaction needs coins that have rested longer now" and the minutes to wait.
 
 What does not work in the proof of stake era: multisig wallets and hardware wallets cannot send
 (the tax signature is not part of their protocols), and a reserve proof of the mother wallet leaves
@@ -465,11 +515,11 @@ If every validator leaves, no block can be made any more. Where the deposit of a
 is in a block already, the chain stands still until that validator becomes active and goes on
 with its blocks. Where there is none, the chain stops for good.
 
-## Daemon RPC (JSON RPC, version 2.18)
+## Daemon RPC (JSON RPC, version 2.19)
 
 | Method | |
 |---|---|
-| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`) |
+| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`); the coin-age rule (`claim_free_weight`, `claim_step_weight`), and with `claim_weight` in the request the least claim byte with which a transaction of that weight gets into the next block (`claim_advice`: 0 for none, 255 when no claim gets it in) and its amount (`claim_needed`) |
 | `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout; before proof of stake has started, the validators that the start names |
 | `submit_pos_exit` | hands in a signed exit (`validator_index`, `epoch`, `signature`) |
 

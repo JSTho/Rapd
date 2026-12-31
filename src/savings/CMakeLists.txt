@@ -85,6 +85,7 @@ set(savings_sources
   monero_wallet_rpc.cpp
   savings_keys.cpp
   savings_wallet.cpp
+  staking_keys.cpp
   swap_engine.cpp)
 
 set(savings_headers)

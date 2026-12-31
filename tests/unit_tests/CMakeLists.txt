@@ -109,6 +109,7 @@ set(unit_tests_sources
   aligned.cpp
   rpc_version_str.cpp
   savings.cpp
+  staking_wallet.cpp
   swap_engine.cpp
   zmq_rpc.cpp
   i2p_sam.cpp)

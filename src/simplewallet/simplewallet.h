@@ -487,6 +487,31 @@ namespace cryptonote
     std::atomic<bool> m_in_swap_watch;    // a swap is being followed: Ctrl-C ends the following only
     std::atomic<bool> m_swap_interrupted;
 
+    // The staking wallets, one for every validator that the wallet stakes for: staking_commands.inl
+    struct staking_ref;
+    bool staking_cmd(const std::vector<std::string> &args);
+    bool from_staking_cmd(const std::vector<std::string> &args);
+    bool staking_possible(bool quiet);
+    bool staking_main_key(crypto::secret_key &spend);
+    std::string staking_file(const std::string &tag) const;
+    std::vector<staking_ref> staking_known() const;
+    void staking_remember(std::vector<staking_ref> &list);
+    std::unique_ptr<tools::wallet2> staking_make_wallet();
+    std::unique_ptr<tools::wallet2> staking_open(const pos::bls_public_key &validator, bool create, uint64_t restore_height, bool &created, std::string &err);
+    bool staking_collect(std::vector<staking_ref> &list, std::vector<std::string> &unknown);
+    bool staking_find(const std::string &arg, const std::vector<staking_ref> &list, staking_ref &found);
+    bool staking_stopped() const;
+    uint64_t staking_birth_height(const std::string &validator_hex, const std::string &staking_address, const cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::entry &validator, uint64_t daemon_height, bool &known_before) const;
+    bool staking_refresh(tools::wallet2 &w);
+    bool staking_wait_for(tools::wallet2 &w, uint64_t needed);
+    void staking_commit(tools::wallet2 &w, std::vector<tools::wallet2::pending_tx> &ptx_vector);
+    bool stake_from_staking_wallet(const pos::bls_secret_key &key, const pos::bls_public_key &pubkey, uint64_t amount, uint32_t priority, const std::set<uint32_t> &subaddr_indices);
+    bool staking_add_status(cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &validators, std::map<std::string, std::string> &address_notes);
+
+    boost::program_options::variables_map m_staking_vm;   // the program's options, for the wallets that are opened beside the main one
+    std::atomic<bool> m_in_staking_wait;  // a staking wallet reads the chain or waits for a payment: Ctrl-C ends that only
+    std::atomic<bool> m_staking_interrupted;
+
     epee::math_helper::once_a_time_seconds<1> m_inactivity_checker;
     boost::posix_time::ptime m_next_refresh; // Rapidly: auto refresh slots at random 80-100 s steps
     epee::math_helper::once_a_time_seconds<90> m_mms_checker;

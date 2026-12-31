@@ -84,6 +84,7 @@
 #include "time_helper.h"
 #include "savings/amounts.h"
 #include "savings/files.h"
+#include "savings/staking_keys.h"
 #include "QrCode.hpp"
 #include "net/parse.h"
 
@@ -241,6 +242,8 @@ namespace
   const char* USAGE_STAKE("stake [index=<N1>[,<N2>,...]] [<priority>] <amount> <key_file> [<validator_public_key>]");
   const char* USAGE_VALIDATOR_EXIT("validator_exit <key_file> [<validator_public_key>]");
   const char* USAGE_VALIDATOR_STATUS("validator_status [<key_file>]");
+  const char* USAGE_STAKING("staking [new <key_file> [<validator_public_key>] | restore [<key_file>] [<height>] | seed <validator_public_key>]");
+  const char* USAGE_FROM_STAKING("from_staking [<priority>] (<validator_public_key>|all)");
   const char* USAGE_SIGN_TRANSFER("sign_transfer [export_raw] [<filename>]");
   const char* USAGE_SET_LOG("set_log <level>|{+,-,}<categories>");
   const char* USAGE_ACCOUNT("account\n"
@@ -3971,6 +3974,7 @@ bool simple_wallet::help(const std::vector<std::string> &args/* = std::vector<st
     message_writer() << tr("\"sweep_all <address>\" - Send whole balance to another wallet.");
     message_writer() << tr("\"savings\" - The savings account of this wallet, which holds Monero (\"help savings\").");
     message_writer() << tr("\"to_savings <XMR amount>\", \"to_checking <XMR amount>\" - Swap between Rapd (checking) and Monero (savings).");
+    message_writer() << tr("\"stake <amount> <key_file>\" - Stake for a validator, from a staking wallet of its own (\"help staking\").");
     message_writer() << tr("\"seed\" - Show secret 25 words that can be used to recover this wallet.");
     message_writer() << tr("\"refresh\" - Synchronize wallet with the Rapd network.");
     message_writer() << tr("\"status\" - Check current status of wallet.");
@@ -4082,6 +4086,8 @@ simple_wallet::simple_wallet()
   , m_swap_keep(0)
   , m_in_swap_watch(false)
   , m_swap_interrupted(false)
+  , m_in_staking_wait(false)
+  , m_staking_interrupted(false)
 {
   m_cmd_binder.set_handler("savings",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::savings_cmd, _1),
@@ -4185,7 +4191,20 @@ simple_wallet::simple_wallet()
   m_cmd_binder.set_handler("stake",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::stake, _1),
                            tr(USAGE_STAKE),
-                           tr("Stake <amount> for the validator whose key is in <key_file>. The validator pays out to this wallet's address."));
+                           tr("Stake <amount> for the validator whose key is in <key_file>. The deposit is made from the validator's staking wallet, which the wallet makes from its own seed and pays the coins into: the validator pays out to that wallet's address, and this wallet's address stays out of the deposit (\"help staking\")."));
+  m_cmd_binder.set_handler("staking",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::staking_cmd, _1),
+                           tr(USAGE_STAKING),
+                           tr("The staking wallets of this wallet. A deposit publishes the address that its validator pays out to, so \"stake\" does not stake from this wallet: every validator gets a staking wallet of its own, made from this wallet's seed and the validator's public key, and the deposit is made from there. This wallet's address is in no deposit, and the payout addresses of two validators show nothing in common.\n"
+                              "  staking: the staking wallets, their validators and what they hold\n"
+                              "  staking new <key_file> [<validator_public_key>]: makes a validator's staking wallet without staking, to pay into it ahead of time\n"
+                              "  staking restore [<key_file>] [<height>]: finds the staking wallets again for a wallet that was restored from its seed; with a height they read the chain from there\n"
+                              "  staking seed <validator_public_key>: the 25 words that open a staking wallet in any Rapidly wallet\n"
+                              "What the validators pay out comes to this wallet with from_staking."));
+  m_cmd_binder.set_handler("from_staking",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::from_staking_cmd, _1),
+                           tr(USAGE_FROM_STAKING),
+                           tr("Move what a validator's staking wallet holds and can spend (what the validator paid out, and its stake after it has left) to this wallet. The first characters of the validator's public key are enough; \"all\" moves the coins of every staking wallet."));
   m_cmd_binder.set_handler("validator_exit",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_exit, _1),
                            tr(USAGE_VALIDATOR_EXIT),
@@ -4193,7 +4212,7 @@ simple_wallet::simple_wallet()
   m_cmd_binder.set_handler("validator_status",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_status, _1),
                            tr(USAGE_VALIDATOR_STATUS),
-                           tr("Show the state of proof of stake and of the validators of <key_file> or, without a file, of those that pay out to this wallet's address."));
+                           tr("Show the state of proof of stake and of the validators of <key_file> or, without a file, of those that pay out to one of this wallet's staking wallets or to its own address."));
   m_cmd_binder.set_handler("sign_transfer",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::sign_transfer, _1),
                            tr(USAGE_SIGN_TRANSFER),
@@ -5668,6 +5687,8 @@ bool simple_wallet::handle_command_line(const boost::program_options::variables_
   m_use_english_language_names    = command_line::get_arg(vm, arg_use_english_language_names);
   if (!handle_savings_command_line(vm))
     return false;
+  // the staking wallets are opened with the same options (staking_commands.inl)
+  m_staking_vm = vm;
   m_restoring                     = !m_generate_from_view_key.empty() ||
                                     !m_generate_from_spend_key.empty() ||
                                     !m_generate_from_keys.empty() ||
@@ -8567,6 +8588,12 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
 
   SCOPED_WALLET_UNLOCK();
 
+  // The deposit is made from the validator's staking wallet, so that it does not publish this wallet's address
+  // (staking_commands.inl). What follows is for a wallet that cannot have staking wallets, and for a validator
+  // that pays out to the wallet's own address already.
+  if (stake_from_staking_wallet(key, pubkey, amount, priority, subaddr_indices))
+    return true;
+
   try
   {
     priority = m_wallet->adjust_priority(priority);
@@ -8734,9 +8761,13 @@ bool simple_wallet::validator_status(const std::vector<std::string> &args)
       fail_msg_writer() << err;
       return true;
     }
+    // without a key file: also the validators of this wallet's staking wallets
+    std::map<std::string, std::string> address_notes;
+    if (pubkeys.empty() && !staking_add_status(validators, address_notes))
+      return true;
     if (validators.validators.empty())
     {
-      message_writer() << tr("No validator pays out to this wallet's address");
+      message_writer() << tr("No validator pays out to a staking wallet of this wallet or to its own address");
       return true;
     }
     for (const cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::entry &v: validators.validators)
@@ -8749,7 +8780,7 @@ bool simple_wallet::validator_status(const std::vector<std::string> &args)
       if (v.pending_deposits)
         message_writer() << boost::format(tr("  deposits that wait to be taken in: %s")) % print_money(v.pending_deposits);
       if (!v.withdrawal_address.empty())
-        message_writer() << tr("  pays out to ") << v.withdrawal_address;
+        message_writer() << tr("  pays out to ") << v.withdrawal_address << (address_notes.count(v.withdrawal_address) ? address_notes[v.withdrawal_address] : std::string());
     }
   }
   catch (const std::exception &e)
@@ -11586,6 +11617,11 @@ void simple_wallet::interrupt()
     // a swap is being followed: Ctrl-C ends the following, not the wallet and not the swap
     m_swap_interrupted.store(true, std::memory_order_relaxed);
   }
+  else if (m_in_staking_wait.load(std::memory_order_relaxed))
+  {
+    // a staking wallet reads the chain or waits for a payment: Ctrl-C ends that, not the wallet
+    m_staking_interrupted.store(true, std::memory_order_relaxed);
+  }
   else if (m_in_manual_refresh.load(std::memory_order_relaxed))
   {
     m_wallet->stop();
@@ -11627,6 +11663,8 @@ void simple_wallet::commit_or_save(std::vector<tools::wallet2::pending_tx>& ptx_
 //----------------------------------------------------------------------------------------------------
 // the savings account and the swaps
 #include "savings_commands.inl"
+// the staking wallets
+#include "staking_commands.inl"
 //----------------------------------------------------------------------------------------------------
 int main(int argc, char* argv[])
 {

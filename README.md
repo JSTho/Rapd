@@ -4,7 +4,7 @@ Rapidly is a private digital currency. Its coin is **Rapd**. This repository hol
 (`rapidlyd`), the wallets (`rapidly-wallet-cli`, `rapidly-wallet-rpc`) and the tools around them.
 
 Rapidly is a fork of [X-Cash](https://github.com/Xcash-Tech/xcash-tech-core), which is a fork of
-[Monero](https://github.com/monero-project/monero). It keeps Monero's private payments and adds
+[Monero](https://github.com/monero-project/monero), which is a fork of CryptoNote. It keeps Monero's private payments and adds
 its own consensus and its own economics:
 
 - **Proof of stake after Ethereum's design**, with a block every second and blocks that become

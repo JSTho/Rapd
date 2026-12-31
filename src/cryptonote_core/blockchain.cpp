@@ -3108,6 +3108,8 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
 
   if (!tax_kind_fits(tx, tvc))
     return false;
+  if (!stake_payment_fits(tx, tvc))
+    return false;
 
   // from hard fork 2, we require mixin at least 2 unless one output cannot mix with 2 others
   // if one output cannot mix with 2 others, we accept at most 1 output that can mix
@@ -3744,6 +3746,23 @@ bool Blockchain::tax_kind_fits(const transaction &tx, tx_verification_context &t
   return false;
 }
 //------------------------------------------------------------------
+bool Blockchain::stake_payment_fits(const transaction &tx, tx_verification_context &tvc) const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (!m_pos.enabled())
+    return true;
+  // where the deposits of a block count (handle_block_to_main_chain), for the block that comes next
+  if (!is_tax_era() && (m_pos.config().named_start() || m_db->height() < m_pos.config().deposit_start_height))
+    return true;
+  std::string why;
+  if (check_pos_stake_payment(tx, m_pos.config(), why))
+    return true;
+  MERROR_VER("Tx " << get_transaction_hash(tx) << " " << why);
+  tvc.m_verifivation_failed = true;
+  tvc.m_bad_stake_payment = true;
+  return false;
+}
+//------------------------------------------------------------------
 bool Blockchain::fee_fits(size_t tx_weight, uint64_t fee) const
 {
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
@@ -4111,9 +4130,7 @@ bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash&
   static bool seen_future_version = false;
   m_pos_fail_reason = pos_fail_block;
 
-  MINFO("=== DEBUG: handle_block_to_main_chain START ===");
   db_rtxn_guard rtxn_guard(*m_db);
-  MINFO("=== DEBUG: after block_txn_start ===");
   if(bl.prev_id != get_tail_id())
   {
     MERROR_VER("Block with id: " << id << std::endl << "has wrong prev_id: " << bl.prev_id << std::endl << "expected: " << get_tail_id());
@@ -4121,7 +4138,6 @@ bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash&
 leave:
     return false;
   }
-  MINFO("=== DEBUG: after prev_id check ===");
 
   // A proof of stake block comes here after its proof of stake part was checked (handle_pos_block):
   // its place in time, its proposer's signature and what it does to the validators. What is
@@ -4168,21 +4184,16 @@ leave:
   }
 
   // this is a cheap test
-  MINFO("=== DEBUG: Before m_hardfork->check(bl) ===");
-  MINFO("=== DEBUG: bl.major_version = " << (unsigned)bl.major_version << " ===");
-  MINFO("=== DEBUG: bl.minor_version = " << (unsigned)bl.minor_version << " ===");
   if (!m_hardfork->check(bl))
   {
     MERROR_VER("Block with id: " << id << std::endl << "has old version: " << (unsigned)bl.major_version << std::endl << "current: " << (unsigned)m_hardfork->get_current_version());
     bvc.m_verifivation_failed = true;
     goto leave;
   }
-  MINFO("=== DEBUG: After m_hardfork->check(bl) ===");
 
   TIME_MEASURE_FINISH(t1);
   TIME_MEASURE_START(t2);
 
-  MINFO("=== DEBUG: Before check_block_timestamp ===");
   // make sure block timestamp is not less than the median timestamp
   // of a set number of the most recent blocks.
   // (the timestamp of a proof of stake block is the start of its slot: checked with its proof of stake part)
@@ -4192,7 +4203,6 @@ leave:
     bvc.m_verifivation_failed = true;
     goto leave;
   }
-  MINFO("=== DEBUG: After check_block_timestamp ===");
 
   TIME_MEASURE_FINISH(t2);
   //check proof of work
@@ -4201,14 +4211,12 @@ leave:
   // a proof of stake block has no proof of work
   bool skip_pow_check = pos_block;
   
-  MINFO("=== DEBUG: Before get_difficulty_for_next_block ===");
   // get the target difficulty for the block.
   // the calculation can overflow, among other failure cases,
   // so we need to check the return type.
   // FIXME: get_difficulty_for_next_block can also assert, look into
   // changing this to throwing exceptions instead so we can clean up.
   difficulty_type current_diffic = get_difficulty_for_next_block();
-  MINFO("=== DEBUG: After get_difficulty_for_next_block, current_diffic=" << current_diffic << " ===");
   CHECK_AND_ASSERT_MES(current_diffic, false, "!!!!!!!!! difficulty overhead !!!!!!!!!");
 
   TIME_MEASURE_FINISH(target_calculating_time);
@@ -4217,7 +4225,6 @@ leave:
 
   crypto::hash proof_of_work = null_hash;
 
-  MINFO("=== DEBUG: Before PoW validation section, skip_pow_check=" << skip_pow_check << " ===");
   
   // Declare variables outside the conditional block so they're accessible later
   bool precomputed = false;
@@ -4277,7 +4284,6 @@ leave:
   }
   } // end if (!skip_pow_check)
   
-  MINFO("=== DEBUG: After PoW validation section ===");
 
   // The last block before a named start of proof of stake: the block that the start names, and older than slot 0.
   if (!pos_block && m_pos.config().named_start() && m_db->height() + 1 == m_pos.config().start_height)
@@ -4735,10 +4741,7 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
     //never relay alternative blocks
   }
 
-  MINFO("=== DEBUG: Before m_db->block_txn_stop() on line 3813 ===");
   rtxn_guard.stop();
-  MINFO("=== DEBUG: After m_db->block_txn_stop(), about to call handle_block_to_main_chain ===");
-  MINFO("=== DEBUG: bl.major_version = " << (unsigned)bl.major_version << " ===");
   return handle_block_to_main_chain(bl, id, bvc);
 }
 //------------------------------------------------------------------

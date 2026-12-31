@@ -604,6 +604,13 @@ namespace cryptonote
     bool tax_kind_fits(const transaction &tx, tx_verification_context &tvc) const;
 
     /**
+     * @brief whether a transaction may pay the stake address (check_pos_stake_payment()): where deposits count (proof of
+     * stake blocks; on a test chain that starts from deposits, the blocks from its deposit_start_height on), one that pays
+     * it must be a deposit that holds. For the pool what counts is the next block. Sets tvc.
+     */
+    bool stake_payment_fits(const transaction &tx, tx_verification_context &tvc) const;
+
+    /**
      * @brief whether a transaction of the tax type may go into a block of a slot: its tax slot is that slot or one of the
      * tax window before it (pool: also the next slot)
      */

@@ -1066,6 +1066,8 @@ namespace cryptonote
         add_reason(res.reason, "not of the kind of the network tax (from the start of proof of stake every transaction pays it and no fee, before none can)");
       if ((res.wrong_tax_slot = tvc.m_wrong_tax_slot))
         add_reason(res.reason, "the slot that it counts its network tax to does not fit the current one (a transaction has to be sent within the tax window after it is made)");
+      if ((res.bad_stake_payment = tvc.m_bad_stake_payment))
+        add_reason(res.reason, "it pays the stake address and is no deposit that holds (coins that reach the stake address in any other way would be lost; a wallet stakes with its stake command)");
       const std::string punctuation = res.reason.empty() ? "" : ": ";
       if (tvc.m_verifivation_failed)
       {

@@ -51,6 +51,7 @@ namespace cryptonote
     bool m_costly;          // set together with m_no_drop_offense: its proofs were checked before, which is nearly all of the work for a tx
     bool m_not_in_block;    // it came with a block that does not name it
     bool m_wrong_tax_kind;  // from the start of proof of stake: it does not pay the network tax, or pays a fee; before: it pays the tax
+    bool m_bad_stake_payment; // it pays the stake address, and is no deposit that holds (cryptonote::check_pos_stake_payment())
     bool m_wrong_tax_slot;  // set together with m_no_drop_offense: in the pool, the slot that it counts its network tax to does not fit the current one by this node's clock (Blockchain::tax_slot_fits_now())
   };
 

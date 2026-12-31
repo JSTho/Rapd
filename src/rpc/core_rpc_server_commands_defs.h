@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 19
+#define CORE_RPC_VERSION_MINOR 20
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -581,6 +581,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       bool sanity_check_failed;
       bool wrong_tax_kind;      // see tx_verification_context::m_wrong_tax_kind
       bool wrong_tax_slot;      // see tx_verification_context::m_wrong_tax_slot
+      bool bad_stake_payment;   // see tx_verification_context::m_bad_stake_payment
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(status)
@@ -596,6 +597,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(sanity_check_failed)
         KV_SERIALIZE_OPT(wrong_tax_kind, false)
         KV_SERIALIZE_OPT(wrong_tax_slot, false)
+        KV_SERIALIZE_OPT(bad_stake_payment, false)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;

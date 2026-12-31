@@ -104,6 +104,20 @@ namespace cryptonote
   // address (on the public networks the two are one amount: every validator has the same stake).
   bool get_pos_deposit_from_tx(const transaction &tx, const pos::config &c, pos::deposit &d);
 
+  // Whether a transaction may pay the stake address. Coins that reach it are a stake only as a
+  // deposit, and nobody can spend them: a transaction that pays it must make a deposit
+  // (get_pos_deposit_from_tx()) that adds a validator or a stake (its signature holds), and pay it
+  // only in outputs that the deposit counts (found with the transaction public key behind the
+  // deposit field, each of an amount that can be read). Outputs are looked for with the
+  // transaction's public key and its additional public keys, as a wallet makes them. A miner
+  // transaction is judged by the rules of the miner transaction. Returns false, with the reason in
+  // `why`, for a transaction that pays the stake address in any other way.
+  bool check_pos_stake_payment(const transaction &tx, const pos::config &c, std::string &why);
+  // Whether an address is the stake address, and whether an extra starts with a deposit field (the
+  // wallet sends coins to the stake address only with one).
+  bool is_pos_stake_address(const account_public_address &address);
+  bool is_pos_deposit_extra(const std::vector<uint8_t> &extra);
+
   // ---- payouts ----
 
   // The miner transaction of a proof of stake block. It is fully determined by the chain: one

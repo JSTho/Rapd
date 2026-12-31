@@ -10630,6 +10630,16 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       // pick real out first (it will be sorted when done)
       outs.back().push_back(std::make_tuple(td.m_global_output_index, boost::get<txout_to_key>(td.m_tx.vout[td.m_internal_output_index].target).key, mask));
 
+      // In the proof of stake era anyone can tell the outputs that only the mother wallet can spend (the tax outputs and
+      // what is paid to its address, its change too: cryptonote::is_mother_output()). In the ring of another output they
+      // would be known not to be the one spent. So a ring is of one form: none of them for another output, and only
+      // they for a mother output of the mother wallet as far as there are enough of them (else the others fill it).
+      const bool form_matters = m_pos_tax.era;
+      const bool real_is_mother = form_matters && is_mother_transfer(td);
+      const auto other_form = [&](size_t i) {
+        return form_matters && cryptonote::is_mother_output(daemon_resp.outs[i].key, daemon_resp.outs[i].mask, m_pos_tax.mother.m_spend_public_key) != real_is_mother;
+      };
+
       // then pick outs from an existing ring, if any
       if (td.m_key_image_known && !td.m_key_image_partial)
       {
@@ -10664,6 +10674,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
 
       // While we are still lacking outputs in this result ring, in our secret pick order...
       LOG_PRINT_L2("Looking for " << (fake_outputs_count+1) << " outputs of size " << print_money(td.is_rct() ? 0 : td.amount()));
+      for (int pass = 0; pass < (real_is_mother ? 2 : 1); ++pass)
       for (size_t ring_pick_idx = base; ring_pick_idx < base + requested_outputs_count && outs.back().size() < fake_outputs_count + 1; ++ring_pick_idx)
       {
         const get_outputs_out attempted_output = secret_picking_order[ring_pick_idx];
@@ -10678,6 +10689,11 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
 
         // Try adding this output's information to result ring if output isn't invalid
         LOG_PRINT_L2("Index " << i << "/" << requested_outputs_count << ": idx " << req.outputs[i].index << " (real " << td.m_global_output_index << "), unlocked " << daemon_resp.outs[i].unlocked << ", key " << daemon_resp.outs[i].key);
+        if (pass == 0 && other_form(i))
+        {
+          LOG_PRINT_L2("Index " << i << " is not of the form of the real output (" << (real_is_mother ? "" : "not ") << "the mother wallet's), not picked");
+          continue;
+        }
         tx_add_fake_output(outs, req.outputs[i].index, daemon_resp.outs[i].key, daemon_resp.outs[i].mask, td.m_global_output_index, daemon_resp.outs[i].unlocked, valid_public_keys_cache);
       }
       if (outs.back().size() < fake_outputs_count + 1)
@@ -11383,6 +11399,11 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
   hw::device &hwdev = m_account.get_device();
   boost::unique_lock<hw::device> hwdev_lock (hwdev);
   hw::reset_mode rst(hwdev);  
+
+  // coins that reach the stake address are a stake only as a deposit (create_stake_transaction()); nodes refuse any other payment to it
+  for (const cryptonote::tx_destination_entry &dt: dsts)
+    THROW_WALLET_EXCEPTION_IF(!dt.is_subaddress && cryptonote::is_pos_stake_address(dt.addr) && !cryptonote::is_pos_deposit_extra(extra), error::wallet_internal_error,
+        "That is the stake address. Coins sent to it are a stake only as a deposit, which the wallet makes with its stake command; nodes refuse any other payment to it");
 
   auto original_dsts = dsts;
 
@@ -12280,6 +12301,10 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
   hw::device &hwdev = m_account.get_device();
   boost::unique_lock<hw::device> hwdev_lock (hwdev);
   hw::reset_mode rst(hwdev);  
+
+  // (as in create_transactions_2; a deposit is of one amount, which a sweep does not make)
+  THROW_WALLET_EXCEPTION_IF(!is_subaddress && cryptonote::is_pos_stake_address(address), error::wallet_internal_error,
+      "That is the stake address. Coins sent to it are a stake only as a deposit, which the wallet makes with its stake command; nodes refuse any other payment to it");
 
   // the network tax of the proof of stake era takes the place of the fee, as in create_transactions_2
   std::string tax_error;

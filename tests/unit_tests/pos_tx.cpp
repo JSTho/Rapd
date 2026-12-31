@@ -1081,3 +1081,110 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   old_blob[0] = (char)HF_VERSION_ETH_POS;
   ASSERT_FALSE(parse_and_validate_block_from_blob(old_blob, parsed));
 }
+
+TEST(pos_tx, stake_payment)
+{
+  // coins that reach the stake address are a stake only as a deposit that holds
+  const pos::config c = pos::test_config();
+  const account_base owner = make_account(), someone = make_account();
+  const pos::withdrawal_address withdrawal = to_withdrawal(owner.get_keys().m_account_address);
+  const account_public_address &stake = get_pos_stake_address();
+  const account_public_address &change = someone.get_keys().m_account_address;
+  const pos::bls_secret_key sk = test_validator_key(5);
+  std::vector<uint8_t> extra;
+  ASSERT_TRUE(make_pos_deposit_extra(sk, withdrawal, c, extra));
+  ASSERT_TRUE(is_pos_deposit_extra(extra));
+  ASSERT_FALSE(is_pos_deposit_extra(std::vector<uint8_t>()));
+  ASSERT_TRUE(is_pos_stake_address(stake));
+  ASSERT_FALSE(is_pos_stake_address(change));
+  std::string why;
+
+  for (uint8_t type: {rct::RCTTypeBulletproof, rct::RCTTypeTax})
+  {
+    // a payment to someone else, and a deposit that holds (with change)
+    ASSERT_TRUE(check_pos_stake_payment(make_test_tx({}, make_tx_key(), {{change, 5}, {change, 7}}, type), c, why)) << why;
+    const transaction good = make_test_tx(extra, make_tx_key(), {{change, 5}, {stake, c.min_deposit_amount}}, type);
+    ASSERT_TRUE(is_pos_deposit_extra(good.extra));
+    ASSERT_TRUE(check_pos_stake_payment(good, c, why)) << why;
+    ASSERT_TRUE(why.empty());
+
+    // a payment to the stake address without a deposit field
+    ASSERT_FALSE(check_pos_stake_payment(make_test_tx({}, make_tx_key(), {{change, 5}, {stake, c.min_deposit_amount}}, type), c, why));
+    ASSERT_NE(why.find("is no deposit"), std::string::npos) << why;
+    // a deposit field, and another amount
+    ASSERT_FALSE(check_pos_stake_payment(make_test_tx(extra, make_tx_key(), {{stake, c.min_deposit_amount + 1}}, type), c, why));
+    ASSERT_NE(why.find("is no deposit"), std::string::npos) << why;
+    ASSERT_FALSE(check_pos_stake_payment(make_test_tx(extra, make_tx_key(), {{stake, c.min_deposit_amount / 2}, {stake, c.min_deposit_amount / 2 + 1}}, type), c, why));
+    // the amount in two outputs is a deposit
+    ASSERT_TRUE(check_pos_stake_payment(make_test_tx(extra, make_tx_key(), {{stake, c.min_deposit_amount / 2}, {stake, c.min_deposit_amount - c.min_deposit_amount / 2}}, type), c, why)) << why;
+
+    // a signature that is not the key's for this payout address
+    {
+      std::vector<uint8_t> forged;
+      pos::bls_public_key pubkey;
+      ASSERT_TRUE(pos::bls::secret_key_to_public_key(sk, pubkey));
+      pos::bls_signature signature;
+      pos::withdrawal_address elsewhere = to_withdrawal(change);
+      ASSERT_TRUE(pos::bls::sign(sk, pos::deposit_signing_root(pubkey, elsewhere, c), signature));
+      make_pos_deposit_extra(pubkey, withdrawal, signature, forged);
+      const transaction tx = make_test_tx(forged, make_tx_key(), {{stake, c.min_deposit_amount}}, type);
+      pos::deposit d;
+      ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
+      ASSERT_FALSE(check_pos_stake_payment(tx, c, why));
+      ASSERT_NE(why.find("signature"), std::string::npos) << why;
+      // and on another network the signature of this one does not hold
+      pos::config c2 = c;
+      c2.network_id[0] ^= 1;
+      ASSERT_FALSE(check_pos_stake_payment(good, c2, why));
+    }
+
+    // a deposit with one more output to the stake address whose amount cannot be read
+    {
+      transaction tx = make_test_tx(extra, make_tx_key(), {{stake, c.min_deposit_amount}, {stake, 3}}, type);
+      tx.rct_signatures.ecdhInfo[1].amount.bytes[0] ^= 1;
+      pos::deposit d;
+      ASSERT_TRUE(get_pos_deposit_from_tx(tx, c, d));
+      ASSERT_EQ(d.amount, c.min_deposit_amount);
+      ASSERT_FALSE(check_pos_stake_payment(tx, c, why));
+      ASSERT_NE(why.find("cannot be read"), std::string::npos) << why;
+    }
+
+    // outputs found with an additional transaction key, as a wallet makes them when it pays subaddresses
+    {
+      transaction tx = make_test_tx(extra, make_tx_key(), {{change, 5}, {change, 6}}, type);
+      std::vector<crypto::public_key> additional;
+      for (size_t i = 0; i < tx.vout.size(); ++i)
+      {
+        const crypto::secret_key r = make_tx_key();
+        crypto::public_key R;
+        ASSERT_TRUE(crypto::secret_key_to_public_key(r, R));
+        additional.push_back(R);
+        if (i != 1)
+          continue;
+        crypto::key_derivation derivation;
+        crypto::public_key out_key;
+        ASSERT_TRUE(crypto::generate_key_derivation(stake.m_view_public_key, r, derivation));
+        ASSERT_TRUE(crypto::derive_public_key(derivation, i, stake.m_spend_public_key, out_key));
+        boost::get<txout_to_key>(tx.vout[i].target).key = out_key;
+      }
+      ASSERT_TRUE(check_pos_stake_payment(tx, c, why)) << why;     // (the additional keys are not in its extra yet)
+      ASSERT_TRUE(add_additional_tx_pub_keys_to_extra(tx.extra, additional));
+      ASSERT_FALSE(check_pos_stake_payment(tx, c, why));
+      ASSERT_NE(why.find("additional public keys"), std::string::npos) << why;
+    }
+  }
+
+  // a transaction of the first version, whose amounts are in the clear
+  ASSERT_FALSE(check_pos_stake_payment(make_test_tx({}, make_tx_key(), {{stake, c.min_deposit_amount}}, 0, 1), c, why));
+  ASSERT_TRUE(check_pos_stake_payment(make_test_tx(extra, make_tx_key(), {{stake, c.min_deposit_amount}}, 0, 1), c, why)) << why;
+
+  // a miner transaction is judged by the rules of the miner transaction
+  {
+    transaction tx = make_test_tx({}, make_tx_key(), {{stake, c.min_deposit_amount}}, rct::RCTTypeNull, 2);
+    txin_gen gen;
+    gen.height = 7;
+    tx.vin.clear();
+    tx.vin.push_back(gen);
+    ASSERT_TRUE(check_pos_stake_payment(tx, c, why)) << why;
+  }
+}

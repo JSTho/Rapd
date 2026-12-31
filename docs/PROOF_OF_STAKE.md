@@ -1,9 +1,10 @@
 # Validator proof of stake
 
-Rapd can replace the delegated proof of stake that it inherited from upstream with a proof of stake
-that follows Ethereum's consensus rules: validators stake coins, take turns in proposing blocks,
-vote on the chain every epoch, and are penalised or slashed for breaking the rules. Two things are
-not Ethereum's: the reward, and the network tax. A validator that does all its duties earns twice
+Rapidly's blocks are made by a proof of stake that follows Ethereum's consensus rules: validators
+stake coins, take turns in proposing blocks, vote on the chain every epoch, and are penalised or
+slashed for breaking the rules. It takes the place of X-Cash's delegated proof of stake. X-Cash's
+chain is Rapidly's history, and the first block after that history is a proof of stake block. Two
+things are not Ethereum's: the reward, and the network tax. A validator that does all its duties earns twice
 its stake per year, and coins at stake pay the network tax as coins in wallets do (see "No fees:
 the network tax").
 
@@ -12,28 +13,82 @@ specification v1.7.2 (the Fulu rules), with BLS signatures from the `blst` libra
 (`external/blst`). The code is in `src/pos` (rules, state, fork choice) and in
 `src/cryptonote_core/pos_*` and `blockchain_pos.cpp` (the chain, the validator service).
 
-## It is off until a start height is set
+## It is off until a network's start is named
 
-Every network has a height from which deposits count, `POS_DEPOSIT_START_HEIGHT` in
-`src/cryptonote_config.h`. It is 0, which means "never", on mainnet, testnet and stagenet. As long
-as it is 0 nothing in this file happens and the chain follows the rules it had before.
+Proof of stake starts at a block that the program names. For each network (mainnet, testnet,
+stagenet) `src/cryptonote_config.h` holds:
 
-To turn proof of stake on for a network, set that network's `POS_DEPOSIT_START_HEIGHT` to a
-future height, and have every node and wallet run that version before the height is reached. It
-must not be below the height of the last fork in the fork table. The other rules are in
+| Setting | |
+|---|---|
+| `POS_START_HEIGHT` | the height of the first proof of stake block; 0 means that the network has no start yet |
+| `POS_START_PARENT_ID` | the id of the block before it, the last block of the history |
+| `POS_GENESIS_TIME` | the second (Unix time) at which slot 0 starts; it has to be later than the time of the block before the start height |
+| `POS_GENESIS_VALIDATORS` | the first validators: one entry for each, as the wallet's `validator_genesis_entry` prints it |
+| `SEED_NODES` | the addresses of the network's first nodes |
+| `MOTHER_ADDRESS` | the mother wallet's public address (for the main network; the test networks use a test wallet) |
+
+All of them are unset on all three networks. A network without a start makes no proof of stake
+block, and nothing else in this file happens on it. The other rules are in
 `src/pos/pos_config.cpp`.
 
-## How the change of consensus happens
+## How a network starts
 
-1. From `deposit_start_height` on, deposits are counted. Blocks are still made the old way.
-2. The first block after which at least 5 validators have a full stake (10 coins each) is the
-   last block of the old kind. Its timestamp is the start of time for proof of stake, and
-   the chain's count of the coins issued up to it is the figure that rewards add to (see
-   "Rewards and payouts" for what that count holds).
-3. Every later block is a proof of stake block (block version 14). The old block producers stop.
+Rapidly's main network keeps X-Cash's chain up to the block before `POS_START_HEIGHT`: every
+balance of that chain is a balance of Rapidly. It uses nothing else of X-Cash's: no server, no
+DNS name, and no signature of X-Cash's delegates or leaders decides what a node takes.
 
-Deposits made before that point stay locked until proof of stake starts. If it never starts,
-they stay locked.
+1. Blocks 0 to 799,999 are proof of work blocks, and a node checks their work as it always has.
+2. The blocks from 800,000 on were made by X-Cash's delegates, and later by the leaders of its
+   temporary consensus. A node takes such a block only when the program knows its hash. The block
+   hash file `src/blocks/checkpoints.dat` holds one hash for every 50 blocks, and it ends with the
+   block before the start height. A chain that differs from it in a single block is not followed.
+   (X-Cash's programs asked X-Cash's servers whether such a block was valid. That is gone, with
+   the leaders' keys and everything that belonged to them.) While the file is empty, as it is
+   now, no block from 800,000 on is taken at all.
+3. The block at `POS_START_HEIGHT - 1` has to have the id `POS_START_PARENT_ID`, and its time has
+   to be before `POS_GENESIS_TIME`. With that block proof of stake starts: the validators of
+   `POS_GENESIS_VALIDATORS` are active from the first epoch on, each with one stake. Their stakes
+   are new coins. Nobody pays them in, and they are added to the count of the coins issued, so
+   naming a first validator gives it 10 coins. At least 5 validators have to be named: with fewer
+   the program does not start.
+4. Slot 0 starts at `POS_GENESIS_TIME`, and the first block is made in slot 1 or later. From
+   `POS_START_HEIGHT` on a node takes proof of stake blocks (block version 14) and no others, also
+   where proof of stake could not start on its chain.
+
+A node that is started on a data directory with other blocks: blocks of the old kind at the start
+height or above are taken off. If the blocks below it are not the ones that the block hashes name,
+the node does not start and says that the directory holds another chain. It needs an empty data
+directory then.
+
+A network without a history, such as a test network, names `POS_START_HEIGHT = 1` and the id of
+its genesis block: block 1 is a proof of stake block. The only coins of such a chain are the first
+validators' stakes and what they earn. A payment hides the output that it spends among 20 others,
+so nobody can pay before the chain holds that many payouts. With the main network's numbers a
+validator is paid out about once a day, so a chain that five validators start has no coins that
+can be spent for about its first four days.
+
+### Setting up the main network's start
+
+1. On a machine with a synchronized X-Cash data directory, choose the start height: a multiple of
+   50, above 800,000, that X-Cash's chain has reached. Then run
+
+   ```
+   utils/launch/make-block-hash-file.sh <rapidly-blockchain-export> <data directory> <source tree> <start height>
+   ```
+
+   It writes the block hash file, the file's checksum, `POS_START_HEIGHT` and `POS_START_PARENT_ID`
+   into the source tree, and prints what is left to set.
+2. Each first validator makes a key and its entry with a wallet of the main network:
+   `validator_new_key <key_file>`, then `validator_genesis_entry <key_file>`. The entry holds the
+   validator's public key, the wallet's address, to which the stake and the rewards are paid out,
+   and the key's signature for that address. Nothing in it is secret. The entries go into
+   `POS_GENESIS_VALIDATORS`.
+3. Set `POS_GENESIS_TIME`, `SEED_NODES` and `MOTHER_ADDRESS`, build, and hand out that version.
+   When slot 0 starts, the validators' nodes have to run, with the history and with
+   `--pos-validator-keys`.
+
+A start is a part of the rules: a node whose program names another block, other validators or
+another time is on another network.
 
 ## Time
 
@@ -78,32 +133,29 @@ trusted daemon.
    the file where no node uses it. Without its key a validator does no duties, cannot be told to
    leave and gets no more stake. It loses its balance bit by bit, to the penalties for the votes
    that it misses and to the network tax, and only when 5 coins are left is it made to leave and
-   paid out: a stake of 10 coins gets there in a little under six months, one of 100 coins in
-   a little more than two years. A stake that is too small for the validator to start (see 2.)
-   stays where it is for good, and pays the network tax there.
-2. Stake: `stake <amount> <key_file>`. This sends a private transaction to the stake address
+   paid out, which takes a little under six months.
+2. Stake: `stake <key_file>`. This sends a private transaction of 10 coins to the stake address
    with the validator's public key, the wallet's main address as the payout address, and
    a signature of the validator key. The wallet shows the fee (once proof of stake has started:
    the network tax, see "No fees: the network tax") and asks before it sends.
-   - The smallest deposit is 1 coin. A validator becomes active once its deposits add up to
-     10 coins. More
-     deposits add to the stake, up to 100 coins per validator. Stake counts in whole steps of
-     0.3125 coins (a 32nd of a full stake): of a stake of 11 coins, 10.9375 count, of one of
-     11.25 coins all of it. What does not fill a step stays in the balance, and is paid out
-     when the validator leaves. A further deposit starts to count when the balance is more than
-     0.390625 coins (one and a quarter steps) above the stake that counts so far.
-   - A balance that falls more than 0.078125 coins (a quarter of a step) below the stake that
-     counts makes the stake count less: only the whole steps of the balance count then. The
-     stake counts in full again as soon as the balance covers its whole steps. (This is not
-     Ethereum's rule, by which the balance would have to be a step and a quarter above: at the
-     top it never is, because what it holds above the stake is paid out.)
-   - The balance pays the network tax from the first deposit on, and a deposit pays it for the
-     time that it waits (3.). So a stake that comes in several deposits, or that has waited more
-     than 27 days for its turn, holds a little less than was deposited when it is all there, and
-     counts one step less at first. The validator starts all the same, and its rewards fill
-     the balance up: until the balance is back at the stake nothing is paid out, and from then
-     on the stake counts in full.
-   - The payout address is fixed by the first deposit and cannot be changed.
+   - Every validator has the same stake, 10 coins, so the amount of a stake says nothing about
+     who stakes. A payment of any other amount to the stake address is no deposit. The wallet
+     makes none, and coins that other software sends there in another amount are lost.
+   - Who wants more coins at stake runs more validators, each with a key of its own. One wallet
+     can have any number of them.
+   - A second deposit for a validator does not make its stake larger: as soon as it is counted
+     in, a block pays it out again to the payout address.
+   - A balance that falls more than 0.078125 coins below the stake makes the stake count less:
+     only the whole 32nds of the stake (0.3125 coins) that the balance holds count then. The
+     stake counts in full again as soon as the balance covers it. (This is not Ethereum's rule,
+     by which the balance would have to be a step and a quarter above: at the top it never is,
+     because what it holds above the stake is paid out.)
+   - The balance pays the network tax from the deposit on, and a deposit pays it for the time
+     that it waits (3.). So a deposit that has waited more than 27 days for its turn holds that
+     much less than a stake when it is counted in, and counts one 32nd less at first. The
+     validator starts all the same, and its rewards fill the balance up: until the balance is
+     back at the stake nothing is paid out, and from then on the stake counts in full.
+   - The payout address is fixed by the deposit and cannot be changed.
    - Coins sent to the stake address in any other way are lost.
 3. Wait. A deposit counts once its block is final; the validator then waits for its turn to
    become active (one full stake may join per epoch; more once all stake together is above
@@ -113,7 +165,11 @@ trusted daemon.
    stands: `deposited`, `pending`, `active`, `exiting`, `exited`, `withdrawn`, with `slashed`
    added where it applies.
 
-Stake amounts, payout addresses and validator public keys are public.
+Payout addresses and validator public keys are public. (So is the amount, which is the same for
+every validator.)
+
+A first validator, one that the program names for the start of a network, makes no deposit: see
+"How a network starts".
 
 ## Running a validator
 
@@ -147,6 +203,54 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   failed try took. If it cannot read its own state from the database again either, it tries that
   every ten seconds, or less often if one try takes longer. Until then it takes no block, and its
   validators do nothing. No other node is blamed for any of this.
+
+## Relay nodes in front of a validator
+
+A validator's node that takes part in the network like any other node shows its network address
+to every node that it is connected with, and nodes hand the addresses that they know on to others.
+Whoever knows the address of a validator's node can aim at it, for example by flooding it so that
+its blocks and votes come late. A validator can keep the address to itself by putting nodes of its
+own in between:
+
+- **Relay nodes**: two or more ordinary nodes, on other machines than the validator's node and
+  best with different providers. They are started like any public node, with no key and no
+  special option. Their addresses are public.
+- **The validator's node** connects to its relay nodes and to nobody else, tells nobody a port,
+  and takes no connection:
+
+  ```
+  rapidlyd --pos-validator-keys <key_file> \
+    --add-exclusive-node <relay 1>:18280 --add-exclusive-node <relay 2>:18280 \
+    --hide-my-port --in-peers 0
+  ```
+
+  Its firewall lets nothing in on the P2P port. The validator keys are on this machine only.
+
+What this does:
+
+- Only the relay nodes ever see the address of the validator's node: it connects to nobody else,
+  and nobody can connect to it. The relay nodes do not hand the address on. A node puts into its
+  peer lists only peers that tell it a port to reach them at, and this node tells none.
+- Blocks, votes and payments pass through the relay nodes in both directions, as between any
+  nodes. Rewards and duties are the same.
+- With one relay node down, the validator goes on through the others. With all of them down it
+  is cut off: it makes blocks and votes that reach nobody, and misses the rewards of that time.
+  If that happens to more than a third of all stake at once, no block becomes final until they
+  are back. None of this is an offence and no validator is slashed for it. When the relay nodes
+  are back, the nodes agree on one chain again by themselves.
+
+What it does not do:
+
+- The relay nodes know the address, so they have to be the validator's own, or run by somebody
+  whom it trusts with the address. A relay node has no key: it cannot sign for the validator and
+  cannot get it slashed.
+- A relay node's address is public and can be flooded like any node's. That is what the second
+  relay node is for.
+- Every relay node is one more step on a block's way. A block has a third of a second to reach
+  the other validators (see "Time"), so the relay nodes have to be close to the validator's node
+  in the network, and their clocks have to be as exact as any node's.
+- Who watches the network closely can still tell which relay nodes a validator's blocks come
+  from first. That leads to the relay nodes, not to the validator's node.
 
 ## Restarts
 
@@ -361,12 +465,12 @@ If every validator leaves, no block can be made any more. Where the deposit of a
 is in a block already, the chain stands still until that validator becomes active and goes on
 with its blocks. Where there is none, the chain stops for good.
 
-## Daemon RPC (JSON RPC, version 2.17)
+## Daemon RPC (JSON RPC, version 2.18)
 
 | Method | |
 |---|---|
-| `get_pos_info` | whether proof of stake is on and has started, the rules (with the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`) |
-| `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout |
+| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`) |
+| `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout; before proof of stake has started, the validators that the start names |
 | `submit_pos_exit` | hands in a signed exit (`validator_index`, `epoch`, `signature`) |
 
 For the network tax, `get_outs.bin` gives the slot that each output's age counts from
@@ -380,19 +484,39 @@ describe proof of stake blocks. `supply` in `get_pos_info` is the count of coins
 that the reward limit is measured against (see "Rewards and payouts"); it is not the exact
 number of coins in existence.
 
-## Wallet RPC (version 1.42)
+## Wallet RPC (version 1.43)
 
-`new_validator_key`, `stake`, `validator_exit`, `get_validators`; `getbalance` has the balances after the network tax. The first three are not
-available in restricted mode, and `stake`, like a transfer, not while the wallet syncs in the
-background.
+`new_validator_key`, `stake` (`amount` can be left out: it is the one stake), `validator_exit`,
+`get_validators`, and `validator_genesis_entry`, which gives the entry of a first validator for
+this wallet's address; `getbalance` has the balances after the network tax. All but
+`get_validators` are not available in restricted mode, and `stake`, like a transfer, not while
+the wallet syncs in the background.
+
+The calls of X-Cash's delegated proof of stake (`vote`, `delegate_register` and the others) are
+gone from the wallets and from the wallet RPC.
 
 ## For developers: test chains
 
 `rapidlyd --regtest --regtest-pos deposit_start_height=1` turns proof of stake on with small
-numbers: 4 second slots, 8 slots per epoch, 4 validators to start. Any rule can be set, for
-example `--regtest-pos deposit_start_height=1,seconds_per_slot=2`, also the tax's
-`tax_rate_per_trillion` (per second, in millionths of a millionth) and `tax_window_slots`. Add `--keep-fakechain` to keep
-the chain over a restart. The unit tests are `pos_*` in `tests/unit_tests`.
+numbers: 4 second slots, 8 slots per epoch, 4 validators to start. On such a chain the start
+follows from deposits, which saves a test the naming: deposits count from that height on, the
+first block after which 4 validators have their stake is the last block of the old kind, and its
+time is the start of slot 0. The public networks have no such start.
+
+A named start, as on a public network, is
+`--regtest-pos start_height=<height>,genesis_time=<second>` with
+`--regtest-pos-validators <file>` (one entry per line, as `validator_genesis_entry` prints them).
+`--regtest-pos-parent <block id>` names the block before the start height, and
+`--regtest-block-hashes <file>` gives a block hash file, made with
+`rapidly-blockchain-export --regtest --blocksdat`: blocks of the old kind are then taken by their
+hashes alone, as on a public network, and the start height has to be a multiple of 50.
+`start_height=1` makes a chain that starts with proof of stake.
+
+Any rule can be set, for example `--regtest-pos deposit_start_height=1,seconds_per_slot=2`, also
+the tax's `tax_rate_per_trillion` (per second, in millionths of a millionth) and
+`tax_window_slots`. A range of deposit amounts, as Ethereum has it, comes with
+`min_deposit_amount`, `max_deposit_amount` and `max_effective_balance`. Add `--keep-fakechain` to
+keep the chain over a restart. The unit tests are `pos_*` in `tests/unit_tests`.
 
 The record `<key_file>.protection` belongs to one chain. A test chain that is made anew with the
 same key file needs the record deleted first: with it the keys sign nothing until the new chain

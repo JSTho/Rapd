@@ -554,10 +554,30 @@ bool simple_wallet::stake_from_staking_wallet(const pos::bls_secret_key &key, co
       fail_msg_writer() << tr("Proof of stake: the daemon's network has none");
       return true;
     }
-    // what would stop the deposit is looked at before any coin moves
-    if (amount < info.min_deposit_amount)
+    // What would stop the deposit is looked at before any coin moves, with the rules that the deposit
+    // is made for (wallet2::create_stake_transaction checks the same).
+    pos::config rules;
+    if (!m_wallet->get_pos_rules(info, rules, err))
     {
-      fail_msg_writer() << tr("The smallest deposit is ") << print_money(info.min_deposit_amount);
+      fail_msg_writer() << err;
+      return true;
+    }
+    // no amount named: the stake that a validator needs, which on the public networks is the one amount
+    if (amount == 0)
+      amount = rules.min_activation_balance;
+    if (amount < rules.min_deposit_amount || amount > rules.max_deposit_amount)
+    {
+      if (rules.min_deposit_amount == rules.max_deposit_amount)
+        fail_msg_writer() << boost::format(tr("Every validator stakes exactly %s: no other amount is a deposit")) % print_money(rules.min_deposit_amount);
+      else
+        fail_msg_writer() << boost::format(tr("A deposit is of %s to %s")) % print_money(rules.min_deposit_amount) % print_money(rules.max_deposit_amount);
+      return true;
+    }
+    // a network that names its first proof of stake block takes deposits in proof of stake blocks only:
+    // before it, the coins would only wait in the staking wallet
+    if (rules.named_start() && !info.started)
+    {
+      fail_msg_writer() << boost::format(tr("Proof of stake starts with block %u: a stake can be made once the daemon's chain has reached it")) % rules.start_height;
       return true;
     }
     std::string height_error;
@@ -567,9 +587,9 @@ bool simple_wallet::stake_from_staking_wallet(const pos::bls_secret_key &key, co
       fail_msg_writer() << tr("The daemon's height is not known: ") << height_error;
       return true;
     }
-    if (height < info.deposit_start_height)
+    if (!rules.named_start() && height < rules.deposit_start_height)
     {
-      fail_msg_writer() << boost::format(tr("Deposits count from block %u on, and the next block is %u")) % info.deposit_start_height % height;
+      fail_msg_writer() << boost::format(tr("Deposits count from block %u on, and the next block is %u")) % rules.deposit_start_height % height;
       return true;
     }
     const cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::entry &validator = validators.validators[0];

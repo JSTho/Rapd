@@ -1624,10 +1624,12 @@ private:
 
     static std::string get_default_daemon_address() { CRITICAL_REGION_LOCAL(default_daemon_address_lock); return default_daemon_address; }
 
-  private:
     // The proof of stake rules that deposits and exits are made for, from this wallet's own
-    // rules and the daemon's state.
+    // rules and the daemon's state. (Public for the command line wallet's staking wallets, which
+    // check them before they move any coin.)
     bool get_pos_rules(const cryptonote::COMMAND_RPC_GET_POS_INFO::response &info, pos::config &c, std::string &err) const;
+
+  private:
 
     // A JSON RPC call that also returns the daemon's error text.
     template<class t_request, class t_response>

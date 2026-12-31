@@ -3089,7 +3089,7 @@ bool simple_wallet::help(const std::vector<std::string> &args/* = std::vector<st
     message_writer() << tr("\"sweep_all <address>\" - Send whole balance to another wallet.");
     message_writer() << tr("\"savings\" - The savings account of this wallet, which holds Monero (\"help savings\").");
     message_writer() << tr("\"to_savings <XMR amount>\", \"to_checking <XMR amount>\" - Swap between Rapd (checking) and Monero (savings).");
-    message_writer() << tr("\"stake <amount> <key_file>\" - Stake for a validator, from a staking wallet of its own (\"help staking\").");
+    message_writer() << tr("\"stake <key_file>\" - Stake for a validator, from a staking wallet of its own (\"help staking\").");
     message_writer() << tr("\"seed\" - Show secret 25 words that can be used to recover this wallet.");
     message_writer() << tr("\"refresh\" - Synchronize wallet with the Rapd network.");
     message_writer() << tr("\"status\" - Check current status of wallet.");
@@ -3300,7 +3300,20 @@ simple_wallet::simple_wallet()
   m_cmd_binder.set_handler("stake",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::stake, _1),
                            tr(USAGE_STAKE),
-                           tr("Stake for the validator whose key is in <key_file>. The validator pays out to this wallet's address. Every validator has the same stake, so <amount> is not needed: on a test chain with other rules it names the amount of the deposit."));
+                           tr("Stake for the validator whose key is in <key_file>. The deposit is made from the validator's staking wallet, which the wallet makes from its own seed and pays the coins into: the validator pays out to that wallet's address, and this wallet's address stays out of the deposit (\"help staking\"). Every validator has the same stake, so <amount> is not needed: on a test chain with other rules it names the amount of the deposit."));
+  m_cmd_binder.set_handler("staking",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::staking_cmd, _1),
+                           tr(USAGE_STAKING),
+                           tr("The staking wallets of this wallet. A deposit publishes the address that its validator pays out to, so \"stake\" does not stake from this wallet: every validator gets a staking wallet of its own, made from this wallet's seed and the validator's public key, and the deposit is made from there. This wallet's address is in no deposit, and the payout addresses of two validators show nothing in common.\n"
+                              "  staking: the staking wallets, their validators and what they hold\n"
+                              "  staking new <key_file> [<validator_public_key>]: makes a validator's staking wallet without staking, to pay into it ahead of time\n"
+                              "  staking restore [<key_file>] [<height>]: finds the staking wallets again for a wallet that was restored from its seed; with a height they read the chain from there\n"
+                              "  staking seed <validator_public_key>: the 25 words that open a staking wallet in any Rapidly wallet\n"
+                              "What the validators pay out comes to this wallet with from_staking."));
+  m_cmd_binder.set_handler("from_staking",
+                           boost::bind(&simple_wallet::on_command, this, &simple_wallet::from_staking_cmd, _1),
+                           tr(USAGE_FROM_STAKING),
+                           tr("Move what a validator's staking wallet holds and can spend (what the validator paid out, and its stake after it has left) to this wallet. The first characters of the validator's public key are enough; \"all\" moves the coins of every staking wallet."));
   m_cmd_binder.set_handler("validator_genesis_entry",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_genesis_entry, _1),
                            tr(USAGE_VALIDATOR_GENESIS_ENTRY),

@@ -108,7 +108,10 @@ What is different from Ethereum on purpose:
   by itself. Rapidly goes on with the chain whose state has the newest justified checkpoint.
 
 Staking is done from the wallet: `validator_new_key`, `stake`, `validator_status` and
-`validator_exit` on the command line, and the same as calls of the wallet RPC. A node does a
+`validator_exit` on the command line, and the same as calls of the wallet RPC. The command line
+wallet stakes every validator from a staking wallet of its own, which it makes from its seed, so
+that a deposit does not publish the wallet's address
+([docs/STAKING_WALLET.md](docs/STAKING_WALLET.md)). A node does a
 validator's duties when it is started with
 `--pos-validator-keys <key_file>`. A record beside the key file keeps the keys from signing
 anything that could get them slashed, also after a restart.
@@ -143,7 +146,9 @@ their form alone, without a list.
 - accounts and subaddresses, an address book, notes and descriptions;
 - sending to one or many receivers, sweeping, locked transfers, payment URIs (`rapd:`) and QR
   codes;
-- **staking**: validator keys, deposits, exits and the state of the wallet's validators;
+- **staking**: validator keys, deposits, exits and the state of the wallet's validators; every
+  validator is staked from a staking wallet of its own, so that the wallet's address is in no
+  deposit (`staking`, `from_staking`; see [docs/STAKING_WALLET.md](docs/STAKING_WALLET.md));
 - **cold signing**: an offline wallet signs what a view-only wallet prepared (`sign_transfer`,
   `submit_transfer`, `export_outputs`, `import_key_images`);
 - **multisig** wallets (N of M) with the message system `mms`, and **Ledger** hardware wallets

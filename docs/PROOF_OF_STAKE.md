@@ -82,9 +82,14 @@ trusted daemon.
    a little more than two years. A stake that is too small for the validator to start (see 2.)
    stays where it is for good, and pays the network tax there.
 2. Stake: `stake <amount> <key_file>`. This sends a private transaction to the stake address
-   with the validator's public key, the wallet's main address as the payout address, and
+   with the validator's public key, a payout address, and
    a signature of the validator key. The wallet shows the fee (once proof of stake has started:
    the network tax, see "No fees: the network tax") and asks before it sends.
+   - The command line wallet does not stake from the wallet itself. It makes a staking wallet
+     for the validator out of its own seed, pays the stake into it and makes the deposit from
+     there, so the payout address is the staking wallet's and the wallet's own address is in no
+     deposit: see [STAKING_WALLET.md](STAKING_WALLET.md). The wallet RPC program stakes from
+     the wallet that it has open, and that wallet's main address is the payout address.
    - The smallest deposit is 1 coin. A validator becomes active once its deposits add up to
      10 coins. More
      deposits add to the stake, up to 100 coins per validator. Stake counts in whole steps of
@@ -113,7 +118,9 @@ trusted daemon.
    stands: `deposited`, `pending`, `active`, `exiting`, `exited`, `withdrawn`, with `slashed`
    added where it applies.
 
-Stake amounts, payout addresses and validator public keys are public.
+Stake amounts, payout addresses and validator public keys are public. With the command line
+wallet a validator's payout address is that of its staking wallet, which shows nothing of the
+wallet that it was made from ([STAKING_WALLET.md](STAKING_WALLET.md)).
 
 ## Running a validator
 
@@ -221,6 +228,8 @@ takes about an hour for every year of the chain.
   paid out to the payout address once it is at least 0.05 coins, about a day's reward of a
   full stake, so rewards do not compound.
   Payouts are outputs of a block's miner transaction and unlock like any miner output.
+  In the command line wallet they arrive in the validator's staking wallet, and `from_staking`
+  moves them to the wallet ([STAKING_WALLET.md](STAKING_WALLET.md)).
 - The balance pays the network tax (see "No fees: the network tax"): at the end of every epoch
   it loses what an output loses in 32 seconds, 1.07 atomic units for 10 coins, against the 20.28
   that a validator with that stake earns in the epoch. The tax comes out of the balance before

@@ -358,6 +358,47 @@ TEST(select_outputs, gamma_with_more_than_a_year_of_proof_of_stake_blocks)
   ASSERT_THROW(tools::gamma_picker(offsets, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, 1000, 0), std::exception);
 }
 
+TEST(select_outputs, gamma_picks_nothing_younger_than_the_spendable_age)
+{
+  // proof of stake blocks of a second, two outputs each; outputs are spent once their block is final (96 blocks)
+  std::vector<uint64_t> offsets(200000);
+  for (size_t i = 0; i < offsets.size(); ++i)
+    offsets[i] = 2 * (i + 1);
+  const size_t n = offsets.size();
+  const uint64_t age = 96;
+  tools::gamma_picker picker(offsets, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, 0, 1, age);
+  // the youngest output that may be picked is of the block n - age
+  EXPECT_EQ(offsets[n - age], picker.get_num_rct_outs());
+  size_t picks = 0, youngest_blocks = 0;
+  for (int i = 0; i < 200000; ++i)
+  {
+    const uint64_t o = picker.pick();
+    if (o == std::numeric_limits<uint64_t>::max())
+      continue;
+    ++picks;
+    ASSERT_LT(o, offsets[n - age]);
+    // picks that the gamma wants younger than the age come from the 15 seconds after it
+    if (o >= offsets[n - age - 15])
+      ++youngest_blocks;
+  }
+  // (older picks than the chain are bad picks: the chain is two days long)
+  EXPECT_GT(picks, 50000u);
+  EXPECT_GT(youngest_blocks, 0u);
+  // with the age of a block, as before proof of stake, the last block is picked from too
+  tools::gamma_picker before(offsets, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, 0, 1);
+  EXPECT_EQ(offsets[n - 1], before.get_num_rct_outs());
+  bool young = false;
+  for (int i = 0; i < 200000 && !young; ++i)
+  {
+    const uint64_t o = before.pick();
+    young = o != std::numeric_limits<uint64_t>::max() && o >= offsets[n - age];
+  }
+  EXPECT_TRUE(young);
+  // a chain shorter than the age has nothing to pick
+  std::vector<uint64_t> short_chain(offsets.begin(), offsets.begin() + 50);
+  EXPECT_THROW(tools::gamma_picker(short_chain, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, 0, 1, age), std::exception);
+}
+
 TEST(select_outputs, seconds_of_blocks)
 {
   const uint64_t none = std::numeric_limits<uint64_t>::max();

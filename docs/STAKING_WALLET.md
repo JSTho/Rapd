@@ -29,11 +29,11 @@ as the validator's payout address; this wallet's address does not.
 First a payment moves 10.002905 from this wallet to the staking wallet, so that it holds the
 stake and 0.002905 for what the deposit costs. What is left of that stays in the staking wallet.
 The network tax of the payment is 0.049200
-The deposit is made as soon as the payment is in a block.
+The deposit is made as soon as the payment's block is final, one to two minutes after it is sent.
 The validator's stake with this deposit: 10.000000
 Is this okay? [y/N]: y
 Payment to the staking wallet submitted, transaction <87ffa3f0...>
-Waiting for the payment to be in a block and free to spend in the staking wallet. ...
+Waiting for the payment to be in a final block and free to spend in the staking wallet. ...
 The payment has arrived. Making the deposit; its network tax is 0.000000
 Transaction successfully submitted, transaction <593677c7...>
 
@@ -96,7 +96,7 @@ Staking wallets do not hide amounts: every validator's stake stays public.
 
 | Command | What it does |
 |---|---|
-| `stake [index=<N1>[,<N2>,...]] [<priority>] [<amount>] <key_file> [<validator_public_key>]` | Stakes for the validator through its staking wallet: pays the stake and an allowance for the deposit's cost into the staking wallet, waits until the payment is in a block, and makes the deposit from there. It asks once, before anything is sent. If the staking wallet holds enough already, no payment is made. Every validator stakes exactly 10 Rapd, so `<amount>` can be left out. |
+| `stake [index=<N1>[,<N2>,...]] [<priority>] [<amount>] <key_file> [<validator_public_key>]` | Stakes for the validator through its staking wallet: pays the stake and an allowance for the deposit's cost into the staking wallet, waits until the payment's block is final and the coins are free to spend, and makes the deposit from there. It asks once, before anything is sent. If the staking wallet holds enough already, no payment is made. Every validator stakes exactly 10 Rapd, so `<amount>` can be left out. |
 | `staking` | The staking wallets with their validators' state, what each holds, and what is on its way to it. It reads the chain for each of them. |
 | `staking new <key_file> [<validator_public_key>]` | Makes a validator's staking wallet without staking and shows its address, so that you can pay into it ahead of time. |
 | `staking restore [<key_file>] [<height>]` | Finds the staking wallets again for a wallet that was restored from its seed. They read the chain from where the wallet itself reads, or from the height that you give. With a height, a staking wallet that reads from a later block also reads the chain again from there. |

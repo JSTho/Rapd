@@ -64,6 +64,11 @@ Inherited from Monero, through X-Cash:
 - **Ring signatures** with a fixed ring size of 21: the output that a payment spends is hidden
   among 20 others. Under proof of stake they have the form of Monero's CLSAG, extended to prove
   the network tax as well (see "No fees: the network tax").
+- **Coins are spent from final blocks only.** Under proof of stake the wallet shows received
+  coins as free to spend, spends them and picks ring members only once their block is final
+  and three epochs old (96 blocks, about a minute and a half): a block that can still be
+  replaced cannot take a payment back, and no ring ends with an output that is seconds old.
+  The node itself takes ring members from the block before; the wait is the wallets'.
 - **One-time addresses**: an address never appears on the chain, so nobody but the sender and
   the receiver can tell who was paid.
 - **Hidden amounts**: RingCT. Under proof of stake as Monero's main network has them today:

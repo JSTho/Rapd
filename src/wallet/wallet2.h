@@ -99,6 +99,8 @@ namespace tools
     // The blocks of rct_offsets from pos_start_index on are proof of stake blocks, which take
     // pos_block_seconds each (the blocks before them five minutes).
     gamma_picker(const std::vector<uint64_t> &rct_offsets, double shape, double scale, size_t pos_start_index, uint64_t pos_block_seconds);
+    // and outputs younger than spendable_age blocks are not picked (wallet2::spendable_age)
+    gamma_picker(const std::vector<uint64_t> &rct_offsets, double shape, double scale, size_t pos_start_index, uint64_t pos_block_seconds, uint64_t spendable_age);
     uint64_t get_num_rct_outs() const { return num_rct_outputs; }
 
   private:
@@ -997,6 +999,10 @@ private:
       // the coin-age rule of blocks (pos::claim_needed); a transaction is made no heavier than the free part
       uint64_t claim_free_weight = 0;
       uint64_t claim_step_weight = 0;
+      // the daemon's last final block when it was read, and the blocks of three epochs, after which a block is final
+      // as a rule (spendable_age)
+      uint64_t finalized_height = 0;
+      uint64_t final_age = 0;
     };
     // Reads the state from the daemon. False with the reason in err if the daemon's mother wallet is not the one of this
     // wallet's network (that of a trusted daemon of a test chain is believed). A daemon without proof of stake: no tax.
@@ -1054,6 +1060,11 @@ private:
     void rescan_blockchain(bool hard, bool refresh = true, bool keep_key_images = false);
     bool is_transfer_unlocked(const transfer_details& td) const;
     bool is_transfer_unlocked(uint64_t unlock_time, uint64_t block_height) const;
+    // How many blocks old an output must be, on a chain of chain_height blocks, before the wallet spends it or picks
+    // it for a ring. Under proof of stake its block must be final: at or below the daemon's last final block, and
+    // three epochs old at least, which is when a block is final as a rule (and the same for every wallet, so that the
+    // rings of all wallets end at the same age). Before proof of stake: CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE.
+    uint64_t spendable_age(uint64_t chain_height) const;
 
     uint64_t get_last_block_reward() const { return m_last_block_reward; }
 
@@ -1761,6 +1772,8 @@ private:
     bool is_spent(size_t idx, bool strict = true) const;
     void get_outs(std::vector<std::vector<get_outs_entry>> &outs, const std::vector<size_t> &selected_transfers, size_t fake_outputs_count, bool rct, std::unordered_set<crypto::public_key> &valid_public_keys_cache);
     void get_outs(std::vector<std::vector<get_outs_entry>> &outs, const std::vector<size_t> &selected_transfers, size_t fake_outputs_count, std::vector<uint64_t> &rct_offsets, std::unordered_set<crypto::public_key> &valid_public_keys_cache);
+    // ring_age: how old the youngest ring member may be, in blocks (spendable_age)
+    void get_outs(std::vector<std::vector<get_outs_entry>> &outs, const std::vector<size_t> &selected_transfers, size_t fake_outputs_count, std::vector<uint64_t> &rct_offsets, std::unordered_set<crypto::public_key> &valid_public_keys_cache, uint64_t &ring_age);
     bool tx_add_fake_output(std::vector<std::vector<tools::wallet2::get_outs_entry>> &outs, uint64_t global_index, const crypto::public_key& tx_public_key, const rct::key& mask, uint64_t real_index, bool unlocked, std::unordered_set<crypto::public_key> &valid_public_keys_cache) const;
     crypto::public_key get_tx_pub_key_from_received_outs(const tools::wallet2::transfer_details &td) const;
     bool should_pick_a_second_output(bool use_rct, size_t n_transfers, const std::vector<size_t> &unused_transfers_indices, const std::vector<size_t> &unused_dust_indices) const;

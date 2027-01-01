@@ -465,7 +465,7 @@ bool simple_wallet::staking_wait_for(tools::wallet2 &w, uint64_t needed)
 {
   m_in_staking_wait.store(true, std::memory_order_relaxed);
   const epee::scope_guard scope_exit_handler([&](){ m_in_staking_wait.store(false, std::memory_order_relaxed); });
-  message_writer() << tr("Waiting for the payment to be in a block and free to spend in the staking wallet. Ctrl-C ends the waiting, and \"stake\" with the same words goes on from there.");
+  message_writer() << tr("Waiting for the payment to be in a final block and free to spend in the staking wallet. Ctrl-C ends the waiting, and \"stake\" with the same words goes on from there.");
   time_t last_note = time(NULL);
   bool failed_told = false;
   while (true)
@@ -720,7 +720,7 @@ bool simple_wallet::stake_from_staking_wallet(const pos::bls_secret_key &key, co
                                                  : tr("First payments move %s from this wallet to the staking wallet, so that it holds the stake and %s for what the deposit costs. What is left of that stays in the staking wallet."))
                % print_money(target - have) % print_money(target - amount) << ENDL
             << boost::format(payment[0].construction_data.use_tax ? tr("The network tax of the payment is %s") : tr("The fee of the payment is %s")) % print_money(payment_cost) << ENDL
-            << tr("The deposit is made as soon as the payment is in a block.") << ENDL
+            << tr("The deposit is made as soon as the payment's block is final, one to two minutes after it is sent.") << ENDL
             << about_stake.str();
         }
         else

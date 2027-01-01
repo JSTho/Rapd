@@ -176,6 +176,13 @@ public:
         return transfer;
     }
 
+    static void set_finality(tools::wallet2 &wallet, bool era, uint64_t final_age, uint64_t finalized_height)
+    {
+        wallet.m_pos_tax.era = era;
+        wallet.m_pos_tax.final_age = final_age;
+        wallet.m_pos_tax.finalized_height = finalized_height;
+    }
+
     // the places of the outputs in the ring that the wallet would use to spend its newest output
     static std::vector<uint64_t> pick_ring(tools::wallet2 &wallet, size_t ring_size, std::vector<uint64_t> outputs_of_blocks)
     {
@@ -190,6 +197,38 @@ public:
         return places;
     }
 };
+
+TEST(wallet_pool, spends_only_outputs_of_final_blocks)
+{
+    tools::wallet2 w;
+    // before proof of stake: the block after its own
+    wallet_pool_test::set_finality(w, false, 96, 0);
+    EXPECT_EQ(CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE, w.spendable_age(1000));
+    // under it: three epochs at least, and final
+    wallet_pool_test::set_finality(w, true, 96, 930);
+    EXPECT_EQ(96u, w.spendable_age(1000));
+    wallet_pool_test::set_finality(w, true, 96, 850);
+    EXPECT_EQ(150u, w.spendable_age(1000));
+    EXPECT_EQ(151u, w.spendable_age(1001));
+    // nothing is final yet: nothing since the start is spent
+    wallet_pool_test::set_finality(w, true, 96, 0);
+    EXPECT_EQ(1000u, w.spendable_age(1000));
+    // a wallet behind the daemon
+    wallet_pool_test::set_finality(w, true, 96, 2000);
+    EXPECT_EQ(96u, w.spendable_age(1000));
+    // the blocks of three epochs of a test chain
+    wallet_pool_test::set_finality(w, true, 24, 990);
+    EXPECT_EQ(24u, w.spendable_age(1000));
+    // the height of the chain is what the wallet has read: an output of block h is free when h + age <= height
+    wallet_pool_test::set_finality(w, true, 96, 850);
+    const uint64_t height = w.get_blockchain_current_height();
+    EXPECT_FALSE(w.is_transfer_unlocked(0, height));
+    if (height > 96 + 1)
+    {
+        EXPECT_TRUE(w.is_transfer_unlocked(0, height - w.spendable_age(height)));
+        EXPECT_FALSE(w.is_transfer_unlocked(0, height - w.spendable_age(height) + 1));
+    }
+}
 
 TEST(wallet_pool, reconciles_partial_outgoing_on_confirmation)
 {

@@ -1204,13 +1204,19 @@ gamma_picker::gamma_picker(const std::vector<uint64_t> &rct_offsets, double shap
 }
 
 gamma_picker::gamma_picker(const std::vector<uint64_t> &rct_offsets, double shape, double scale, size_t pos_start_index, uint64_t pos_block_seconds):
+    gamma_picker(rct_offsets, shape, scale, pos_start_index, pos_block_seconds, CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE)
+{
+}
+
+gamma_picker::gamma_picker(const std::vector<uint64_t> &rct_offsets, double shape, double scale, size_t pos_start_index, uint64_t pos_block_seconds, uint64_t spendable_age):
     rct_offsets(rct_offsets)
 {
   gamma = std::gamma_distribution<double>(shape, scale);
-  THROW_WALLET_EXCEPTION_IF(rct_offsets.size() < std::max<size_t>(1, CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE), error::wallet_internal_error, "Bad offset calculation");
+  spendable_age = std::max<uint64_t>(1, spendable_age);
+  THROW_WALLET_EXCEPTION_IF(rct_offsets.size() < spendable_age, error::wallet_internal_error, "Bad offset calculation");
   THROW_WALLET_EXCEPTION_IF(pos_start_index > rct_offsets.size() || (pos_start_index < rct_offsets.size() && pos_block_seconds == 0), error::wallet_internal_error, "Bad proof of stake block range");
   begin = rct_offsets.data();
-  end = rct_offsets.data() + rct_offsets.size() - (std::max(1, CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE) - 1);
+  end = rct_offsets.data() + rct_offsets.size() - (spendable_age - 1);
   num_rct_outputs = *(end - 1);
   THROW_WALLET_EXCEPTION_IF(num_rct_outputs == 0, error::wallet_internal_error, "No rct outputs");
 
@@ -1240,7 +1246,7 @@ gamma_picker::gamma_picker(const std::vector<uint64_t> &rct_offsets, double shap
   average_output_time = old_count ? DIFFICULTY_TARGET_V13 * old_blocks / static_cast<double>(old_count) : pos_output_time;
   // in seconds of the blocks that come now
   const uint64_t block_seconds = pos_blocks > 0 ? pos_block_seconds : DIFFICULTY_TARGET_V13;
-  unlock_seconds = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE * block_seconds;
+  unlock_seconds = spendable_age * block_seconds;
   recent_spend_window = 15 * block_seconds;
 };
 
@@ -7669,7 +7675,7 @@ std::vector<std::map<uint32_t, wallet2::subaddress_balance>> wallet2::balances_p
     }
     else
     {
-      uint64_t unlock_height = td.m_block_height + std::max<uint64_t>(CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE, CRYPTONOTE_LOCKED_TX_ALLOWED_DELTA_BLOCKS);
+      uint64_t unlock_height = td.m_block_height + std::max<uint64_t>(spendable_age(blockchain_height), CRYPTONOTE_LOCKED_TX_ALLOWED_DELTA_BLOCKS);
       if (td.m_tx.unlock_time < CRYPTONOTE_MAX_BLOCK_NUMBER && td.m_tx.unlock_time > unlock_height)
         unlock_height = td.m_tx.unlock_time;
       const uint64_t unlock_time = td.m_tx.unlock_time >= CRYPTONOTE_MAX_BLOCK_NUMBER ? td.m_tx.unlock_time : 0;
@@ -7792,7 +7798,7 @@ std::map<uint32_t, std::pair<uint64_t, std::pair<uint64_t, uint64_t>>> wallet2::
       }
       else
       {
-        uint64_t unlock_height = td.m_block_height + std::max<uint64_t>(CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE, CRYPTONOTE_LOCKED_TX_ALLOWED_DELTA_BLOCKS);
+        uint64_t unlock_height = td.m_block_height + std::max<uint64_t>(spendable_age(blockchain_height), CRYPTONOTE_LOCKED_TX_ALLOWED_DELTA_BLOCKS);
         if (td.m_tx.unlock_time < CRYPTONOTE_MAX_BLOCK_NUMBER && td.m_tx.unlock_time > unlock_height)
           unlock_height = td.m_tx.unlock_time;
         uint64_t unlock_time = td.m_tx.unlock_time >= CRYPTONOTE_MAX_BLOCK_NUMBER ? td.m_tx.unlock_time : 0;
@@ -8061,10 +8067,23 @@ bool wallet2::is_transfer_unlocked(uint64_t unlock_time, uint64_t block_height) 
   if(!is_tx_spendtime_unlocked(unlock_time, block_height))
     return false;
 
-  if(block_height + CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE > get_blockchain_current_height())
+  const uint64_t chain_height = get_blockchain_current_height();
+  if(block_height + spendable_age(chain_height) > chain_height)
     return false;
 
   return true;
+}
+//----------------------------------------------------------------------------------------------------
+uint64_t wallet2::spendable_age(uint64_t chain_height) const
+{
+  uint64_t age = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE;
+  if (!m_pos_tax.era)
+    return age;
+  age = std::max(age, m_pos_tax.final_age);
+  // an output of the block of height h is spendable when h + age <= chain_height: its block final means h <= finalized_height
+  if (chain_height > m_pos_tax.finalized_height)
+    age = std::max(age, chain_height - m_pos_tax.finalized_height);
+  return age;
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::is_tx_spendtime_unlocked(uint64_t unlock_time, uint64_t block_height) const
@@ -10057,14 +10076,15 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
   std::vector<uint64_t> rct_offsets;
   for (size_t attempts = 3; attempts > 0; --attempts)
   {
-    get_outs(outs, selected_transfers, fake_outputs_count, rct_offsets, valid_public_keys_cache);
+    uint64_t ring_age = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE;
+    get_outs(outs, selected_transfers, fake_outputs_count, rct_offsets, valid_public_keys_cache, ring_age);
 
     if (!rct)
       return;
 
     const auto unique = outs_unique(outs);
-    const uint64_t rct_outs_available = rct_offsets.size() >= CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE
-      ? rct_offsets.at(rct_offsets.size() - CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE) : 0;
+    const uint64_t rct_outs_available = ring_age > 0 && rct_offsets.size() >= ring_age
+      ? rct_offsets.at(rct_offsets.size() - ring_age) : 0;
     if (tx_sanity_check(unique.first, unique.second, rct_outs_available))
     {
       return;
@@ -10083,8 +10103,15 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
 
 void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> &outs, const std::vector<size_t> &selected_transfers, size_t fake_outputs_count, std::vector<uint64_t> &rct_offsets, std::unordered_set<crypto::public_key> &valid_public_keys_cache)
 {
+  uint64_t ring_age = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE;
+  get_outs(outs, selected_transfers, fake_outputs_count, rct_offsets, valid_public_keys_cache, ring_age);
+}
+
+void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> &outs, const std::vector<size_t> &selected_transfers, size_t fake_outputs_count, std::vector<uint64_t> &rct_offsets, std::unordered_set<crypto::public_key> &valid_public_keys_cache, uint64_t &ring_age)
+{
   LOG_PRINT_L2("fake_outputs_count: " << fake_outputs_count);
   outs.clear();
+  ring_age = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE;
 
   if (fake_outputs_count > 0)
   {
@@ -10093,6 +10120,8 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     uint64_t height;
     boost::optional<std::string> result = m_node_rpc_proxy.get_height(height);
     throw_on_rpc_response_error(result, "get_info");
+    // no ring member is younger than what the wallet spends itself (spendable_age), counted on the daemon's chain
+    ring_age = std::max<uint64_t>(1, spendable_age(height));
     bool is_shortly_after_segregation_fork = height >= segregation_fork_height && height < segregation_fork_height + SEGREGATION_FORK_VICINITY;
     bool is_after_segregation_fork = height >= segregation_fork_height;
 
@@ -10115,11 +10144,11 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     if (has_rct)
     {
       // check we're clear enough of rct start, to avoid corner cases below
-      THROW_WALLET_EXCEPTION_IF(rct_offsets.size() < std::max<size_t>(1, CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE),
+      THROW_WALLET_EXCEPTION_IF(rct_offsets.size() < ring_age,
           error::get_output_distribution, "Not enough rct outputs");
       THROW_WALLET_EXCEPTION_IF(!std::is_sorted(rct_offsets.begin(), rct_offsets.end()),
           error::get_output_distribution, "Daemon reports non-monotonic rct output distribution");
-      THROW_WALLET_EXCEPTION_IF(rct_offsets[rct_offsets.size() - CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE] <= max_rct_index,
+      THROW_WALLET_EXCEPTION_IF(rct_offsets[rct_offsets.size() - ring_age] <= max_rct_index,
           error::get_output_distribution, "Daemon reports suspicious number of rct outputs");
     }
 
@@ -10250,7 +10279,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       uint64_t pos_start_height = 0, pos_seconds = 0;
       if (get_pos_era(pos_start_height, pos_seconds) && pos_start_height < height)
         pos_start_index = rct_offsets.size() - std::min<uint64_t>(rct_offsets.size(), height - pos_start_height);
-      gamma.reset(new gamma_picker(rct_offsets, GAMMA_SHAPE, GAMMA_SCALE, pos_start_index, pos_seconds));
+      gamma.reset(new gamma_picker(rct_offsets, GAMMA_SHAPE, GAMMA_SCALE, pos_start_index, pos_seconds, ring_age));
     }
 
     size_t num_selected_transfers = 0;
@@ -10263,7 +10292,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       const uint64_t amount = td.is_rct() ? 0 : td.amount();
       std::unordered_set<uint64_t> seen_indices;
       // request more for rct in base recent (locked) coinbases are picked, since they're locked for longer
-      size_t requested_outputs_count = base_requested_outputs_count + (td.is_rct() ? CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW - CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE : 0);
+      size_t requested_outputs_count = base_requested_outputs_count + (td.is_rct() && CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW > ring_age ? CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW - ring_age : 0);
       size_t start = req.outputs.size();
       bool use_histogram = amount != 0;
 
@@ -10587,7 +10616,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     for(size_t idx: selected_transfers)
     {
       const transfer_details &td = m_transfers[idx];
-      size_t requested_outputs_count = base_requested_outputs_count + (td.is_rct() ? CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW - CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE : 0);
+      size_t requested_outputs_count = base_requested_outputs_count + (td.is_rct() && CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW > ring_age ? CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW - ring_age : 0);
       outs.push_back(std::vector<get_outs_entry>());
       outs.back().reserve(fake_outputs_count + 1);
       const rct::key mask = td.is_rct() ? rct::commit(td.amount(), td.m_mask) : rct::zeroCommitVartime(td.amount());
@@ -13948,6 +13977,9 @@ bool wallet2::refresh_pos_tax(std::string &err)
   state.genesis_time = info.genesis_time;
   state.claim_free_weight = info.claim_free_weight;
   state.claim_step_weight = info.claim_step_weight;
+  state.finalized_height = info.finalized_height;
+  // a block is final as a rule two or three epochs after its own: after three its outputs are spent (spendable_age)
+  state.final_age = 3 * info.slots_per_epoch;
   if (state.era)
   {
     if (state.seconds_per_slot == 0 || state.rate_per_trillion >= pos::TAX_RATE_DENOMINATOR || state.window_slots == 0)

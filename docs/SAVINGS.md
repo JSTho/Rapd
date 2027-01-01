@@ -51,7 +51,7 @@ Swap 2: the swap is done, and moved to savings
 | For | You need |
 |---|---|
 | the savings account | Monero's command line tools on the same computer (the program `monero-wallet-rpc`), and a Monero node, your own or somebody else's |
-| swaps | also a Haveno daemon on the same computer, on a Haveno network that trades Rapd, and a wallet program built with gRPC (see [How it is built](#how-it-is-built)) |
+| swaps | also a Haveno daemon on the same computer, on a Haveno network that trades Rapd, a wallet program built with gRPC (see [How it is built](#how-it-is-built)), and your own Rapd node: one on the same computer, or one that the wallet is told to trust with `--trusted-daemon` (or `set_daemon <host>:<port> trusted`) |
 
 The wallet starts and stops `monero-wallet-rpc` by itself. It looks for the program beside
 `rapidly-wallet-cli`, then on the `PATH`; `--monero-wallet-rpc <path>` names it otherwise. Monero's
@@ -169,8 +169,16 @@ chain has the scripts that such a swap needs. Haveno does it with a deposit inst
 4. If one side does not do its part, the other opens a dispute and the arbitrator signs with
    the side that is in the right. The deposit is what a cheat loses.
 
-Whom you trust: for a swap that goes well, nobody. For one that does not, the arbitrator of the
-Haveno network, who decides who gets the Monero that is locked.
+Whom you trust: for a swap that goes well, nobody but your own Rapd node. For one that does not,
+the arbitrator of the Haveno network, who decides who gets the Monero that is locked.
+
+The wallet learns from its Rapd node whether a payment was made and whether Rapd came in. A node
+that is not yours could show the wallet a payment that never happened, and the seller's wallet
+would release its Monero for nothing, or hide a payment that did happen, and the buyer's wallet
+would pay twice. So the wallet swaps only with a node that it trusts: one on the same computer, or
+one named with `--trusted-daemon` or `set_daemon <host>:<port> trusted`. With another node, `to_savings`,
+`to_checking` and `swap offer` refuse to start, and a swap that runs waits, before it pays and
+before it releases Monero, until the wallet has such a node again.
 
 `to_savings` is the buyer's side, `to_checking` the seller's. The wallet does each step when it
 is due:
@@ -187,8 +195,8 @@ it took or made, the amount, a price within 1 % of the one it showed you (exactl
 your own offer), and its own payment address in the trade's contract. Anything else stops the
 swap with the state "needs you".
 
-The seller's wallet counts Rapd as received when it cannot be taken back: under proof of stake
-when its block is final, before proof of stake when it is 10 blocks deep
+The seller's wallet counts Rapd as received when its own node shows that it cannot be taken back:
+under proof of stake when its block is final, before proof of stake when it is 10 blocks deep
 (`--swap-confirmations`).
 
 ### The swap wallet

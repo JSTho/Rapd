@@ -38,6 +38,17 @@ namespace
     return savings::print_monero_amount(piconero) + " XMR";
   }
 
+  // A swap pays, and releases Monero, on what the wallet's Rapd node says of payments: only the user's own node is
+  // taken at its word (a node on this computer, or one named as trusted). False, with the reason told, for another.
+  bool swap_node_trusted(const tools::wallet2 &wallet)
+  {
+    if (wallet.is_trusted_daemon())
+      return true;
+    fail_msg_writer() << sw::tr("Swaps need a Rapd node that this wallet trusts, your own: one on this computer, or one named with --trusted-daemon (or \"set_daemon <host>:<port> trusted\").");
+    fail_msg_writer() << sw::tr("Another node could show the wallet a payment that was never made, and the Monero would go to whoever runs it.");
+    return false;
+  }
+
   // Monero's main network: about the height of the chain at the start of a day. Blocks came every minute until
   // the block 1009827 (2016-03-23), every two minutes since. The real chain runs a few days behind that count, so
   // thirty days are taken off: reading a little too much of the chain costs minutes, reading too little hides payments.
@@ -208,6 +219,9 @@ namespace
         r.unsettled += p.second.m_pd.m_amount;
       return r;
     }
+
+    // a node on this computer, or one that the user named as trusted (--trusted-daemon, set_daemon ... trusted)
+    bool node_is_trusted() override { return m_w.is_trusted_daemon(); }
 
   private:
     void refresh()
@@ -1112,7 +1126,7 @@ bool simple_wallet::start_swap(swaps::direction dir, const std::vector<std::stri
     return true;
   }
   CHECK_IF_BACKGROUND_SYNCING("cannot swap");
-  if (!try_connect_to_daemon())
+  if (!try_connect_to_daemon() || !swap_node_trusted(*m_wallet))
     return true;
   SCOPED_WALLET_UNLOCK();
   // payments that come in while the swap is followed need the password again (wallet2 asks for it by itself)
@@ -1358,6 +1372,8 @@ bool simple_wallet::swap_cmd(const std::vector<std::string> &args)
         PRINT_USAGE(USAGE_SWAP);
         return true;
       }
+      if (!swap_node_trusted(*m_wallet))
+        return true;
       swaps::make_params p;
       p.dir = args[1] == "to_savings" ? swaps::direction::to_savings : swaps::direction::to_checking;
       if (!savings::parse_monero_amount(args[2], p.xmr_amount) || p.xmr_amount == 0)

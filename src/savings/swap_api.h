@@ -243,6 +243,10 @@ namespace swaps
     virtual rapd_payment_state payment_state(const std::string &txid) = 0;
     // Reads the chain, then says what came in at the address with this index.
     virtual rapd_received received_at(uint32_t index) = 0;
+    // Whether the wallet's node is one that it trusts: the user's own, on this computer or named as trusted. A swap
+    // takes a payment as made or as received only on the word of such a node. Any other node can show the wallet a
+    // payment that was never made, or hide one that was.
+    virtual bool node_is_trusted() = 0;
   };
 
   // The savings account: the Monero wallet. Calls throw std::exception on errors.

@@ -316,8 +316,10 @@ namespace
     bool send_fails = false;         // nothing is sent
     bool send_answer_lost = false;   // it is sent, and the wallet does not learn so
     bool node_down = false;
+    bool trusted = true;             // the wallet's node is the user's own
 
     unsigned int decimals() override { return 6; }
+    bool node_is_trusted() override { return trusted; }
     bool is_valid_address(const std::string &address) override { return address.compare(0, 5, "RAPD-") == 0; }
     bool is_own_address(const std::string &address) override { return address.compare(0, 9, "RAPD-own-") == 0; }
     std::string new_receive_address(const std::string &, uint32_t &index) override
@@ -1257,6 +1259,98 @@ TEST(swap_engine, to_checking_releases_the_monero_only_for_settled_rapd)
   // the seller pays no Rapd
   EXPECT_TRUE(w.checking.sent.empty());
   EXPECT_EQ(0, w.haveno.sent_confirms);
+}
+
+TEST(swap_engine, swaps_need_a_node_that_the_wallet_trusts)
+{
+  world w;
+  w.add_sell_offer();
+  w.add_buy_offer();
+  w.checking.trusted = false;
+  EXPECT_THROW(w.take(direction::to_savings, "sell-1"), swap_error);
+  EXPECT_THROW(w.take(direction::to_checking, "buy-1"), swap_error);
+  make_params p;
+  p.dir = direction::to_checking;
+  p.xmr_amount = XMR;
+  p.price = "26000";
+  EXPECT_THROW(w.engine->make(p), swap_error);
+  p.dir = direction::to_savings;
+  EXPECT_THROW(w.engine->make(p), swap_error);
+  EXPECT_TRUE(w.engine->records().empty());
+  EXPECT_TRUE(w.disk.empty());
+  EXPECT_TRUE(w.savings.sent.empty());
+  EXPECT_EQ(0, w.haveno.takes);
+  EXPECT_EQ(0, w.haveno.posts);
+  w.checking.trusted = true;
+  w.take(direction::to_checking, "buy-1");
+  EXPECT_EQ(1u, w.engine->records().size());
+}
+
+TEST(swap_engine, the_seller_releases_no_monero_on_the_word_of_another_node)
+{
+  world w;
+  w.seller_until_payment_is_awaited();
+  // the wallet is opened again with a node that is not the user's: it says that all the Rapd came, settled
+  w.checking.trusted = false;
+  w.reopen();
+  w.haveno.trades["buy-1"].is_payment_sent = true;
+  w.checking.received[1].settled = 48000 * RAPD;
+  for (int i = 0; i < 3; ++i)
+  {
+    const step_result r = w.step();
+    EXPECT_FALSE(r.changed);
+    EXPECT_NE(std::string::npos, r.status.find("trusts"));
+  }
+  EXPECT_EQ(swap_state::awaiting_payment, w.state());
+  EXPECT_EQ(0, w.haveno.received_confirms);
+  // the user's own node again
+  w.checking.trusted = true;
+  EXPECT_TRUE(w.step().changed);
+  EXPECT_EQ(swap_state::receipt_confirmed, w.state());
+  EXPECT_EQ(1, w.haveno.received_confirms);
+}
+
+TEST(swap_engine, the_buyer_pays_nothing_through_another_node)
+{
+  world w;
+  w.buyer_until_payment_is_due();
+  w.checking.trusted = false;
+  EXPECT_FALSE(w.step().changed);
+  EXPECT_EQ(swap_state::trade_started, w.state());
+  EXPECT_EQ(0, w.checking.prepared_count);
+  EXPECT_TRUE(w.checking.sent.empty());
+  EXPECT_EQ(0, w.haveno.sent_confirms);
+  w.checking.trusted = true;
+  w.run();
+  EXPECT_EQ(swap_state::payment_reported, w.state());
+  EXPECT_EQ(1u, w.checking.sent.size());
+  EXPECT_EQ(1, w.haveno.sent_confirms);
+
+  // a payment whose answer was lost: another node is not asked whether it went out, nor told to pay again
+  world v;
+  v.buyer_until_payment_is_due();
+  v.checking.send_answer_lost = true;
+  EXPECT_FALSE(v.step().changed);
+  ASSERT_EQ(swap_state::paying, v.state());
+  v.checking.trusted = false;
+  v.reopen();
+  v.now += 1000;
+  EXPECT_FALSE(v.step().changed);
+  EXPECT_EQ(swap_state::paying, v.state());
+  EXPECT_EQ(0, v.haveno.sent_confirms);
+  v.checking.trusted = true;
+  v.checking.known.clear();
+  v.run();
+  ASSERT_EQ(swap_state::attention, v.state());
+  v.checking.trusted = false;
+  EXPECT_THROW(v.engine->forget_payment(v.rec()), swap_error);
+  EXPECT_EQ(swap_state::attention, v.state());
+  v.checking.trusted = true;
+  v.checking.known["rapd-tx-1"] = rapd_payment_state::in_block;
+  v.engine->forget_payment(v.rec());
+  EXPECT_EQ(swap_state::paid, v.state());
+  EXPECT_EQ(1u, v.checking.sent.size());
+  EXPECT_EQ(1, v.checking.prepared_count);
 }
 
 TEST(swap_engine, the_seller_accepts_what_rapd_can_pay_of_the_agreed_price)

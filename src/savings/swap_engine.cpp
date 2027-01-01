@@ -57,6 +57,10 @@ namespace swaps
     const int64_t DEPOSIT_ARRIVED_CONFIRMATIONS = 15;
     // the deposit is sent again if it got lost, but not without end
     const uint32_t MAX_DEPOSIT_SENDS = 3;
+    // A swap pays and releases Monero on what the wallet's Rapd node says of payments. Another node than the user's own
+    // could show a payment that was never made (and the Monero would go to whoever runs it) or hide one.
+    const char NEEDS_TRUSTED_NODE[] = "swaps need a Rapd node that this wallet trusts, your own: one on this computer, or one named with --trusted-daemon (or \"set_daemon <host>:<port> trusted\"). Another node could show the wallet a payment that was never made";
+    const char WAITS_FOR_TRUSTED_NODE[] = "waiting for a Rapd node that this wallet trusts: a swap takes a payment as made or received only on the word of your own node (--trusted-daemon, or \"set_daemon <host>:<port> trusted\")";
 
     struct stored_record
     {
@@ -308,6 +312,8 @@ namespace swaps
 
   swap_record &swap_engine::take(const take_params &params)
   {
+    if (!m_checking.node_is_trusted())
+      throw swap_error(NEEDS_TRUSTED_NODE);
     if (!m_haveno.is_app_initialized())
       throw swap_error("the Haveno daemon has not finished starting: try again in a moment");
     const std::vector<offer_info> list = offers(params.dir);
@@ -360,6 +366,8 @@ namespace swaps
 
   swap_record &swap_engine::make(const make_params &params)
   {
+    if (!m_checking.node_is_trusted())
+      throw swap_error(NEEDS_TRUSTED_NODE);
     if (!m_haveno.is_app_initialized())
       throw swap_error("the Haveno daemon has not finished starting: try again in a moment");
     if (params.xmr_amount == 0)
@@ -917,6 +925,8 @@ namespace swaps
     if (state == swap_state::paying)
     {
       // the wallet stopped between making the payment and knowing that it was sent
+      if (!m_checking.node_is_trusted())
+        return waiting(WAITS_FOR_TRUSTED_NODE);
       const rapd_payment_state ps = m_checking.payment_state(record.pay_txid);
       if (ps != rapd_payment_state::unknown)
       {
@@ -954,6 +964,9 @@ namespace swaps
 
     if (state == swap_state::awaiting_payment)
     {
+      // the Monero is released on the node's word that the Rapd came
+      if (!m_checking.node_is_trusted())
+        return waiting(WAITS_FOR_TRUSTED_NODE);
       const rapd_received got = m_checking.received_at(record.receive_index);
       if (got.settled >= record.rapd_amount)
       {
@@ -1073,6 +1086,9 @@ namespace swaps
       return moved(record.note);
     }
     record.rapd_limit = most;
+    // the payment is told to Haveno as made on the node's word that it took it
+    if (!m_checking.node_is_trusted())
+      return waiting(WAITS_FOR_TRUSTED_NODE);
     const uint64_t spendable = m_checking.spendable();
     if (spendable < amount)
       return waiting("the checking account has " + savings::units_to_decimal(spendable, decimals) + " Rapd to spend, the trade costs " + savings::units_to_decimal(amount, decimals) + ": waiting for more");
@@ -1151,6 +1167,9 @@ namespace swaps
   {
     if (record.get_state() != swap_state::attention || record.pay_txid.empty() || record.get_direction() != direction::to_savings)
       throw swap_error("this swap has no payment that is missing");
+    // another node could hide the payment that was made, and the wallet would pay twice
+    if (!m_checking.node_is_trusted())
+      throw swap_error(NEEDS_TRUSTED_NODE);
     if (m_checking.payment_state(record.pay_txid) != rapd_payment_state::unknown)
     {
       changed(record, swap_state::paid);

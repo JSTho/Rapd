@@ -31,11 +31,14 @@
 #pragma once
 
 #include <ctime>
+#include <unordered_set>
+#include <vector>
 
 #include <boost/function.hpp>
 #include <boost/program_options/options_description.hpp>
 #include <boost/program_options/variables_map.hpp>
 
+#include "cryptonote_basic/events.h"
 #include "cryptonote_basic/fwd.h"
 #include "cryptonote_protocol/cryptonote_protocol_handler_common.h"
 #include "common/download.h"
@@ -1079,13 +1082,39 @@ namespace cryptonote
      bool check_tx_semantic(const transaction& tx, bool keeped_by_block) const;
      void set_semantics_failed(const crypto::hash &tx_hash);
 
-     bool handle_incoming_tx_pre(const blobdata& tx_blob, tx_verification_context& tvc, cryptonote::transaction &tx, crypto::hash &tx_hash, bool keeped_by_block, bool relayed, bool do_not_relay);
-     bool handle_incoming_tx_post(const blobdata& tx_blob, tx_verification_context& tvc, cryptonote::transaction &tx, crypto::hash &tx_hash, bool keeped_by_block, bool relayed, bool do_not_relay);
+     // parses a transaction and looks at what can be seen at once
+     bool handle_incoming_tx_pre(const blobdata& tx_blob, tx_verification_context& tvc, cryptonote::transaction &tx, crypto::hash &tx_hash, bool keeped_by_block);
+     // for one that is new: expands it for the checks of its proofs, and looks at all that needs neither the chain nor the proofs
+     bool handle_incoming_tx_post(tx_verification_context& tvc, cryptonote::transaction &tx, const crypto::hash &tx_hash, bool keeped_by_block);
      struct tx_verification_batch_info { const cryptonote::transaction *tx; crypto::hash tx_hash; tx_verification_context &tvc; bool &result; };
      bool handle_incoming_tx_accumulated_batch(std::vector<tx_verification_batch_info> &tx_info, bool keeped_by_block);
 
+     // a transaction on its way into the pool
+     struct incoming_tx
+     {
+       const blobdata &blob;
+       tx_verification_context &tvc;
+       const bool relayed;
+       const bool do_not_relay;
+       txpool_event event;     // the transaction and its hash; res: nothing is wrong with it so far, and at the end: it is new in the pool
+       bool ok;                // whether it was taken, or was here before
+     };
+     // what a thread waits for: see handle_incoming_txs()
+     struct waiting_txs
+     {
+       std::vector<incoming_tx*> txs;
+       bool done;
+       bool failed;            // the node could not handle them
+     };
+
      // `b`: the transactions are those of this block. `brought`: takes the hashes of those that get into the pool. (Both can be null.)
      bool handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const block *b, std::vector<crypto::hash> *brought);
+     // the part of it that needs m_incoming_tx_lock: checks transactions that were parsed, and adds them to the pool
+     void add_incoming_txs(const std::vector<incoming_tx*> &txs, bool keeped_by_block, uint8_t version, std::vector<crypto::hash> *brought);
+     // Whether the pool or the chain has the transaction. Notes what its coming means for one that only this node's users knew of.
+     bool had_incoming_tx(incoming_tx &tx, bool keeped_by_block, std::vector<crypto::hash> *brought);
+     // whether the pool or the chain has it, and nothing is to be done about it
+     bool is_old_news(const incoming_tx &tx) const;
 
      /**
       * @copydoc miner::on_block_chain_update
@@ -1176,6 +1205,13 @@ namespace cryptonote
      i_cryptonote_protocol* m_pprotocol; //!< cryptonote protocol instance
 
      epee::critical_section m_incoming_tx_lock; //!< incoming transaction lock
+
+     // Transactions come one by one from many connections, each in a thread of its own, and checking the proofs of several at a
+     // time costs much less than one after the other. So a thread puts its transactions here before it waits for
+     // m_incoming_tx_lock, and whoever gets the lock sees to all that are here.
+     epee::critical_section m_waiting_txs_lock;  //!< of the two below; nothing else is locked while it is held
+     std::vector<waiting_txs*> m_waiting_txs;
+     std::unordered_set<crypto::hash> m_peer_txs_in_hand;  //!< those from peers that a thread is seeing to now
 
      //m_miner and m_miner_address are probably temporary here
      miner m_miner; //!< miner instance

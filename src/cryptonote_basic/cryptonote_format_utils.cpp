@@ -212,6 +212,30 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------
+  bool parse_unexpanded_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx, crypto::hash& tx_hash)
+  {
+    TRY_ENTRY();
+    binary_archive<false> ba{epee::strspan<std::uint8_t>(tx_blob)};
+    bool r = ::serialization::serialize(ba, tx);
+    CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction from blob");
+    tx.invalidate_hashes();
+    CHECK_AND_ASSERT_MES(get_transaction_hash(tx, tx_hash), false, "Failed to calculate transaction hash");
+    CATCH_ENTRY("parse_unexpanded_tx_from_blob", false);
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool parse_checked_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx)
+  {
+    TRY_ENTRY();
+    binary_archive<false> ba{epee::strspan<std::uint8_t>(tx_blob)};
+    bool r = ::serialization::serialize(ba, tx);
+    CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction from blob");
+    CHECK_AND_ASSERT_MES(expand_transaction_1(tx, tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax), false, "Failed to expand transaction data");
+    tx.invalidate_hashes();
+    CATCH_ENTRY("parse_checked_tx_from_blob", false);
+    return true;
+  }
+  //---------------------------------------------------------------
   bool parse_and_validate_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx, crypto::hash& tx_hash, crypto::hash& tx_prefix_hash)
   {
     TRY_ENTRY();

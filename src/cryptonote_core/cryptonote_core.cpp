@@ -33,6 +33,9 @@
 #include "string_tools.h"
 using namespace epee;
 
+#include <algorithm>
+#include <functional>
+#include <unordered_map>
 #include <unordered_set>
 #include <thread>
 #include "cryptonote_core.h"
@@ -46,6 +49,7 @@ using namespace epee;
 #include "crypto/crypto.h"
 #include "cryptonote_config.h"
 #include "file_io_utils.h"
+#include "scope_guard.h"
 #include <csignal>
 #include "checkpoints/checkpoints.h"
 #include "ringct/rctTypes.h"
@@ -845,7 +849,7 @@ namespace cryptonote
     return true;
   }
   //-----------------------------------------------------------------------------------------------
-  bool core::handle_incoming_tx_pre(const blobdata& tx_blob, tx_verification_context& tvc, cryptonote::transaction &tx, crypto::hash &tx_hash, bool keeped_by_block, bool relayed, bool do_not_relay)
+  bool core::handle_incoming_tx_pre(const blobdata& tx_blob, tx_verification_context& tvc, cryptonote::transaction &tx, crypto::hash &tx_hash, bool keeped_by_block)
   {
     tvc = {};
 
@@ -859,7 +863,7 @@ namespace cryptonote
 
     tx_hash = crypto::null_hash;
 
-    if(!parse_tx_from_blob(tx, tx_hash, tx_blob))
+    if(!parse_unexpanded_tx_from_blob(tx_blob, tx, tx_hash))
     {
       LOG_PRINT_L1("WRONG TRANSACTION BLOB, Failed to parse, rejected");
       tvc.m_verifivation_failed = true;
@@ -892,11 +896,26 @@ namespace cryptonote
     return true;
   }
   //-----------------------------------------------------------------------------------------------
-  bool core::handle_incoming_tx_post(const blobdata& tx_blob, tx_verification_context& tvc, cryptonote::transaction &tx, crypto::hash &tx_hash, bool keeped_by_block, bool relayed, bool do_not_relay)
+  bool core::handle_incoming_tx_post(tx_verification_context& tvc, cryptonote::transaction &tx, const crypto::hash &tx_hash, bool keeped_by_block)
   {
+    if (!expand_transaction_1(tx, false))
+    {
+      LOG_PRINT_L1("WRONG TRANSACTION BLOB, Failed to expand tx " << tx_hash << ", rejected");
+      tvc.m_verifivation_failed = true;
+      return false;
+    }
+
     if(!check_tx_syntax(tx))
     {
       LOG_PRINT_L1("WRONG TRANSACTION BLOB, Failed to check tx " << tx_hash << " syntax, rejected");
+      tvc.m_verifivation_failed = true;
+      return false;
+    }
+
+    // (one that comes with a block: handle_incoming_tx_accumulated_batch(), which can know that the block is a good one)
+    if (!keeped_by_block && !check_tx_semantic(tx, keeped_by_block))
+    {
+      set_semantics_failed(tx_hash);
       tvc.m_verifivation_failed = true;
       return false;
     }
@@ -949,7 +968,8 @@ namespace cryptonote
     std::vector<const rct::rctSig*> rvv;
     for (size_t n = 0; n < tx_info.size(); ++n)
     {
-      if (!check_tx_semantic(*tx_info[n].tx, keeped_by_block))
+      // (those that do not come with a block have been through it: handle_incoming_tx_post())
+      if (keeped_by_block && !check_tx_semantic(*tx_info[n].tx, keeped_by_block))
       {
         set_semantics_failed(tx_info[n].tx_hash);
         tx_info[n].tvc.m_verifivation_failed = true;
@@ -1025,23 +1045,48 @@ namespace cryptonote
           break;
       }
     }
-    if (!rvv.empty() && !rct::verRctSemanticsSimple(rvv))
+
+    // The range proofs as one, and at the same time the ring signatures of each: these two are nearly all of the work. What is
+    // found about the ring signatures is noted for add_new_tx().
+    tools::threadpool &tpool = tools::threadpool::getInstanceForProofs();
+    bool range_proofs_hold = true;
+    {
+      std::vector<const transaction*> good_txs;
+      for (const tx_verification_batch_info &info: tx_info)
+        if (info.result)
+          good_txs.push_back(info.tx);
+      tools::threadpool::waiter waiter(tpool);
+      if (!rvv.empty())
+        tpool.submit(&waiter, [&rvv, &range_proofs_hold] { range_proofs_hold = rct::verRctSemanticsSimple(rvv); });
+      m_blockchain_storage.check_tax_proofs_ahead(good_txs, keeped_by_block, tpool);
+      if (!waiter.wait())
+        range_proofs_hold = false;
+    }
+    if (!range_proofs_hold)
     {
       LOG_PRINT_L1("One transaction among this group has bad semantics, verifying one at a time");
       ret = false;
       const bool assumed_bad = rvv.size() == 1; // if there's only one tx, it must be the bad one
+      std::vector<size_t> to_check;
       for (size_t n = 0; n < tx_info.size(); ++n)
+        if (tx_info[n].result && (tx_info[n].tx->rct_signatures.type == rct::RCTTypeBulletproof || tx_info[n].tx->rct_signatures.type == rct::RCTTypeTax))
+          to_check.push_back(n);
+      std::vector<char> holds(to_check.size(), 0);
+      if (!assumed_bad)
       {
-        if (!tx_info[n].result)
+        tools::threadpool::waiter waiter(tpool);
+        for (size_t i = 0; i < to_check.size(); ++i)
+          tpool.submit(&waiter, [&, i] { holds[i] = rct::verRctSemanticsSimple(tx_info[to_check[i]].tx->rct_signatures); });
+        waiter.wait(); // (one whose job has failed does not hold)
+      }
+      for (size_t i = 0; i < to_check.size(); ++i)
+      {
+        if (holds[i])
           continue;
-        if (tx_info[n].tx->rct_signatures.type != rct::RCTTypeBulletproof && tx_info[n].tx->rct_signatures.type != rct::RCTTypeTax)
-          continue;
-        if (assumed_bad || !rct::verRctSemanticsSimple(tx_info[n].tx->rct_signatures))
-        {
-          set_semantics_failed(tx_info[n].tx_hash);
-          tx_info[n].tvc.m_verifivation_failed = true;
-          tx_info[n].result = false;
-        }
+        tx_verification_batch_info &info = tx_info[to_check[i]];
+        set_semantics_failed(info.tx_hash);
+        info.tvc.m_verifivation_failed = true;
+        info.result = false;
       }
     }
 
@@ -1101,145 +1146,253 @@ namespace cryptonote
     CATCH_ENTRY_L0("core::check_block_maker()", false);
   }
   //-----------------------------------------------------------------------------------------------
-  bool core::handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const block *b, std::vector<crypto::hash> *brought)
+  bool core::is_old_news(const incoming_tx &tx) const
   {
-    TRY_ENTRY();
-    CRITICAL_REGION_LOCAL(m_incoming_tx_lock);
-
-    // those that the block names and that have not come yet
-    std::unordered_set<crypto::hash> expected;
-    if (b)
-      expected.insert(b->tx_hashes.begin(), b->tx_hashes.end());
-    // (a block beside the chain can be one of another version than the next one of the chain)
-    const uint8_t version = b ? b->major_version : m_blockchain_storage.get_current_hard_fork_version();
-
-    std::vector<txpool_event> results(tx_blobs.size());
-
-    tvc.resize(tx_blobs.size());
-    tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
-    tools::threadpool::waiter waiter(tpool);
-    std::vector<blobdata>::const_iterator it = tx_blobs.begin();
-    for (size_t i = 0; i < tx_blobs.size(); i++, ++it) {
-      tpool.submit(&waiter, [&, i, it] {
-        try
-        {
-          results[i].res = handle_incoming_tx_pre(*it, tvc[i], results[i].tx, results[i].hash, keeped_by_block, relayed, do_not_relay);
-        }
-        catch (const std::exception &e)
-        {
-          MERROR_VER("Exception in handle_incoming_tx_pre: " << e.what());
-          tvc[i].m_verifivation_failed = true;
-          results[i].res = false;
-        }
-      });
+    // (see had_incoming_tx(): one that came from a peer matters if no peer knew of it until now)
+    return (tx.relayed ? m_mempool.have_broadcasted_tx(tx.event.hash) : m_mempool.have_tx(tx.event.hash)) || m_blockchain_storage.have_tx(tx.event.hash);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::had_incoming_tx(incoming_tx &tx, bool keeped_by_block, std::vector<crypto::hash> *brought)
+  {
+    const crypto::hash &id = tx.event.hash;
+    if (m_mempool.have_tx(id))
+    {
+      LOG_PRINT_L2("tx " << id << "already have transaction in tx_pool");
+      // (One that a user of this node has sent, and that no peer knew of until now, is passed on like a new one.
+      // If it has come with a block, it is only public if the block is taken: see settle_block_txs().)
+      if (keeped_by_block)
+      {
+        if (brought && !m_mempool.have_broadcasted_tx(id))
+          brought->push_back(id);
+      }
+      else if (tx.relayed)
+      {
+        std::vector<bool> just_broadcasted;
+        if (m_mempool.came_from_peer(id, just_broadcasted))
+          tx.tvc.m_should_be_relayed = true;
+        notify_txpool_event({std::addressof(tx.blob), 1}, {std::addressof(id), 1}, {std::addressof(tx.event.tx), 1}, just_broadcasted);
+      }
+      return true;
     }
-    if (!waiter.wait())
-      return false;
-    it = tx_blobs.begin();
-    std::vector<bool> already_have(tx_blobs.size(), false);
-    for (size_t i = 0; i < tx_blobs.size(); i++, ++it) {
-      if (!results[i].res)
-        continue;
-      if (b && !expected.erase(results[i].hash))
-      {
-        MERROR_VER("tx " << results[i].hash << " came with a block that does not name it, or came twice");
-        tvc[i].m_verifivation_failed = true;
-        tvc[i].m_not_in_block = true;
-        results[i].res = false;
-        continue;
-      }
-      if(m_mempool.have_tx(results[i].hash))
-      {
-        LOG_PRINT_L2("tx " << results[i].hash << "already have transaction in tx_pool");
-        already_have[i] = true;
-        // (One that a user of this node has sent, and that no peer knew of until now, is passed on like a new one.
-        // If it has come with a block, it is only public if the block is taken: see settle_block_txs().)
-        if (keeped_by_block)
-        {
-          if (brought && !m_mempool.have_broadcasted_tx(results[i].hash))
-            brought->push_back(results[i].hash);
-        }
-        else if (relayed)
-        {
-          std::vector<bool> just_broadcasted;
-          if (m_mempool.came_from_peer(results[i].hash, just_broadcasted))
-            tvc[i].m_should_be_relayed = true;
-          notify_txpool_event({std::addressof(*it), 1}, {std::addressof(results[i].hash), 1}, {std::addressof(results[i].tx), 1}, just_broadcasted);
-        }
-      }
-      else if(m_blockchain_storage.have_tx(results[i].hash))
-      {
-        LOG_PRINT_L2("tx " << results[i].hash << " already have transaction in blockchain");
-        already_have[i] = true;
-      }
-      else
-      {
-        tpool.submit(&waiter, [&, i, it] {
-          try
-          {
-            results[i].res = handle_incoming_tx_post(*it, tvc[i], results[i].tx, results[i].hash, keeped_by_block, relayed, do_not_relay);
-          }
-          catch (const std::exception &e)
-          {
-            MERROR_VER("Exception in handle_incoming_tx_post: " << e.what());
-            tvc[i].m_verifivation_failed = true;
-            results[i].res = false;
-          }
-        });
-      }
+    if (m_blockchain_storage.have_tx(id))
+    {
+      LOG_PRINT_L2("tx " << id << " already have transaction in blockchain");
+      return true;
     }
-    if (!waiter.wait())
-      return false;
-
+    return false;
+  }
+  //-----------------------------------------------------------------------------------------------
+  void core::add_incoming_txs(const std::vector<incoming_tx*> &txs, bool keeped_by_block, uint8_t version, std::vector<crypto::hash> *brought)
+  {
+    std::vector<incoming_tx*> fresh;
+    std::vector<std::pair<incoming_tx*, incoming_tx*>> twice;   // one that came a second time at the same time (from a user of this node and from a peer), and the first
+    std::unordered_map<crypto::hash, incoming_tx*> seen;
     std::vector<tx_verification_batch_info> tx_info;
-    tx_info.reserve(tx_blobs.size());
-    for (size_t i = 0; i < tx_blobs.size(); i++) {
-      if (!results[i].res || already_have[i])
+    for (incoming_tx *tx: txs)
+    {
+      if (had_incoming_tx(*tx, keeped_by_block, brought))
+      {
+        tx->event.res = false; // not new to this node: published before, or not published at all
         continue;
-      tx_info.push_back({&results[i].tx, results[i].hash, tvc[i], results[i].res});
+      }
+      const auto first = seen.emplace(tx->event.hash, tx);
+      if (!first.second)
+      {
+        twice.emplace_back(tx, first.first->second);
+        continue;
+      }
+      fresh.push_back(tx);
+      tx_info.push_back({&tx->event.tx, tx->event.hash, tx->tvc, tx->event.res});
     }
     if (!tx_info.empty())
       handle_incoming_tx_accumulated_batch(tx_info, keeped_by_block);
 
-    bool valid_events = false;
-    bool ok = true;
-    it = tx_blobs.begin();
-    for (size_t i = 0; i < tx_blobs.size(); i++, ++it) {
-      if (already_have[i])
+    for (incoming_tx *tx: fresh)
+    {
+      const crypto::hash &id = tx->event.hash;
+      if (!tx->event.res)
       {
-        results[i].res = false; // not new to this node: published before, or not published at all
-        continue;
-      }
-      if (!results[i].res)
-      {
-        ok = false;
+        tx->ok = false;
         continue;
       }
 
-      results[i].blob_size = it->size();
-      results[i].weight = get_transaction_weight(results[i].tx, it->size());
-      ok &= add_new_tx(results[i].tx, results[i].hash, *it, results[i].weight, tvc[i], keeped_by_block, relayed, do_not_relay, version);
-      if(tvc[i].m_verifivation_failed)
-      {MERROR_VER("Transaction verification failed: " << results[i].hash);}
-      else if(tvc[i].m_verifivation_impossible)
-      {MERROR_VER("Transaction verification impossible: " << results[i].hash);}
+      tx->event.blob_size = tx->blob.size();
+      tx->event.weight = get_transaction_weight(tx->event.tx, tx->blob.size());
+      tx->ok = add_new_tx(tx->event.tx, id, tx->blob, tx->event.weight, tx->tvc, keeped_by_block, tx->relayed, tx->do_not_relay, version);
+      if(tx->tvc.m_verifivation_failed)
+      {MERROR_VER("Transaction verification failed: " << id);}
+      else if(tx->tvc.m_verifivation_impossible)
+      {MERROR_VER("Transaction verification impossible: " << id);}
 
-      if(tvc[i].m_added_to_pool)
+      if(tx->tvc.m_added_to_pool)
       {
-        MDEBUG("tx added: " << results[i].hash);
-        valid_events = true;
+        MDEBUG("tx added: " << id);
         if (brought)
-          brought->push_back(results[i].hash);
+          brought->push_back(id);
       }
       else
-        results[i].res = false;
+        tx->event.res = false;
+    }
+
+    for (const auto &t: twice)
+    {
+      if (!had_incoming_tx(*t.first, keeped_by_block, brought))
+      {
+        // what was found about the first holds for this one
+        t.first->tvc = t.second->tvc;
+        t.first->ok = t.second->ok;
+      }
+      t.first->event.res = false;
     }
 
     // Rapd has no relay methods: txs submitted locally for relay are published once relayed
-    if (valid_events && m_zmq_pub && (keeped_by_block || relayed || do_not_relay))
-      m_zmq_pub(std::move(results));
+    if (!m_zmq_pub)
+      return;
+    std::vector<txpool_event> events;
+    for (incoming_tx *tx: fresh)
+      if (tx->event.res && (keeped_by_block || tx->relayed || tx->do_not_relay))
+        events.push_back(std::move(tx->event));
+    if (!events.empty())
+      m_zmq_pub(std::move(events));
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::handle_incoming_txs(const std::vector<blobdata>& tx_blobs, std::vector<tx_verification_context>& tvc, bool keeped_by_block, bool relayed, bool do_not_relay, const block *b, std::vector<crypto::hash> *brought)
+  {
+    TRY_ENTRY();
 
-    return ok;
+    tvc.resize(tx_blobs.size());
+    std::vector<incoming_tx> txs;
+    txs.reserve(tx_blobs.size());
+    for (size_t i = 0; i < tx_blobs.size(); ++i)
+      txs.push_back({tx_blobs[i], tvc[i], relayed, do_not_relay, {}, true});
+
+    // For those with nothing against them so far, in several threads if there are several. (A job takes no lock of the pool or
+    // the chain: whoever waits for the pool of threads runs such a job too, and can hold some of these locks.)
+    const auto for_all_good = [&txs](const char *what, const std::function<bool(incoming_tx&)> &f) {
+      const auto run = [what, &f](incoming_tx &tx) {
+        try
+        {
+          tx.event.res = f(tx);
+        }
+        catch (const std::exception &e)
+        {
+          MERROR_VER("Exception in " << what << ": " << e.what());
+          tx.tvc.m_verifivation_failed = true;
+          tx.event.res = false;
+        }
+        if (!tx.event.res)
+          tx.ok = false;
+      };
+      if (txs.size() == 1)
+      {
+        if (txs[0].event.res)
+          run(txs[0]);
+        return true;
+      }
+      tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
+      tools::threadpool::waiter waiter(tpool);
+      for (incoming_tx &tx: txs)
+        if (tx.event.res)
+          tpool.submit(&waiter, [&run, &tx] { run(tx); });
+      return waiter.wait();
+    };
+
+    for (incoming_tx &tx: txs)
+      tx.event.res = true;
+    if (!for_all_good("handle_incoming_tx_pre", [&](incoming_tx &tx) { return handle_incoming_tx_pre(tx.blob, tx.tvc, tx.event.tx, tx.event.hash, keeped_by_block); }))
+      return false;
+
+    // those that the block names and that have not come yet
+    if (b)
+    {
+      std::unordered_set<crypto::hash> expected(b->tx_hashes.begin(), b->tx_hashes.end());
+      for (incoming_tx &tx: txs)
+      {
+        if (!tx.event.res || expected.erase(tx.event.hash))
+          continue;
+        MERROR_VER("tx " << tx.event.hash << " came with a block that does not name it, or came twice");
+        tx.tvc.m_verifivation_failed = true;
+        tx.tvc.m_not_in_block = true;
+        tx.event.res = false;
+        tx.ok = false;
+      }
+    }
+
+    // Most that peers send are known already, or another peer has sent it just before and it is being checked: each passes on
+    // what is new to it.
+    struct peer_txs_in_hand
+    {
+      core &c;
+      std::vector<crypto::hash> ids;
+      bool add(const crypto::hash &id)
+      {
+        CRITICAL_REGION_LOCAL(c.m_waiting_txs_lock);
+        ids.reserve(ids.size() + 1);
+        if (!c.m_peer_txs_in_hand.insert(id).second)
+          return false;
+        ids.push_back(id);
+        return true;
+      }
+      ~peer_txs_in_hand()
+      {
+        CRITICAL_REGION_LOCAL(c.m_waiting_txs_lock);
+        for (const crypto::hash &id: ids)
+          c.m_peer_txs_in_hand.erase(id);
+      }
+    } in_hand{*this, {}};
+    if (!keeped_by_block)
+      for (incoming_tx &tx: txs)
+        if (tx.event.res && ((tx.relayed && !in_hand.add(tx.event.hash)) || is_old_news(tx)))
+          tx.event.res = false;
+
+    if (!for_all_good("handle_incoming_tx_post", [&](incoming_tx &tx) { return handle_incoming_tx_post(tx.tvc, tx.event.tx, tx.event.hash, keeped_by_block); }))
+      return false;
+
+    waiting_txs mine{{}, false, false};
+    for (incoming_tx &tx: txs)
+      if (tx.event.res)
+        mine.txs.push_back(&tx);
+
+    if (keeped_by_block)
+    {
+      CRITICAL_REGION_LOCAL(m_incoming_tx_lock);
+      // (a block beside the chain can be one of another version than the next one of the chain)
+      add_incoming_txs(mine.txs, true, b ? b->major_version : m_blockchain_storage.get_current_hard_fork_version(), brought);
+    }
+    else if (!mine.txs.empty())
+    {
+      const epee::scope_guard leave([&]() {
+        CRITICAL_REGION_LOCAL(m_waiting_txs_lock);
+        m_waiting_txs.erase(std::remove(m_waiting_txs.begin(), m_waiting_txs.end(), &mine), m_waiting_txs.end());
+      });
+      {
+        CRITICAL_REGION_LOCAL(m_waiting_txs_lock);
+        m_waiting_txs.push_back(&mine);
+      }
+      CRITICAL_REGION_LOCAL1(m_incoming_tx_lock);
+      if (!mine.done)
+      {
+        // This thread sees to its own ones and to those of all threads that wait for the lock now. They find them done when
+        // they get it.
+        std::vector<waiting_txs*> all;
+        {
+          CRITICAL_REGION_LOCAL(m_waiting_txs_lock);
+          all.swap(m_waiting_txs);
+        }
+        for (waiting_txs *w: all)
+          w->done = w->failed = true;
+        std::vector<incoming_tx*> all_txs;
+        for (const waiting_txs *w: all)
+          all_txs.insert(all_txs.end(), w->txs.begin(), w->txs.end());
+        add_incoming_txs(all_txs, false, m_blockchain_storage.get_current_hard_fork_version(), NULL);
+        for (waiting_txs *w: all)
+          w->failed = false;
+      }
+      if (mine.failed)
+        return false;
+    }
+
+    return std::all_of(txs.begin(), txs.end(), [](const incoming_tx &tx) { return tx.ok; });
     CATCH_ENTRY_L0("core::handle_incoming_txs()", false);
   }
   //-----------------------------------------------------------------------------------------------
@@ -1548,13 +1701,10 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
   void core::on_transaction_relayed(const cryptonote::blobdata& tx_blob, bool public_zone)
   {
-    // lock ensures duplicate txs aren't pub'd via zmq
-    CRITICAL_REGION_LOCAL(m_incoming_tx_lock);
-
     std::vector<std::pair<crypto::hash, cryptonote::blobdata>> txs;
     cryptonote::transaction tx;
     crypto::hash tx_hash;
-    if (!parse_and_validate_tx_from_blob(tx_blob, tx, tx_hash))
+    if (!parse_unexpanded_tx_from_blob(tx_blob, tx, tx_hash))
     {
       LOG_ERROR("Failed to parse relayed transaction");
       return;
@@ -1564,10 +1714,22 @@ namespace cryptonote
     std::vector<bool> just_broadcasted{};
     just_broadcasted.reserve(txs.size());
 
+    // (this tells of a tx only once that it was not broadcasted before, so a duplicate isn't pub'd via zmq)
     m_mempool.set_relayed(txs, just_broadcasted, public_zone);
+    if (std::find(just_broadcasted.begin(), just_broadcasted.end(), true) == just_broadcasted.end())
+      return;
 
-    if (m_zmq_pub)
-      notify_txpool_event({std::addressof(tx_blob), 1}, {std::addressof(tx_hash), 1}, {std::addressof(tx), 1}, just_broadcasted);
+    // the listener is set and called with this lock held
+    CRITICAL_REGION_LOCAL(m_incoming_tx_lock);
+    if (!m_zmq_pub)
+      return;
+    // (it is told of the whole transaction, with the commitments of its range proof)
+    if (!expand_transaction_1(tx, false))
+    {
+      LOG_ERROR("Failed to expand relayed transaction");
+      return;
+    }
+    notify_txpool_event({std::addressof(tx_blob), 1}, {std::addressof(tx_hash), 1}, {std::addressof(tx), 1}, just_broadcasted);
   }
   //-----------------------------------------------------------------------------------------------
   bool core::get_block_template(block& b, const account_public_address& adr, difficulty_type& diffic, uint64_t& height, uint64_t& expected_reward, const blobdata& ex_nonce)

@@ -676,7 +676,7 @@ namespace cryptonote
       {
         tx = ci->second;
       }
-      else if (!parse_and_validate_tx_from_blob(txblob, tx))
+      else if (!parse_checked_tx_from_blob(txblob, tx))
       {
         MERROR("Failed to parse tx from txpool");
         return false;
@@ -1720,7 +1720,7 @@ namespace cryptonote
       {
         if (!parsed)
         {
-          if (!parse_and_validate_tx_from_blob(txblob, tx))
+          if (!parse_checked_tx_from_blob(txblob, tx))
             throw std::runtime_error("failed to parse transaction blob");
           tx.set_hash(txid);
           parsed = true;

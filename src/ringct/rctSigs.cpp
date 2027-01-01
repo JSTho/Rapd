@@ -1564,7 +1564,9 @@ namespace rct {
 
     //ver RingCT simple
     //assumes only post-rct style inputs (at least for max anonymity)
-    bool verRctNonSemanticsSimple(const rctSig & rv) {
+    bool verRctNonSemanticsSimple(const rctSig & rv) { return verRctNonSemanticsSimple(rv, tools::threadpool::getInstanceForCompute()); }
+
+    bool verRctNonSemanticsSimple(const rctSig & rv, tools::threadpool &tpool) {
       try
       {
         PERF_TIMER(verRctNonSemanticsSimple);
@@ -1585,30 +1587,28 @@ namespace rct {
         else
           CHECK_AND_ASSERT_MES(rv.pseudoOuts.size() == rv.mixRing.size(), false, "Mismatched sizes of rv.pseudoOuts and mixRing");
 
-        const size_t threads = std::max(rv.outPk.size(), rv.mixRing.size());
-
-        std::deque<bool> results(threads);
-        tools::threadpool& tpool = tools::threadpool::getInstanceForCompute();
-        tools::threadpool::waiter waiter(tpool);
-
         const keyV &pseudoOuts = bulletproof ? rv.p.pseudoOuts : rv.pseudoOuts;
 
         const key message = get_pre_mlsag_hash(rv, hw::get_device("default"));
 
-        results.clear();
-        results.resize(rv.mixRing.size());
-        for (size_t i = 0 ; i < rv.mixRing.size() ; i++) {
+        std::deque<bool> results(rv.mixRing.size());
+        const auto check_input = [&](size_t i) {
           if (rv.type == RCTTypeTax)
-            tpool.submit(&waiter, [&, i] {
-                results[i] = verRctTaxSig(message, rv.p.taxSigs[i], rv.mixRing[i], rv.taxFactors[i], pseudoOuts[i], scalarmult8(rv.p.scaledOuts[i]));
-            });
+            results[i] = verRctTaxSig(message, rv.p.taxSigs[i], rv.mixRing[i], rv.taxFactors[i], pseudoOuts[i], scalarmult8(rv.p.scaledOuts[i]));
           else
-            tpool.submit(&waiter, [&, i] {
-                results[i] = verRctMGSimple(message, rv.p.MGs[i], rv.mixRing[i], pseudoOuts[i]);
-            });
+            results[i] = verRctMGSimple(message, rv.p.MGs[i], rv.mixRing[i], pseudoOuts[i]);
+        };
+        if (rv.mixRing.size() == 1)
+          check_input(0);
+        else
+        {
+          // (leaf jobs: they go to other threads also if this one is a thread of a pool)
+          tools::threadpool::waiter waiter(tpool);
+          for (size_t i = 0 ; i < rv.mixRing.size() ; i++)
+            tpool.submit(&waiter, [&check_input, i] { check_input(i); }, true);
+          if (!waiter.wait())
+            return false;
         }
-        if (!waiter.wait())
-          return false;
 
         for (size_t i = 0; i < results.size(); ++i) {
           if (!results[i]) {

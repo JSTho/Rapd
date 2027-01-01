@@ -63,9 +63,10 @@
 #include "cryptonote_basic/hardfork.h"
 #include "blockchain_db/blockchain_db.h"
 #include "pos_chain.h"
+#include "common/data_cache.h"
 #include "common/recursive_shared_mutex.h"
 
-namespace tools { class Notify; }
+namespace tools { class Notify; class threadpool; }
 
 namespace cryptonote
 {
@@ -660,6 +661,19 @@ namespace cryptonote
      * @return false if a key image is spent on the chain, or if a ring has an output that is not there, or one that is locked
      */
     bool inputs_can_hold(const transaction_prefix &tx, tx_verification_context &tvc) const;
+
+    /**
+     * @brief checks the tax proofs of several transactions in several threads, before they are added to the pool one by one
+     *
+     * Their ring signatures are most of the work of add_tx(). What they need of the chain is looked up here under the lock,
+     * and the signatures are then checked without it. The proofs that hold are noted, so add_tx() does not check them again.
+     * It decides about every transaction, and it is the one that says what is wrong with one: this says nothing.
+     *
+     * @param txs the transactions, each with its hash set
+     * @param kept_by_block whether they come with a block
+     * @param tpool the threads
+     */
+    void check_tax_proofs_ahead(const std::vector<const transaction*> &txs, bool kept_by_block, tools::threadpool &tpool);
 
     /**
      * @brief whether a transaction whose inputs do not hold on this node's chain can hold on the chain of another honest node
@@ -1334,7 +1348,7 @@ namespace cryptonote
 
     // main chain
     transactions_container m_transactions;
-    size_t m_current_block_cumul_weight_limit;
+    std::atomic<size_t> m_current_block_cumul_weight_limit;   // (transactions are checked against it without the lock)
     size_t m_current_block_cumul_weight_median;
 
     // metadata containers
@@ -1434,6 +1448,12 @@ namespace cryptonote
 
     bool m_batch_success;
 
+    // The ids (get_tax_proof_id()) of the tax proofs that were found to hold, and the ids of the transactions that were found
+    // to pay the stake address nothing or a good deposit. Only the newest: an older one is checked again.
+    static constexpr size_t MAX_GOOD_TXS = 65536;
+    tools::data_cache<crypto::hash> m_good_tax_proofs{MAX_GOOD_TXS};
+    mutable tools::data_cache<crypto::hash> m_good_stake_payments{MAX_GOOD_TXS};
+
     /* `boost::function` is used because the implementation never allocates if
        the callable object has a single `std::shared_ptr` or `std::weap_ptr`
        internally. Whereas, the libstdc++ `std::function` will allocate. */
@@ -1494,21 +1514,50 @@ namespace cryptonote
     bool check_tx_input(size_t tx_version,const txin_to_key& txin, const crypto::hash& tx_prefix_hash, const std::vector<crypto::signature>& sig, const rct::rctSig &rct_signatures, std::vector<rct::ctkey> &output_keys, std::vector<uint64_t> &output_heights, uint64_t* pmax_related_block_height);
 
     /**
-     * @brief checks the network tax of a transaction of the proof of stake era (pos/pos_tax.h)
+     * @brief whether the slot that a transaction of the tax type counts its tax to fits what it is checked for
      *
-     * Its ring signatures have to be of the tax type and pay no fee, its tax slot has to fit the slot
-     * of the block (for the pool: the current slot; for a transaction that comes with a block only in
-     * the block), its last output has to be the mother wallet's, and no ring member may be younger than
-     * the tax slot. Sets the tax factor of every ring member, which the ring signatures are checked with.
+     * In a block: the slot of the block or one of the window before it. In the pool: the current slot, and for one that
+     * comes with a block any slot (it is checked when the block is).
      *
-     * @param tx the transaction, its rct signatures expanded
-     * @param pubkeys the keys and commitments of the ring members
-     * @param heights the heights of their blocks
      * @param kept_by_block whether the transaction comes with a block (pool only)
-     *
-     * @return false if a rule of the tax does not hold
      */
-    bool check_tx_tax(transaction &tx, const std::vector<std::vector<rct::ctkey>> &pubkeys, const std::vector<std::vector<uint64_t>> &heights, bool kept_by_block);
+    bool check_tax_slot(const transaction &tx, bool kept_by_block) const;
+
+    /**
+     * @brief checks what a transaction of the tax type proves about its inputs (verify_tax_proofs()), once
+     *
+     * The pool checks it when the transaction comes, and the block that takes the transaction would check it again: nearly
+     * all of the work for both. So the proofs that held are noted (m_good_tax_proofs), with all that the answer rests on.
+     *
+     * @param members the keys and commitments of the ring members, as the chain has them
+     * @param heights the heights of their blocks
+     */
+    bool check_tax_proofs(transaction &tx, const rct::ctkeyM &members, const std::vector<std::vector<uint64_t>> &heights);
+
+    /**
+     * @brief the slots that the ages of ring members count from
+     *
+     * @param heights the heights of their blocks
+     */
+    bool get_tax_ring_slots(const std::vector<std::vector<uint64_t>> &heights, std::vector<std::vector<uint64_t>> &slots) const;
+
+    /**
+     * @brief verifies what a transaction of the tax type proves about its inputs (pos/pos_tax.h)
+     *
+     * Its last output has to be the mother wallet's, no ring member may be younger than the tax slot, and its ring signatures
+     * have to hold for the ring members and the share that the tax leaves of each. Expands its rct signatures. Reads neither
+     * the database nor anything else that changes while the program runs, so it can run without the lock. What it says rests
+     * on what get_tax_proof_id() makes the id of, and on nothing else.
+     *
+     * @param members the keys and commitments of the ring members
+     * @param slots the slots that their ages count from
+     * @param tpool the threads among which the inputs are shared out
+     */
+    bool verify_tax_proofs(transaction &tx, const rct::ctkeyM &members, const std::vector<std::vector<uint64_t>> &slots, tools::threadpool &tpool) const;
+
+    // the hash of all that verify_tax_proofs() goes by
+    crypto::hash get_tax_proof_id(const transaction &tx, const rct::ctkeyM &members, const std::vector<std::vector<uint64_t>> &slots) const;
+
     // whether the transactions that are checked now have to pay the network tax: those of proof of stake blocks, and those of
     // the pool once proof of stake has started
     bool is_tax_era() const;
@@ -2024,7 +2073,7 @@ namespace cryptonote
      * can be reconstituted by the receiver. This function expands
      * that implicit data.
      */
-    bool expand_transaction_2(transaction &tx, const crypto::hash &tx_prefix_hash, const std::vector<std::vector<rct::ctkey>> &pubkeys);
+    static bool expand_transaction_2(transaction &tx, const crypto::hash &tx_prefix_hash, const std::vector<std::vector<rct::ctkey>> &pubkeys);
 
     /**
      * @brief invalidates any cached block template

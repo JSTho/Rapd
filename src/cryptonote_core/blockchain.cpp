@@ -3313,16 +3313,19 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
       }
     }
   }
+  else if (tx.rct_signatures.type == rct::RCTTypeTax)
+  {
+    if (!check_tax_slot(tx, kept_by_block) || !check_tax_proofs(tx, pubkeys, ring_heights))
+    {
+      tvc.m_verifivation_failed = true;
+      return false;
+    }
+  }
   else
   {
     if (!expand_transaction_2(tx, tx_prefix_hash, pubkeys))
     {
       MERROR_VER("Failed to expand rct signatures!");
-      return false;
-    }
-    if (tx.rct_signatures.type == rct::RCTTypeTax && !check_tx_tax(tx, pubkeys, ring_heights, kept_by_block))
-    {
-      tvc.m_verifivation_failed = true;
       return false;
     }
 
@@ -3339,7 +3342,6 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     }
     case rct::RCTTypeSimple:
     case rct::RCTTypeBulletproof:
-    case rct::RCTTypeTax:
     {
       // check all this, either reconstructed (so should really pass), or not
       {
@@ -3375,36 +3377,17 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
         }
       }
 
-      if (rv.type == rct::RCTTypeTax)
+      if (rv.p.MGs.size() != tx.vin.size())
       {
-        if (rv.p.taxSigs.size() != tx.vin.size())
-        {
-          MERROR_VER("Failed to check ringct signatures: mismatched taxSigs/vin sizes");
-          return false;
-        }
-        for (size_t n = 0; n < tx.vin.size(); ++n)
-        {
-          if (memcmp(&boost::get<txin_to_key>(tx.vin[n]).k_image, &rv.p.taxSigs[n].I, 32))
-          {
-            MERROR_VER("Failed to check ringct signatures: mismatched key image");
-            return false;
-          }
-        }
+        MERROR_VER("Failed to check ringct signatures: mismatched MGs/vin sizes");
+        return false;
       }
-      else
+      for (size_t n = 0; n < tx.vin.size(); ++n)
       {
-        if (rv.p.MGs.size() != tx.vin.size())
+        if (rv.p.MGs[n].II.empty() || memcmp(&boost::get<txin_to_key>(tx.vin[n]).k_image, &rv.p.MGs[n].II[0], 32))
         {
-          MERROR_VER("Failed to check ringct signatures: mismatched MGs/vin sizes");
+          MERROR_VER("Failed to check ringct signatures: mismatched key image");
           return false;
-        }
-        for (size_t n = 0; n < tx.vin.size(); ++n)
-        {
-          if (rv.p.MGs[n].II.empty() || memcmp(&boost::get<txin_to_key>(tx.vin[n]).k_image, &rv.p.MGs[n].II[0], 32))
-          {
-            MERROR_VER("Failed to check ringct signatures: mismatched key image");
-            return false;
-          }
         }
       }
 
@@ -3754,10 +3737,17 @@ bool Blockchain::stake_payment_fits(const transaction &tx, tx_verification_conte
   // where the deposits of a block count (handle_block_to_main_chain), for the block that comes next
   if (!is_tax_era() && (m_pos.config().named_start() || m_db->height() < m_pos.config().deposit_start_height))
     return true;
+  // (the answer rests on the transaction alone. The pool and the block ask for it)
+  const crypto::hash id = get_transaction_hash(tx);
+  if (m_good_stake_payments.has(id))
+    return true;
   std::string why;
   if (check_pos_stake_payment(tx, m_pos.config(), why))
+  {
+    m_good_stake_payments.add(id);
     return true;
-  MERROR_VER("Tx " << get_transaction_hash(tx) << " " << why);
+  }
+  MERROR_VER("Tx " << id << " " << why);
   tvc.m_verifivation_failed = true;
   tvc.m_bad_stake_payment = true;
   return false;
@@ -3848,20 +3838,16 @@ uint64_t Blockchain::oldest_tax_slot_now() const
   return current > window ? current - window : 0;
 }
 //------------------------------------------------------------------
-bool Blockchain::check_tx_tax(transaction &tx, const std::vector<std::vector<rct::ctkey>> &pubkeys, const std::vector<std::vector<uint64_t>> &heights, bool kept_by_block)
+bool Blockchain::check_tax_slot(const transaction &tx, bool kept_by_block) const
 {
-  LOG_PRINT_L3("Blockchain::" << __func__);
-  const pos::config &c = m_pos.config();
-  rct::rctSig &rv = tx.rct_signatures;
-  const crypto::hash txid = get_transaction_hash(tx);
-
-  // The slot that it counts its tax to: in a block, the block's slot or one of the window before it; in the pool, the current
-  // one. One that comes with a block is checked when the block is.
+  const uint64_t tax_slot = tx.rct_signatures.taxSlot;
+  // In a block, the block's slot or one of the window before it; in the pool, the current one. One that comes with a block is
+  // checked when the block is.
   if (m_tax_context == tax_context::pos_block)
   {
     if (!tax_slot_fits(tx, m_pos_block_slot, false))
     {
-      MERROR_VER("Tx " << txid << " counts its tax to slot " << rv.taxSlot << ", which does not fit a block of slot " << m_pos_block_slot);
+      MERROR_VER("Tx " << get_transaction_hash(tx) << " counts its tax to slot " << tax_slot << ", which does not fit a block of slot " << m_pos_block_slot);
       return false;
     }
   }
@@ -3871,10 +3857,91 @@ bool Blockchain::check_tx_tax(transaction &tx, const std::vector<std::vector<rct
     const uint64_t current = fc ? fc->current_slot() : 0;
     if (!tax_slot_fits(tx, current, true))
     {
-      MERROR_VER("Tx " << txid << " counts its tax to slot " << rv.taxSlot << ", which does not fit the current slot " << current);
+      MERROR_VER("Tx " << get_transaction_hash(tx) << " counts its tax to slot " << tax_slot << ", which does not fit the current slot " << current);
       return false;
     }
   }
+  return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::get_tax_ring_slots(const std::vector<std::vector<uint64_t>> &heights, std::vector<std::vector<uint64_t>> &slots) const
+{
+  const uint64_t anchor_height = m_pos.anchor().height, genesis_time = m_pos.anchor().genesis_time;
+  const uint64_t seconds_per_slot = m_pos.config().seconds_per_slot;
+  slots.assign(heights.size(), std::vector<uint64_t>());
+  for (size_t k = 0; k < heights.size(); ++k)
+  {
+    slots[k].reserve(heights[k].size());
+    for (const uint64_t height: heights[k])
+    {
+      uint64_t slot = 0;
+      if (!pos::tax_creation_slot(height, anchor_height, height <= anchor_height ? 0 : m_db->get_block_timestamp(height), genesis_time, seconds_per_slot, slot))
+      {
+        MERROR_VER("Internal error: the block of a ring member at height " << height << " has no slot");
+        return false;
+      }
+      slots[k].push_back(slot);
+    }
+  }
+  return true;
+}
+//------------------------------------------------------------------
+crypto::hash Blockchain::get_tax_proof_id(const transaction &tx, const rct::ctkeyM &members, const std::vector<std::vector<uint64_t>> &slots) const
+{
+  const auto add_number = [](std::string &data, uint64_t n) {
+    for (int i = 0; i < 8; ++i)
+      data.push_back(static_cast<char>(n >> (8 * i)));
+  };
+  // what never changes while the program runs
+  const pos::config &c = m_pos.config();
+  std::string data("Rapidly tax proof");
+  data.append(reinterpret_cast<const char*>(&m_pos_mother_address.m_spend_public_key), sizeof(m_pos_mother_address.m_spend_public_key));
+  add_number(data, c.seconds_per_slot);
+  add_number(data, c.tax_rate_per_trillion);
+  // The transaction with its proofs: its hash is one of all its parts. And what its inputs name on the chain.
+  const crypto::hash txid = get_transaction_hash(tx);
+  data.append(txid.data, sizeof(txid.data));
+  add_number(data, members.size());
+  for (size_t k = 0; k < members.size(); ++k)
+  {
+    add_number(data, members[k].size());
+    for (size_t i = 0; i < members[k].size(); ++i)
+    {
+      data.append(reinterpret_cast<const char*>(members[k][i].dest.bytes), sizeof(members[k][i].dest.bytes));
+      data.append(reinterpret_cast<const char*>(members[k][i].mask.bytes), sizeof(members[k][i].mask.bytes));
+      add_number(data, slots.at(k).at(i));
+    }
+  }
+  return crypto::cn_fast_hash(data.data(), data.size());
+}
+//------------------------------------------------------------------
+bool Blockchain::check_tax_proofs(transaction &tx, const rct::ctkeyM &members, const std::vector<std::vector<uint64_t>> &heights)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  std::vector<std::vector<uint64_t>> slots;
+  if (members.size() != heights.size() || !std::equal(members.begin(), members.end(), heights.begin(), [](const rct::ctkeyV &m, const std::vector<uint64_t> &h) { return m.size() == h.size(); }))
+  {
+    MERROR_VER("Tx " << get_transaction_hash(tx) << ": internal error: rings and their heights do not match");
+    return false;
+  }
+  if (!get_tax_ring_slots(heights, slots))
+    return false;
+  const crypto::hash id = get_tax_proof_id(tx, members, slots);
+  if (m_good_tax_proofs.has(id))
+    return true;
+  if (!verify_tax_proofs(tx, members, slots, tools::threadpool::getInstanceForCompute()))
+    return false;
+  m_good_tax_proofs.add(id);
+  return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::verify_tax_proofs(transaction &tx, const rct::ctkeyM &members, const std::vector<std::vector<uint64_t>> &slots, tools::threadpool &tpool) const
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  const pos::config &c = m_pos.config();
+  rct::rctSig &rv = tx.rct_signatures;
+  const crypto::hash txid = get_transaction_hash(tx);
+
   if (rv.taxSlot > (UINT64_MAX / 1000) / c.seconds_per_slot)
   {
     MERROR_VER("Tx " << txid << " counts its tax to a slot out of range");
@@ -3889,36 +3956,35 @@ bool Blockchain::check_tx_tax(transaction &tx, const std::vector<std::vector<rct
     return false;
   }
 
-  // The share that is left of every ring member's amount: all of a mother output's; of another one, what its age since its
-  // block (since the start of proof of stake, for blocks before it) leaves.
-  const uint64_t anchor_height = m_pos.anchor().height, genesis_time = m_pos.anchor().genesis_time;
-  if (pubkeys.size() != heights.size() || pubkeys.size() != rv.mixRing.size())
+  if (!expand_transaction_2(tx, get_transaction_prefix_hash(tx), members))
   {
-    MERROR_VER("Tx " << txid << ": internal error: rings and their heights do not match");
+    MERROR_VER("Tx " << txid << ": failed to expand rct signatures!");
     return false;
   }
-  rv.taxFactors.assign(pubkeys.size(), rct::keyV());
-  for (size_t k = 0; k < pubkeys.size(); ++k)
+
+  // The share that is left of every ring member's amount: all of a mother output's; of another one, what its age since its
+  // block (since the start of proof of stake, for blocks before it) leaves.
+  if (members.size() != tx.vin.size() || members.size() != slots.size() || members.size() != rv.mixRing.size())
   {
-    if (pubkeys[k].size() != heights[k].size())
+    MERROR_VER("Tx " << txid << ": internal error: inputs, rings and their slots do not match");
+    return false;
+  }
+  rv.taxFactors.assign(members.size(), rct::keyV());
+  for (size_t k = 0; k < members.size(); ++k)
+  {
+    if (members[k].size() != slots[k].size())
     {
-      MERROR_VER("Tx " << txid << ": internal error: a ring and its heights do not match");
+      MERROR_VER("Tx " << txid << ": internal error: a ring and its slots do not match");
       return false;
     }
     rct::keyV &factors = rv.taxFactors[k];
-    factors.resize(pubkeys[k].size());
-    for (size_t i = 0; i < pubkeys[k].size(); ++i)
+    factors.resize(members[k].size());
+    for (size_t i = 0; i < members[k].size(); ++i)
     {
       pos::tax_factor factor = pos::TAX_FACTOR_ONE;
-      if (!is_mother_output(rct::rct2pk(pubkeys[k][i].dest), pubkeys[k][i].mask, m_pos_mother_address.m_spend_public_key))
+      if (!is_mother_output(rct::rct2pk(members[k][i].dest), members[k][i].mask, m_pos_mother_address.m_spend_public_key))
       {
-        const uint64_t height = heights[k][i];
-        uint64_t created = 0;
-        if (!pos::tax_creation_slot(height, anchor_height, height <= anchor_height ? 0 : m_db->get_block_timestamp(height), genesis_time, c.seconds_per_slot, created))
-        {
-          MERROR_VER("Tx " << txid << ": internal error: the block of a ring member at height " << height << " has no slot");
-          return false;
-        }
+        const uint64_t created = slots[k][i];
         if (created > rv.taxSlot)
         {
           MERROR_VER("Tx " << txid << " has a ring member of slot " << created << ", after the slot that it counts its tax to, " << rv.taxSlot);
@@ -3929,7 +3995,104 @@ bool Blockchain::check_tx_tax(transaction &tx, const std::vector<std::vector<rct
       factors[i] = rct::tax_factor_key(factor);
     }
   }
+
+  // one ring signature for each input, with the input's key image
+  if (rv.p.taxSigs.size() != tx.vin.size())
+  {
+    MERROR_VER("Failed to check ringct signatures: mismatched taxSigs/vin sizes");
+    return false;
+  }
+  for (size_t n = 0; n < tx.vin.size(); ++n)
+  {
+    if (memcmp(&boost::get<txin_to_key>(tx.vin[n]).k_image, &rv.p.taxSigs[n].I, 32))
+    {
+      MERROR_VER("Failed to check ringct signatures: mismatched key image");
+      return false;
+    }
+  }
+  if (!rct::verRctNonSemanticsSimple(rv, tpool))
+  {
+    MERROR_VER("Failed to check ringct signatures!");
+    return false;
+  }
   return true;
+}
+//------------------------------------------------------------------
+void Blockchain::check_tax_proofs_ahead(const std::vector<const transaction*> &txs, bool kept_by_block, tools::threadpool &tpool)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  struct proof
+  {
+    transaction tx;  // (a copy: the check adds to it what the signatures do not say)
+    rct::ctkeyM members;
+    std::vector<std::vector<uint64_t>> slots;
+    crypto::hash id;
+  };
+  std::deque<proof> proofs;
+  try
+  {
+    RLOCK(m_blockchain_lock);
+    if (!m_pos.started())
+      return;
+    const db_rtxn_guard rtxn_guard(*m_db);
+    const size_t ring_size = m_hardfork->get_current_version() >= HF_VERSION_MIN_MIXIN_20 ? 21 : 0;
+    // Left to add_tx() is one that it refuses before it comes to the signatures: nobody is to make this node check signatures
+    // that it would not have checked. So of those that spend the same output only the first one counts.
+    std::unordered_set<crypto::key_image> spent;
+    for (const transaction *tx: txs)
+    {
+      if (tx->version != 2 || tx->rct_signatures.type != rct::RCTTypeTax || tx->vin.empty() || !check_tax_slot(*tx, kept_by_block))
+        continue;
+      // (before any member is looked up: a ring can name very many)
+      if (!std::all_of(tx->vin.begin(), tx->vin.end(), [ring_size](const txin_v &in) {
+            const txin_to_key *key = boost::get<txin_to_key>(&in);
+            return key && !key->key_offsets.empty() && (!ring_size || key->key_offsets.size() == ring_size);
+          }))
+        continue;
+      const crypto::hash prefix_hash = get_transaction_prefix_hash(*tx);
+      proof p;
+      std::vector<std::vector<uint64_t>> heights;
+      bool fits = true;
+      for (const txin_v &in: tx->vin)
+      {
+        const txin_to_key &key = boost::get<txin_to_key>(in);
+        fits = !have_tx_keyimg_as_spent(key.k_image) && spent.insert(key.k_image).second;
+        if (!fits)
+          break;
+        p.members.emplace_back();
+        heights.emplace_back();
+        fits = check_tx_input(tx->version, key, prefix_hash, std::vector<crypto::signature>(), tx->rct_signatures, p.members.back(), heights.back(), NULL);
+        if (!fits)
+          break;
+      }
+      if (!fits || !get_tax_ring_slots(heights, p.slots))
+        continue;
+      p.id = get_tax_proof_id(*tx, p.members, p.slots);
+      if (m_good_tax_proofs.has(p.id))
+        continue;
+      p.tx = *tx;
+      proofs.push_back(std::move(p));
+    }
+  }
+  catch (const std::exception &e)
+  {
+    // (the database cannot be read: add_tx() sees to that)
+    MERROR("Failed to look up the ring members of " << txs.size() << " transactions: " << e.what());
+    return;
+  }
+
+  tools::threadpool::waiter waiter(tpool);
+  for (proof &p: proofs)
+    tpool.submit(&waiter, [this, &p, &tpool] {
+      if (!verify_tax_proofs(p.tx, p.members, p.slots, tpool))
+        return;
+      m_good_tax_proofs.add(p.id);
+      // (the next thing that add_tx() asks: stake_payment_fits())
+      std::string why;
+      if (check_pos_stake_payment(p.tx, m_pos.config(), why))
+        m_good_stake_payments.add(get_transaction_hash(p.tx));
+    });
+  waiter.wait();
 }
 //------------------------------------------------------------------
 // This function locates all outputs associated with a given input (mixins)

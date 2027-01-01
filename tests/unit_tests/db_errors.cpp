@@ -1979,10 +1979,10 @@ TEST_F(payment_rings, with_outputs_of_a_block_that_is_not_final)
   ASSERT_EQ(m_chain.get_current_blockchain_height(), m_height + 1 + m_slot - 6);
   expect_refused(spoilt(tx), false);
   expect_refused(spoilt(of_final_blocks), true);
-  // of one that holds they are looked up twice: before its proofs are checked, and for its signatures
+  // of one that holds they are looked up three times: before its proofs are checked, for its signatures, and when it gets into the pool
   const size_t before = m_db->ring_members();
   EXPECT_TRUE(hear_of(tx).m_added_to_pool);
-  EXPECT_EQ(m_db->ring_members(), before + 2 * RING_SIZE);
+  EXPECT_EQ(m_db->ring_members(), before + 3 * RING_SIZE);
 }
 
 // To check the proofs is nearly all of the work for a payment, and a peer can go on for ever with those that it is not blamed

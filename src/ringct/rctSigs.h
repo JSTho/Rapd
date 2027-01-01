@@ -58,6 +58,10 @@ extern "C" {
 #define DP(x)
 #endif
 
+namespace tools {
+  class threadpool;
+}
+
 namespace hw {
     class device;
 }
@@ -161,6 +165,8 @@ namespace rct {
     bool verRctSemanticsSimple(const rctSig & rv);
     bool verRctSemanticsSimple(const std::vector<const rctSig*> & rv);
     bool verRctNonSemanticsSimple(const rctSig & rv);
+    // the same, with the inputs shared out among the threads of this pool (the one above: of the pool for computing)
+    bool verRctNonSemanticsSimple(const rctSig & rv, tools::threadpool &tpool);
     static inline bool verRctSimple(const rctSig & rv) { return verRctSemanticsSimple(rv) && verRctNonSemanticsSimple(rv); }
     xmr_amount decodeRct(const rctSig & rv, const key & sk, unsigned int i, key & mask, hw::device &hwdev);
     xmr_amount decodeRct(const rctSig & rv, const key & sk, unsigned int i, hw::device &hwdev);

@@ -55,6 +55,14 @@ namespace cryptonote
   bool parse_and_validate_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx, crypto::hash& tx_hash);
   bool parse_and_validate_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx);
   bool parse_and_validate_tx_base_from_blob(const blobdata_ref& tx_blob, transaction& tx);
+  // Parses a transaction and works out its hash, but leaves out the data that the blob does not have and that the checks of
+  // the proofs need: expand_transaction_1(tx, false) adds it, which is nearly all of the work of
+  // parse_and_validate_tx_from_blob(). For a transaction that may be known already.
+  bool parse_unexpanded_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx, crypto::hash& tx_hash);
+  bool expand_transaction_1(transaction &tx, bool base_only);
+  // Parses a transaction whose range proof has been checked, such as one of the pool: as parse_and_validate_tx_from_blob(), but
+  // one of the tax type is left without the commitments that only that check reads (the V of its Bulletproof+).
+  bool parse_checked_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx);
   struct unprunable_summary_t
   {
     std::size_t version;

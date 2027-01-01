@@ -51,6 +51,12 @@ public:
     static threadpool instance(8);
     return instance;
   }
+  // For the proofs of transactions on their way into the pool. Whoever waits for jobs of a pool runs the other jobs in its
+  // queue as well, and a block must not wait for these.
+  static threadpool& getInstanceForProofs() {
+    static threadpool instance;
+    return instance;
+  }
   static threadpool *getNewForUnitTests(unsigned max_threads = 0) {
     return new threadpool(max_threads);
   }

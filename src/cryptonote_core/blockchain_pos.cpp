@@ -1477,7 +1477,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
       chosen_tx c = AUTO_VAL_INIT(c);
       transaction tx;
       txpool_tx_meta_t meta;
-      if (!m_tx_pool.get_transaction(tx_id, c.blob) || !parse_and_validate_tx_from_blob(c.blob, tx) || !m_db->get_txpool_tx_meta(tx_id, meta))
+      if (!m_tx_pool.get_transaction(tx_id, c.blob) || !parse_checked_tx_from_blob(c.blob, tx) || !m_db->get_txpool_tx_meta(tx_id, meta))
       {
         // leave it and everything after it out
         break;

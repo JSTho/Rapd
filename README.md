@@ -395,4 +395,5 @@ Rapidly is built on the work of the X-Cash Foundation, The Monero Project and th
 developers, whose copyright notices stay in the source files. It is released under the MIT
 licence: see [LICENSE](LICENSE).
 
-Problems and questions: [GitHub issues](https://github.com/JSTho/Rapd/issues).
+Problems and questions: [GitHub issues](https://github.com/JSTho/Rapd/issues). Security and
+privacy flaws are reported privately instead: see [SECURITY.md](SECURITY.md).

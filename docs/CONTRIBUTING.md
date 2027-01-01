@@ -160,6 +160,7 @@ Before submitting, make sure:
 
 Instead, report it privately on GitHub: open the repository's **Security** tab and choose
 **Report a vulnerability** (https://github.com/JSTho/Rapd/security/advisories/new).
+[SECURITY.md](../SECURITY.md) says what to include and what counts.
 
 Include:
 - Description of the vulnerability

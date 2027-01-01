@@ -1,17 +1,19 @@
 # Validator proof of stake
 
-Rapidly's blocks are made by a proof of stake that follows Ethereum's consensus rules: validators
-stake coins, take turns in proposing blocks, vote on the chain every epoch, and are penalised or
-slashed for breaking the rules. It takes the place of X-Cash's delegated proof of stake. X-Cash's
-chain is Rapidly's history, and the first block after that history is a proof of stake block. Two
-things are not Ethereum's: the reward, and the network tax. A validator that does all its duties earns twice
-its stake per year, and coins at stake pay the network tax as coins in wallets do (see "No fees:
-the network tax").
+Rapidly's blocks are made by a proof of stake that follows Ethereum's consensus rules:
+validators stake coins, take turns in proposing blocks, vote on the chain every epoch, and are
+penalised or slashed for breaking the rules. It takes the place of X-Cash's delegated proof of
+stake. X-Cash's chain is Rapidly's history, and the first block after that history is a proof of
+stake block. Three things are not Ethereum's. A validator that does all its duties earns twice
+its stake per year, coins at stake pay the network tax as coins in wallets do (see "No fees: the
+network tax"), and validators sign with hash-based one-time keys in place of BLS keys (see "The
+validators' signatures"). Because of these signatures no more than 512 validators vote in an
+epoch (see "Who votes, and who makes the next block").
 
 This file describes what the code does. The rules were ported from the Ethereum consensus
-specification v1.7.2 (the Fulu rules), with BLS signatures from the `blst` library
-(`external/blst`). The code is in `src/pos` (rules, state, fork choice) and in
-`src/cryptonote_core/pos_*` and `blockchain_pos.cpp` (the chain, the validator service).
+specification v1.7.2 (the Fulu rules). The code is in `src/pos` (rules, state, fork choice,
+signatures) and in `src/cryptonote_core/pos_*` and `blockchain_pos.cpp` (the chain, the
+validator service).
 
 ## It is off until a network's start is named
 
@@ -52,8 +54,9 @@ DNS name, and no signature of X-Cash's delegates or leaders decides what a node 
    naming a first validator gives it 10 coins. At least 5 validators have to be named: with fewer
    the program does not start.
 4. Slot 0 starts at `POS_GENESIS_TIME`, and the first block is made in slot 1 or later. From
-   `POS_START_HEIGHT` on a node takes proof of stake blocks (block version 14) and no others, also
-   where proof of stake could not start on its chain.
+   `POS_START_HEIGHT` on a node takes proof of stake blocks (block version 14) and no others,
+   also where proof of stake could not start on its chain. A validator can vote once a block has
+   taken in the announcement of its one-time keys, so some votes of the first epoch are missing.
 
 A node that is started on a data directory with other blocks: blocks of the old kind at the start
 height or above are taken off. If the blocks below it are not the ones that the block hashes name,
@@ -126,14 +129,15 @@ of the node that receives it, so two nodes may differ by 41 milliseconds at most
 All of this is done with the command line wallet or the wallet RPC program, connected to a
 trusted daemon.
 
-1. Make a validator key: `validator_new_key <key_file>`. The secret key is added to the file,
-   which is not encrypted. (The command line wallet splits a command at every space, so the
-   file's path must not hold one.) Whoever reads it can get the validator slashed, but cannot take the
-   stake: the stake is only ever paid out to the wallet that made the first deposit. Keep a copy of
-   the file where no node uses it. Without its key a validator does no duties, cannot be told to
-   leave and gets no more stake. It loses its balance bit by bit, to the penalties for the votes
-   that it misses and to the network tax, and only when 5 coins are left is it made to leave and
-   paid out, which takes a little under six months.
+1. Make a validator key: `validator_new_key <key_file>`. It takes a second or two. A line with
+   the secret key and its public key is added to the file, which is not encrypted. (The command
+   line wallet splits a command at every space, so the file's path must not hold one.) Whoever
+   reads it can get the validator slashed, but cannot take the stake: the stake is only ever
+   paid out to the wallet that made the first deposit. Keep a copy of the file where no node
+   uses it. Without its key a validator does no duties, cannot be told to leave and gets no more
+   stake. It loses its balance bit by bit, to the penalties for the votes that it misses and to
+   the network tax, and only when 5 coins are left is it made to leave and paid out, which takes
+   a little under six months.
 2. Stake: `stake <key_file>`. This sends a private transaction of 10 coins to the stake address
    with the validator's public key, a payout address, and
    a signature of the validator key. The wallet shows the fee (once proof of stake has started:
@@ -194,6 +198,12 @@ validator is active, the node proposes the blocks of its slots and votes once pe
   lacks, or when its top block is of the current slot or the one before. If there is no such
   block anywhere, because all nodes have stopped for a while, they begin when the node has had
   peers for two slots and no block has come.
+- After a start the node first makes its validators' one-time keys for the running period, those
+  for votes and then those for blocks, on all cores but one. A validator votes and makes blocks
+  as soon as it has the keys for it. With one validator that takes some seconds, with 100 on
+  four cores about eight minutes. `own_validator_keys_ready` in `get_pos_info` counts the
+  validators that have all of them. The keys of the next period are made on one core while the
+  current one lasts. They take 3.2 MB of memory for each validator.
 - **A key must never be used by two nodes at once.** Two blocks for one slot or two different
   votes for one epoch are offences that anybody can prove, and the validator is slashed for them.
 - Next to the key file the node keeps `<key_file>.protection`, the record of what each key has
@@ -274,12 +284,81 @@ block's own state root. Where it is not (another chain, blocks popped from below
 a damaged file) the node says why in its log and reads all proof of stake blocks again, which
 takes about an hour for every year of the chain.
 
+## The validators' signatures
+
+Ethereum's validators sign with BLS keys on the curve BLS12-381. Whoever can work out discrete
+logarithms on that curve can sign for all of them. Rapidly's validators sign with hash-based
+one-time keys, and all that has to hold for those is SHA-256. The scheme is LMS (RFC 8554,
+approved by NIST in SP 800-208) with SHA-256 cut to 192 bits (RFC 9858). It is in
+`src/pos/lms.cpp`, and what the validators do with it in `src/pos/validator_keys.cpp`.
+
+A one-time key signs one message. Many of them form a tree with one public key, its root, and
+every signature shows the place of its key in the tree. A validator has three kinds of trees.
+All of them are made from the one secret of 32 bytes in its key file.
+
+| Tree | It signs | One-time keys | Signature | Made in (one core) |
+|---|---|---|---|---|
+| the long-term key | the deposit, the exit, and the announcements of the other two | 32,768 (30,720 for announcements, 1,024 each for deposits and exits) | 1,620 bytes | 2 seconds |
+| votes of a period | one vote in every epoch | 1,024 | 900 bytes | half a second |
+| blocks of a period | the block of a slot | 32,768 | 1,020 bytes | 12 to 16 seconds |
+
+- The validator's public key is that of the long-term key (48 bytes). All of them start with the
+  digits `0000000c00000007`, which say what kind of key it is, so the messages of nodes and
+  wallets name a validator by the digits after those.
+- A period has 1,024 epochs, 9 hours and 6 minutes. While it lasts the node makes the keys of
+  the next one and announces them: the roots of the two trees, signed with the long-term key. A
+  block takes in up to 16 announcements, and from then on the chain's state knows the keys. Each
+  validator has a time of its own for it in the first half of the period, and its node says it
+  again every epoch until a block has it. The long-term key has one-time keys for 31 years of
+  announcements.
+- What is signed decides the one-time key that signs it: for a vote it is that of the epoch, for
+  a block that of the slot. A signature by another key does not count. So a validator uses a key
+  twice only by signing two votes for an epoch or two blocks for a slot, for which it is slashed
+  (see "Penalties and slashing"), and its node never does that (see "Running a validator"). From
+  two messages signed with one key others can make further signatures of that key. These are
+  votes for that epoch or blocks for that slot, and nothing else.
+- Epochs and periods are counted from 1970 for this and not from the start of the chain, and the
+  network is a part of what the keys are made from. So a validator that goes on with its key on
+  another network, or on a chain that was started anew, uses no one-time key a second time.
+- BLS signatures can be added up to one for many votes. These cannot, so a block holds one for
+  every vote, and a vote gets into a block only if it still earns its validator something there.
+  Blocks and votes of five validators are about 0.1 GB a day, those of 512 validators or more
+  1.35 GB.
+- A node checks the signature of a vote or a block in 0.2 milliseconds.
+
+## Who votes, and who makes the next block
+
+- An epoch has 512 seats, 16 in every slot. With up to 512 validators each has a seat in every
+  epoch. If there are more, those who vote are drawn for each epoch. What their votes earn, and
+  what missed ones cost, counts as many times as there are validators for a seat, so over time
+  all earn the same as if all voted.
+- A block becomes final by two thirds of the stake that has a seat. Up to 512 validators that is
+  two thirds of all stake, as on Ethereum.
+- With more than 512 validators a final block is backed by less than on Ethereum: by two thirds
+  of those who were drawn. Whoever holds half of all stake practically never gets two thirds of
+  the seats of an epoch, whoever holds 60 % gets them about once in a thousand epochs. Whoever
+  holds a third of all stake, and can also keep two halves of the network from hearing of each
+  other for some minutes, can make each half call other blocks final. That is so on Ethereum
+  too, but there, and here up to 512 validators, it costs the whole third: its votes on both
+  sides prove the offence. With more validators each half soon draws other voters, and only
+  those who were drawn on both sides can be convicted.
+- Who makes the block of a slot and who votes in it is drawn as on Ethereum, from a random
+  number that the blocks up to the end of the epoch before the last one make together. Everybody
+  can work out the makers of this epoch's blocks and of the next one's. (Relay nodes keep their
+  addresses to themselves, see above.)
+- Each block adds to the random number the hash of the public half of the one-time key that
+  signs it. Nobody but the block's maker knows that before the block comes, and the maker could
+  not choose it: the announcement fixed it hours before. All that a maker can do is to leave its
+  block out if it likes the number without it better, as on Ethereum, and that costs it the
+  block's reward. Keys that came into the chain less than two epochs before do not count for the
+  number. Otherwise one could make many trees and announce the one with the best luck.
+
 ## What a node takes from other nodes
 
-- A block, a vote, a request to leave or a proof of an offence that no node can take, because it
-  cannot be read or its signature is not the validator's, counts against the address that sent
-  it, as an invalid block always has. An address with more than ten such points is blocked for
-  a day.
+- A block, a vote, an announcement of keys, a request to leave or a proof of an offence that no
+  node can take, because it cannot be read or its signature is not the validator's, counts
+  against the address that sent it, as an invalid block always has. An address with more than
+  ten such points is blocked for a day.
 - What a node cannot take only as it sees the chain at that moment is held against nobody: a
   block whose parent it does not have, one whose slot has not started by its own clock, one that
   the validator of its slot has signed but that does not build on the final checkpoint, a vote
@@ -291,11 +370,15 @@ takes about an hour for every year of the chain.
   one IPv6 network (/64) is counted together. After that each one costs the sender its
   connection, but no point.
 - A vote that comes before its block waits for the block. Its signature is checked at once, with
-  the keys that the validators have at the final checkpoint: only a validator can make a vote
-  wait, and of each one a single vote waits for each epoch. It is counted and passed on when the
-  block has come. Such votes wait apart from those that only wait for their slot to end: no
-  number of the first kind takes the room of the second. The vote of a validator that the final
-  checkpoint does not know yet does not wait. Like all votes it comes with one of the next blocks.
+  the one-time keys that the chain's state at the final checkpoint has of the validator: only a
+  validator can make a vote wait, and of each one a single vote waits for each epoch. It is
+  counted and passed on when the block has come. Such votes wait apart from those that only wait
+  for their slot to end: no number of the first kind takes the room of the second. Where the
+  final checkpoint does not know the validator's keys of that period yet, those that the node
+  has heard an announcement of are tried, for at most 128 votes in a slot, and nobody is blamed
+  if they do not fit. The vote of a validator that the final checkpoint does not know at all
+  does not wait. Like all votes it comes with one of the next blocks.
+- Of a validator's announcements for a period a node takes and passes on the first one only.
 - A vote names its validator, and its signature is checked before any other work is done for
   it. So only a validator that has not left can make a node work out the committees of an
   epoch. That is needed where the block that the vote names as the head of the chain is older
@@ -530,6 +613,9 @@ its tax is lost, not kept by the sender.
   out after 36 days. The proposer of the block that carries the proof earns 1/4096 of the
   slashed validator's stake.
 - A validator whose balance falls to 5 coins is made to leave.
+- A proof of an offence holds what the validator has signed both times, the signatures, and
+  where it is needed the announcement of the keys that they are made with. So it counts on every
+  branch, and also when the chain's state has let go of the keys of that period.
 - A slashing can take a justification back. Whether an epoch is justified is counted from the
   votes of validators that are not slashed. So a block that slashes a validator can leave the
   epoch before it unjustified, although an earlier block of the same epoch, taken alone, had it
@@ -558,12 +644,12 @@ If every validator leaves, no block can be made any more. Where the deposit of a
 is in a block already, the chain stands still until that validator becomes active and goes on
 with its blocks. Where there is none, the chain stops for good.
 
-## Daemon RPC (JSON RPC, version 2.21)
+## Daemon RPC (JSON RPC, version 2.22)
 
 | Method | |
 |---|---|
-| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`); the coin-age rule (`claim_free_weight`, the free part of the next block, between `claim_min_free_weight` and `claim_max_free_weight`, and `claim_step_weight`), and with `claim_weight` in the request the least claim byte with which a transaction of that weight gets into the next block (`claim_advice`: 0 for none, 255 when no claim gets it in) and its amount (`claim_needed`) |
-| `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout; before proof of stake has started, the validators that the start names |
+| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; the most votes in an epoch (`seats_per_epoch`), the epochs of a period of one-time keys (`epochs_per_key_period`) and how many announcements of them wait for a block (`pooled_key_announcements`); this node's validators (`own_validator_keys`, and with all keys of the current period `own_validator_keys_ready`; both are 0 on a restricted port); of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`); the coin-age rule (`claim_free_weight`, the free part of the next block, between `claim_min_free_weight` and `claim_max_free_weight`, and `claim_step_weight`), and with `claim_weight` in the request the least claim byte with which a transaction of that weight gets into the next block (`claim_advice`: 0 for none, 255 when no claim gets it in) and its amount (`claim_needed`) |
+| `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout, and whether the chain knows the one-time keys for the current period and the next one (`keys_known`, `next_keys_known`); before proof of stake has started, the validators that the start names |
 | `submit_pos_exit` | hands in a signed exit (`validator_index`, `epoch`, `signature`) |
 
 For the network tax, `get_outs.bin` gives the slot that each output's age counts from
@@ -578,7 +664,7 @@ describe proof of stake blocks. `supply` in `get_pos_info` is the count of coins
 that the reward limit is measured against (see "Rewards and payouts"); it is not the exact
 number of coins in existence.
 
-## Wallet RPC (version 1.43)
+## Wallet RPC (version 1.44)
 
 `new_validator_key`, `stake` (`amount` can be left out: it is the one stake), `validator_exit`,
 `get_validators`, and `validator_genesis_entry`, which gives the entry of a first validator for
@@ -586,19 +672,21 @@ this wallet's address; `getbalance` has the balances after the network tax. All 
 `get_validators` are not available in restricted mode, and `stake`, like a transfer, not while
 the wallet syncs in the background.
 
+`validator_key` is a secret key (64 hexadecimal digits) or a whole line of a key file.
+
 The calls of X-Cash's delegated proof of stake (`vote`, `delegate_register` and the others) are
 gone from the wallets and from the wallet RPC.
 
 ## For developers: test chains
 
 `rapidlyd --regtest --offline --regtest-pos deposit_start_height=1` turns proof of stake on with
-small numbers: 4 second slots, 8 slots per epoch, 4 validators to start. On such a chain the start
-follows from deposits, which saves a test the naming: deposits count from that height on, the
-first block after which 4 validators have their stake is the last block of the old kind, and its
-time is the start of slot 0. The public networks have no such start. (Without `--offline` a
-daemon that has no peers does not count as synchronized, and `generateblocks` answers `BUSY`.
-Daemons that make a test network together leave it out and name each other with
-`--add-exclusive-node`.)
+small numbers: 4 second slots, 8 slots per epoch, 4 validators to start, and new one-time keys
+every 8 epochs. On such a chain the start follows from deposits, which saves a test the naming:
+deposits count from that height on, the first block after which 4 validators have their stake is
+the last block of the old kind, and its time is the start of slot 0. The public networks have no
+such start. (Without `--offline` a daemon that has no peers does not count as synchronized, and
+`generateblocks` answers `BUSY`. Daemons that make a test network together leave it out and name
+each other with `--add-exclusive-node`.)
 
 A named start, as on a public network, is
 `--regtest-pos start_height=<height>,genesis_time=<second>` with
@@ -633,5 +721,7 @@ which has no such option. `rapidly-blockchain-import` takes `--regtest-pos` like
   7 kB plus 26 bytes per validator: with 5 validators 0.6 GB a day, with 1,000 about 3 GB a day.
   After an inactivity leak of many days a node can run out of memory.
 - A chain cannot be reorganised to before the block that proof of stake started with.
+- The signatures of old votes and blocks stay in the blocks. With 512 validators or more they
+  are about 490 GB a year, and a pruned node holds them as well.
 - An offence in blocks that branch off before a node's final checkpoint is not looked for,
   because such blocks are never taken.

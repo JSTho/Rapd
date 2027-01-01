@@ -104,7 +104,10 @@ Staking wallets do not hide amounts: every validator's stake stays public.
 | `from_staking [<priority>] (<validator_public_key>\|all)` | Moves what a staking wallet holds and can spend to the account that is in use. |
 | `validator_status` | Without a key file it shows the validators of the staking wallets, and those that pay out to the wallet's own address. |
 
-Where a command takes a validator's public key, its first six characters or more are enough.
+Where a command names a staking wallet by its validator's public key, six or more of the key's
+digits from the 17th on are enough. The first 16 are the same for all validators, so the wallet's
+messages leave them out: `...5578fe1a0fc4...` is the validator whose key starts with
+`0000000c000000075578fe1a0fc4`.
 
 `stake` checks what would stop the deposit before any coin moves: the amount (every validator
 stakes exactly 10 Rapd), the start of proof of stake on a network that names its first block,

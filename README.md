@@ -86,10 +86,11 @@ Inherited from Monero, through X-Cash:
 
 ## Proof of stake
 
-Rapidly's consensus follows the rules of Ethereum's consensus layer (the specification
-v1.7.2, the Fulu rules), with BLS signatures. Validators stake coins, take turns in proposing
-blocks, vote on the chain every epoch, and are penalised or slashed for breaking the rules.
-[docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md) describes all of it; the code is in `src/pos`.
+Rapidly's consensus follows the rules of Ethereum's consensus layer (the specification v1.7.2,
+the Fulu rules), with hash-based one-time signatures in place of BLS. Validators stake coins,
+take turns in proposing blocks, vote on the chain every epoch, and are penalised or slashed for
+breaking the rules. [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md) describes all of it; the
+code is in `src/pos`.
 
 | | |
 |---|---|
@@ -102,6 +103,8 @@ blocks, vote on the chain every epoch, and are penalised or slashed for breaking
 | Leaving | possible after 27 hours of duty; the stake is paid out 27 hours after the last duty |
 | Reward | twice the stake per year for a validator that does all its duties, counted to a fraction of the smallest unit so that small stakes earn exactly as much |
 | Payouts | what a balance holds above the stake is paid to the wallet that made the deposit, from 0.05 Rapd on |
+| Votes | at most 512 validators vote in an epoch. Where there are more they are drawn for each epoch, and over time all earn the same as if all voted |
+| Signatures | hash-based one-time keys (LMS, RFC 8554, with SHA-256). A validator's node makes new ones for every 9 hours by itself, from one secret of 32 bytes |
 | Missed votes | cost what the vote would have earned |
 | No finality | if no block becomes final for more than four epochs, validators that do not vote lose stake faster and faster until the others hold two thirds again |
 | Slashing | for two blocks in one slot, two votes in one epoch or a vote that surrounds another: 1/4096 of the stake at once, forced exit, and later three times the share of all stake that was slashed around the same time; the proposer who brings the proof earns 1/4096 |
@@ -109,6 +112,12 @@ blocks, vote on the chain every epoch, and are penalised or slashed for breaking
 What is different from Ethereum on purpose:
 
 - the reward (a fixed two times the stake per year instead of a reward that falls as stake grows);
+- the signatures of the validators: they rely on SHA-256 alone, where BLS signatures rely on
+  logarithms on an elliptic curve. They cannot be added up, so a block holds one for every vote, and
+  an epoch has 512 votes at most;
+- the draw of the block makers: a block adds the one-time key that it is signed with to the chain's
+  random number, where Ethereum adds a BLS signature. The validator has announced its keys hours
+  before, so it can choose as little as there;
 - one-second slots, with Ethereum's waiting times kept in hours and days;
 - the amounts above, and one stake size for all (Ethereum: 32 ETH to start, up to 2,048 ETH
   for one validator);

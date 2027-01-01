@@ -32,6 +32,9 @@
 // answers its peers.
 //
 // And something else can happen between two calls: the chain changes. In the last tests it does, while the node answers.
+//
+// In those before them the database does not fail. Payments come from many sides at the same time, their proofs are checked
+// once, and blocks have a part that is free, which grows with what they hold.
 
 #include "gtest/gtest.h"
 
@@ -41,6 +44,7 @@
 #include <functional>
 #include <future>
 #include <list>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -71,6 +75,7 @@
 #include "rpc/daemon_handler.h"
 #include "scope_guard.h"
 #include "storages/portable_storage_template_helper.h"
+#include "tax_forge.h"
 #include "testdb.h"
 
 using namespace cryptonote;
@@ -355,6 +360,12 @@ namespace
     failing_db *m_db;           // the chain owns it
     uint64_t m_height;          // of the chain that go_back() goes back to
     uint64_t m_spent = 0;       // so many of the miner transactions
+    struct
+    {
+      tx_source_entry source;
+      rct::tax_factor left;     // the share of the amount that the tax leaves
+      uint64_t tax_slot;
+    } m_last_payment;           // what pay() has made the last one of that pays the tax
     bool m_pos_is_on = false;   // proof of stake has started, and none of the work takes the chain back to where it had not
     std::atomic<size_t> m_did_not_know_that{0}; // so many times
     std::function<void()> m_blocks_are_added;   // give() calls this before it ends the batch
@@ -396,9 +407,10 @@ namespace
     }
     // The miner pays this much out of a miner transaction that was not spent yet. The ring is made of the oldest ones, or
     // of that one and the newest outputs that can be used. Once proof of stake has started there is no fee: the network tax
-    // goes to the mother wallet (the test one), counted to the newest slot of the ring, or to tax_slot if that comes later.
+    // goes to the mother wallet (the test one), counted to the newest slot of the ring, or to tax_slot if that comes later. Of
+    // that tax it claims so much for a place in a full block (rct::tax_claim_amount()).
     transaction pay(uint64_t amount, const account_public_address &to, const std::vector<uint8_t> &extra, bool newest = false, uint64_t fee = 10 * COIN,
-        rct::RangeProofType range_proof = rct::RangeProofPaddedBulletproof, uint64_t tax_slot = 0)
+        rct::RangeProofType range_proof = rct::RangeProofPaddedBulletproof, uint64_t tax_slot = 0, uint8_t claim = 0)
     {
       const bool tax = m_chain.pos_started();
       const transaction from = m_db->get_block_from_height(++m_spent).miner_tx;
@@ -428,6 +440,7 @@ namespace
       if (tax)
       {
         tax_data.tax_slot = tax_slot;
+        tax_data.claim = claim;
         std::vector<uint64_t> created;
         for (const auto &member: source.outputs)
         {
@@ -435,17 +448,21 @@ namespace
           tax_data.tax_slot = std::max(tax_data.tax_slot, created.back());
         }
         const pos::config rules = m_chain.with_pos([](const pos_chain &p) { return p.config(); });
+        EXPECT_TRUE(get_pos_mother_address(FAKECHAIN, tax_data.mother));
         pos::tax_factor real = pos::TAX_FACTOR_ONE;
         for (size_t i = 0; i < created.size(); ++i)
         {
-          const pos::tax_factor factor = pos::tax_factor_after((tax_data.tax_slot - created[i]) * rules.seconds_per_slot, rules.tax_rate_per_trillion);
+          // (nothing is taken from what the mother wallet has)
+          const rct::ctkey &member = source.outputs[i].second;
+          const pos::tax_factor factor = is_mother_output(rct::rct2pk(member.dest), member.mask, tax_data.mother.m_spend_public_key) ? pos::TAX_FACTOR_ONE :
+              pos::tax_factor_after((tax_data.tax_slot - created[i]) * rules.seconds_per_slot, rules.tax_rate_per_trillion);
           source.tax_factors.push_back(rct::tax_factor_key(factor));
           if (i == source.real_output)
             real = factor;
         }
+        m_last_payment = {source, real, tax_data.tax_slot};
         rct::xmr_amount left = 0;
         EXPECT_TRUE(rct::tax_decayed_total({source.amount}, {real}, left));
-        EXPECT_TRUE(get_pos_mother_address(FAKECHAIN, tax_data.mother));
         destinations = {{amount, to, false}, {left - amount, keys.m_account_address, false}, {source.amount - left, tax_data.mother, false}};
       }
       std::vector<tx_source_entry> sources{source};
@@ -824,6 +841,7 @@ namespace
         ASSERT_EQ(*amount % 625, 0u);
         *amount /= 625;
       }
+      change_rules(m_config);
       ASSERT_TRUE(m_chain.set_pos_config(m_config));
       ASSERT_NO_FATAL_FAILURE(start());
 
@@ -860,6 +878,9 @@ namespace
       go_back();
       m_pos_is_on = true;
     }
+
+    // what else a test needs of them
+    virtual void change_rules(pos::config&) {}
 
     made make_old(uint64_t timestamp, const std::vector<transaction> &txs)
     {
@@ -986,6 +1007,75 @@ namespace
       EXPECT_TRUE(tvc.m_invalid_input);
       EXPECT_EQ(tvc.m_no_drop_offense, !is_offence);
       EXPECT_FALSE(m_core.pool_has_tx(get_transaction_hash(tx)));
+    }
+
+    // The payment that pay() has just made, signed anew by somebody who keeps to no rule. One output holds so many coins less than
+    // nothing, and another one has them (and a range proof cannot be made over that: it is over another amount). Its ring signature
+    // holds, for the ring that the input names now, and so does every sum.
+    transaction signed_anew(transaction tx, uint64_t coins_from_nothing)
+    {
+      const tx_source_entry &source = m_last_payment.source;
+      txin_to_key &input = boost::get<txin_to_key>(tx.vin[0]);
+      const account_keys &keys = m_miner.get_keys();
+      keypair ephemeral;
+      crypto::key_image image;
+      EXPECT_TRUE(generate_key_image_helper(keys, {{keys.m_account_address.m_spend_public_key, {0, 0}}}, rct::rct2pk(source.outputs[source.real_output].second.dest), source.real_out_tx_key,
+          {}, source.real_output_in_tx_index, ephemeral, image, hw::get_device("default")));
+      EXPECT_EQ(image, input.k_image);
+      tax_forge::tax_inputs in;
+      in.secrets = {{rct::sk2rct(ephemeral.sec), source.mask}};
+      in.amounts = {source.amount};
+      in.real = {m_last_payment.left};
+      in.rings.resize(1);
+      in.factors.resize(1);
+      for (const uint64_t member: relative_output_offsets_to_absolute(input.key_offsets))
+        for (size_t i = 0; i < source.outputs.size(); ++i)
+          if (source.outputs[i].first == member)
+          {
+            if (i == source.real_output)
+              in.index = {(unsigned int)in.rings[0].size()};
+            in.rings[0].push_back(source.outputs[i].second);
+            in.factors[0].push_back(source.tax_factors[i]);
+          }
+      EXPECT_EQ(in.rings[0].size(), +RING_SIZE);
+      EXPECT_EQ(in.index.size(), 1u);
+      const rct::tax_factor share = in.real[0] * in.amounts[0];
+      const uint64_t left = share >> 64, remainder = share & ~(uint64_t)0;
+      const rct::key first = coins_from_nothing ? tax_forge::negative(coins_from_nothing) : tax_forge::amount_key(COIN);
+      const rct::key second = tax_forge::amount_key(coins_from_nothing ? left + coins_from_nothing : left - COIN);
+      // (the key of the mother wallet's output is made from the output's commitment)
+      const rct::key tax = tax_forge::amount_key(source.amount - left), tax_mask = rct::skGen();
+      rct::key tax_commitment;
+      rct::addKeys2(tax_commitment, tax_mask, tax, rct::H);
+      account_public_address mother;
+      EXPECT_TRUE(get_pos_mother_address(FAKECHAIN, mother));
+      boost::get<txout_to_key>(tx.vout.back().target).key = get_mother_output_key(tax_commitment, mother.m_spend_public_key);
+      tx.invalidate_hashes();
+      tx.rct_signatures = tax_forge::forge(in, {first, second, tax}, tax_forge::amount_key(remainder), 0, coins_from_nothing ? tax_forge::proof_over::other_first_output : tax_forge::proof_over::the_signature,
+          0, rct::hash2rct(get_transaction_prefix_hash(tx)), m_last_payment.tax_slot, tax_mask);
+      tx.invalidate_hashes();
+      return tx;
+    }
+
+    // signs a block for its proposer, after a change
+    void sign(block &b)
+    {
+      b.invalidate_hashes();
+      EXPECT_TRUE(m_chain.with_pos([&](const pos_chain &p) {
+        const std::shared_ptr<const pos::state> state = p.get_state_at_slot(b.prev_id, b.pos_slot, m_err);
+        for (const auto &key: m_keys)
+          if (state && key.first == state->validators()[b.pos_proposer_index].pubkey)
+            return p.sign_block(b, get_block_hash(b), key.second, b.pos_signature);
+        return false;
+      })) << m_err;
+    }
+    // the same block with this payment in the place of its first one (which no honest proposer would make if the payment does not hold)
+    made with(made m, const transaction &tx)
+    {
+      m.b.tx_hashes.at(0) = get_transaction_hash(tx);
+      m.txs.at(0) = tx_to_blob(tx);
+      sign(m.b);
+      return m;
     }
   };
 
@@ -2204,6 +2294,682 @@ TEST_F(tax_window, a_payment_whose_window_has_passed_makes_way)
   EXPECT_TRUE(hear_of(again).m_added_to_pool);
   EXPECT_FALSE(m_core.pool_has_tx(get_transaction_hash(ending)));
   EXPECT_TRUE(m_core.pool_has_tx(get_transaction_hash(again)));
+}
+
+// In a block its slot counts, whenever the block comes: it takes what counts its tax to that slot or to one of the window before it
+TEST_F(tax_window, a_block_has_only_payments_whose_window_is_open_in_its_slot)
+{
+  const uint64_t slot = now();
+  ASSERT_GT(slot, WINDOW);
+  const made block = make_block(slot, {counted_to(slot)});
+  for (const uint64_t wrong: {slot - WINDOW - 1, slot + 1, slot + 1000})
+  {
+    SCOPED_TRACE(wrong);
+    const transaction tx = counted_to(wrong);
+    EXPECT_EQ(tx.rct_signatures.taxSlot, wrong);
+    EXPECT_EQ(give({entry(with(block, tx))}), "a block does not hold");
+    EXPECT_EQ(m_chain.get_current_blockchain_height(), m_height);
+    go_back();
+  }
+  for (const uint64_t right: {slot - WINDOW, slot})
+  {
+    SCOPED_TRACE(right);
+    const made good = with(block, counted_to(right));
+    EXPECT_EQ(give({entry(good)}), "");
+    EXPECT_EQ(m_core.get_tail_id(), get_block_hash(good.b));
+    go_back();
+  }
+}
+
+// Nearly all of the work for a payment is its proofs. The pool checks them when it comes, and a block that takes it relies on
+// that. But whether they hold rests on more than the payment: on the outputs that its rings name on the chain, and on their age.
+TEST_F(payment_rings, whose_proofs_held_with_other_outputs_are_checked_again)
+{
+  const entries ours = all_of(m_ours), others = all_of(m_others);
+  ASSERT_EQ(give({ours[0]}), "");
+  const transaction tx = pay_with_newest_ring();
+  EXPECT_TRUE(hear_of(tx).m_added_to_pool);
+  // the other chain has other outputs at these places
+  go_back();
+  ASSERT_EQ(give(others), "");
+  expect_refused(tx, false);
+  // back again they hold, and with this payment the next block does
+  go_back();
+  ASSERT_EQ(give({ours[0]}), "");
+  const made with_it = make_block(6, {tx});
+  ASSERT_EQ(give({entry(with_it)}), "");
+  EXPECT_EQ(m_core.get_tail_id(), get_block_hash(with_it.b));
+}
+
+// (and the chain's own names of them, their places and their age, can be the same)
+TEST_F(payment_rings, whose_proofs_held_with_other_outputs_of_the_same_age_are_checked_again)
+{
+  // two blocks of slot 1, each with two payments
+  const made one = make_block(1, {m_payments[0], m_payments[1]}), other = make_block(1, {m_payments[2], m_payments[3]});
+  ASSERT_EQ(give({entry(one)}), "");
+  const uint64_t outputs = m_db->get_num_outputs(0);
+  const transaction tx = pay_with_newest_ring();
+  EXPECT_TRUE(hear_of(tx).m_added_to_pool);
+  go_back();
+  ASSERT_EQ(give({entry(other)}), "");
+  ASSERT_EQ(m_db->get_num_outputs(0), outputs);
+  expect_refused(tx, false);
+  go_back();
+  ASSERT_EQ(give({entry(one)}), "");
+  EXPECT_TRUE(hear_of(tx).m_added_to_pool);
+}
+
+TEST_F(payment_rings, whose_proofs_held_with_outputs_of_another_age_are_checked_again)
+{
+  // The same two payments in a block of slot 1, and in one of slot 3: the same outputs at the same places. (The pool puts
+  // payments in the order of the seconds in which they came, and those of one second in the order of their ids. Given to it in
+  // the order of their ids, they are in the same order in both blocks, whenever the clock goes on.)
+  std::vector<transaction> payments{m_payments[0], m_payments[1]};
+  std::sort(payments.begin(), payments.end(), [](const transaction &x, const transaction &y) {
+    return memcmp(get_transaction_hash(x).data, get_transaction_hash(y).data, sizeof(crypto::hash)) < 0;
+  });
+  const made early = make_block(1, payments), late = make_block(3, payments);
+  const auto newest_outputs = [this]() {
+    std::vector<std::pair<crypto::public_key, rct::key>> res;
+    for (uint64_t i = m_db->get_num_outputs(0) - 6; i < m_db->get_num_outputs(0); ++i)
+    {
+      const output_data_t output = m_db->get_output_key(0, i, true);
+      res.emplace_back(output.pubkey, output.commitment);
+    }
+    return res;
+  };
+  ASSERT_EQ(give({entry(early)}), "");
+  const auto outputs = newest_outputs();
+  const auto pay_later = [this]() { return pay(COIN, m_miner.get_keys().m_account_address, {}, true, 0, rct::RangeProofPaddedBulletproof, 5); };
+  const transaction tx = pay_later();
+  --m_spent;
+  EXPECT_TRUE(hear_of(tx).m_added_to_pool);
+  go_back();
+  ASSERT_EQ(give({entry(late)}), "");
+  EXPECT_EQ(newest_outputs(), outputs);
+  // (less of the tax has come up since slot 3)
+  expect_refused(tx, false);
+  EXPECT_TRUE(hear_of(pay_later()).m_added_to_pool);
+}
+
+// Nor does it help a payment with a fault that one without it has come before
+TEST_F(payment_rings, of_a_good_payment_do_not_make_a_changed_one_good)
+{
+  const transaction &good = m_payments[0];
+  EXPECT_TRUE(hear_of(good).m_added_to_pool);
+  ASSERT_EQ(good.rct_signatures.type, rct::RCTTypeTax);
+  go_back();
+  const std::vector<std::function<void(rct::rctSig&)>> faults{
+    [](rct::rctSig &rv) { rv.p.taxSigs[0].c1 = rct::zero(); },
+    [](rct::rctSig &rv) { rv.p.taxSigs[0].s[3] = rv.p.taxSigs[0].s[4]; },
+    [](rct::rctSig &rv) { rv.p.scaledOuts[0] = rct::identity(); },
+    [](rct::rctSig &rv) { rv.p.pseudoOuts[0] = rct::identity(); },
+    [](rct::rctSig &rv) { rv.p.bulletproofs_plus[0].d1 = rct::zero(); },
+    [](rct::rctSig &rv) { rv.taxSlot += 1; },
+    [](rct::rctSig &rv) { rv.taxClaim += 1; },
+    [](rct::rctSig &rv) { std::swap(rv.outPk[0].mask, rv.outPk[1].mask); },
+  };
+  for (size_t i = 0; i < faults.size(); ++i)
+  {
+    SCOPED_TRACE(i);
+    transaction tx = good;
+    faults[i](tx.rct_signatures);
+    tx.invalidate_hashes();
+    const tx_verification_context tvc = hear_of(tx);
+    EXPECT_TRUE(tvc.m_verifivation_failed);
+    EXPECT_FALSE(tvc.m_no_drop_offense);
+  }
+  EXPECT_TRUE(hear_of(good).m_added_to_pool);
+}
+
+// Before its proofs are checked a payment is parsed without what the blob leaves out, and after that without what only the
+// range proof needs
+TEST_F(payment_rings, are_parsed_with_what_the_next_step_needs)
+{
+  for (const transaction &tx: {m_payments[0], m_chain.get_db().get_block_from_height(3).miner_tx, m_ours[0].b.miner_tx})
+  {
+    const blobdata blob = tx_to_blob(tx);
+    transaction full, first, checked;
+    crypto::hash full_id = crypto::null_hash, first_id = crypto::null_hash;
+    ASSERT_TRUE(parse_and_validate_tx_from_blob(blob, full, full_id));
+    ASSERT_TRUE(parse_unexpanded_tx_from_blob(blob, first, first_id));
+    EXPECT_EQ(first_id, full_id);
+    EXPECT_EQ(get_transaction_hash(first), get_transaction_hash(tx));
+    EXPECT_EQ(get_transaction_prefix_hash(first), get_transaction_prefix_hash(tx));
+    EXPECT_EQ(get_transaction_weight(first, blob.size()), get_transaction_weight(full, blob.size()));
+    EXPECT_EQ(tx_to_blob(first), blob);
+    const bool tax = tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax;
+    if (tax)
+    {
+      ASSERT_EQ(first.rct_signatures.p.bulletproofs_plus.size(), 1u);
+      EXPECT_TRUE(first.rct_signatures.p.bulletproofs_plus[0].V.empty());
+      EXPECT_FALSE(full.rct_signatures.p.bulletproofs_plus[0].V.empty());
+    }
+    // then it is as it would have been
+    ASSERT_TRUE(expand_transaction_1(first, false));
+    const auto same = [&](const transaction &a, const transaction &b, bool with_range_proof) {
+      EXPECT_EQ(tx_to_blob(a), tx_to_blob(b));
+      EXPECT_EQ(get_transaction_hash(a), get_transaction_hash(b));
+      EXPECT_EQ(get_transaction_weight(a, blob.size()), get_transaction_weight(b, blob.size()));
+      const rct::rctSig &x = a.rct_signatures, &y = b.rct_signatures;
+      ASSERT_EQ(x.outPk.size(), y.outPk.size());
+      for (size_t i = 0; i < x.outPk.size(); ++i)
+      {
+        EXPECT_EQ(x.outPk[i].dest, y.outPk[i].dest);
+        EXPECT_EQ(x.outPk[i].mask, y.outPk[i].mask);
+      }
+      ASSERT_EQ(x.p.bulletproofs_plus.size(), y.p.bulletproofs_plus.size());
+      for (size_t i = 0; i < x.p.bulletproofs_plus.size(); ++i)
+        EXPECT_EQ(x.p.bulletproofs_plus[i].V == y.p.bulletproofs_plus[i].V, with_range_proof);
+      ASSERT_EQ(x.p.taxSigs.size(), y.p.taxSigs.size());
+      for (size_t i = 0; i < x.p.taxSigs.size(); ++i)
+        EXPECT_EQ(x.p.taxSigs[i].I, y.p.taxSigs[i].I);
+    };
+    same(first, full, true);
+    ASSERT_TRUE(parse_checked_tx_from_blob(blob, checked));
+    same(checked, full, !tax);
+    for (const std::string &bad: {blob.substr(0, blob.size() - 1), std::string(), std::string("no transaction")})
+    {
+      EXPECT_FALSE(parse_unexpanded_tx_from_blob(bad, first, first_id));
+      EXPECT_FALSE(parse_checked_tx_from_blob(bad, checked));
+    }
+  }
+}
+
+namespace
+{
+  // Payments come from many sides at the same time, each in a thread of its own
+  class payments_at_once: public payment_rings
+  {
+  protected:
+    struct sent
+    {
+      transaction tx;
+      bool from_peer;
+    };
+    std::map<crypto::hash, size_t> m_told;    // how often listeners (of ZMQ) heard of a payment
+    std::function<void()> m_keep_it_busy;     // is done once, with the next payment that they hear of: the node sees to nothing else until then
+
+    virtual void SetUp() override
+    {
+      ASSERT_NO_FATAL_FAILURE(payment_rings::SetUp());
+      m_core.set_txpool_listener([this](std::vector<txpool_event> events) {
+        for (const txpool_event &event: events)
+          if (event.res)
+          {
+            const blobdata blob = tx_to_blob(event.tx);
+            transaction tx;
+            EXPECT_TRUE(parse_and_validate_tx_from_blob(blob, tx));
+            EXPECT_EQ(event.hash, get_transaction_hash(tx));
+            EXPECT_EQ(event.blob_size, blob.size());
+            EXPECT_EQ(event.weight, get_transaction_weight(tx, blob.size()));
+            // (the commitments of its range proof are not in the blob. A listener gets them too)
+            EXPECT_FALSE(commitments(tx).empty());
+            EXPECT_EQ(commitments(event.tx), commitments(tx));
+            ++m_told[event.hash];
+          }
+        std::function<void()> wait;
+        wait.swap(m_keep_it_busy);
+        if (wait)
+          wait();
+      });
+    }
+    virtual void TearDown() override { m_core.set_txpool_listener({}); }
+
+    static std::vector<rct::key> commitments(const transaction &tx)
+    {
+      std::vector<rct::key> res;
+      for (const rct::BulletproofPlus &proof: tx.rct_signatures.p.bulletproofs_plus)
+        res.insert(res.end(), proof.V.begin(), proof.V.end());
+      return res;
+    }
+    // the same output, spent another time
+    transaction spend_again()
+    {
+      --m_spent;
+      return pay(2 * COIN, m_miner.get_keys().m_account_address, {});
+    }
+    static transaction without_range_proof(transaction tx)
+    {
+      tx.rct_signatures.p.bulletproofs_plus[0].d1 = rct::zero();
+      tx.invalidate_hashes();
+      return tx;
+    }
+    // While the node is busy with the first one, the others come. It sees to them together.
+    std::vector<tx_verification_context> hear_together(const transaction &first, const std::vector<sent> &others)
+    {
+      std::vector<tx_verification_context> tvc(1 + others.size());
+      std::vector<blobdata> blobs;
+      for (const sent &s: others)
+        blobs.push_back(tx_to_blob(s.tx));
+      std::vector<std::thread> threads;
+      m_keep_it_busy = [&]() {
+        for (size_t i = 0; i < others.size(); ++i)
+          threads.emplace_back([&, i]() { m_core.handle_incoming_tx(blobs[i], tvc[1 + i], false, others[i].from_peer, false); });
+        // (they only have to get as far as they can)
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      };
+      m_core.handle_incoming_tx(tx_to_blob(first), tvc[0], false, true, false);
+      for (std::thread &t: threads)
+        t.join();
+      EXPECT_FALSE(m_keep_it_busy);
+      return tvc;
+    }
+    void expect_taken(const tx_verification_context &tvc)
+    {
+      EXPECT_TRUE(tvc.m_added_to_pool);
+      EXPECT_TRUE(tvc.m_should_be_relayed);
+      EXPECT_FALSE(tvc.m_verifivation_failed);
+    }
+    void expect_bad(const tx_verification_context &tvc, bool is_offence)
+    {
+      EXPECT_FALSE(tvc.m_added_to_pool);
+      EXPECT_FALSE(tvc.m_should_be_relayed);
+      EXPECT_TRUE(tvc.m_verifivation_failed);
+      EXPECT_EQ(tvc.m_no_drop_offense, !is_offence);
+    }
+  };
+}
+
+TEST_F(payments_at_once, good_ones)
+{
+  std::vector<sent> others;
+  for (size_t i = 1; i < 4; ++i)
+    others.push_back({m_payments[i], i != 2});
+  const auto tvc = hear_together(m_payments[0], others);
+  for (const tx_verification_context &t: tvc)
+    expect_taken(t);
+  EXPECT_EQ(pool(), payments({0, 1, 2, 3}));
+  // (the one of a user of this node is told when it is passed on)
+  EXPECT_EQ(m_told.size(), 3u);
+  EXPECT_EQ(m_told.count(get_transaction_hash(m_payments[2])), 0u);
+  m_core.on_transaction_relayed(tx_to_blob(m_payments[2]), true);
+  m_core.on_transaction_relayed(tx_to_blob(m_payments[2]), true);
+  EXPECT_EQ(m_told.size(), 4u);
+  for (const auto &told: m_told)
+    EXPECT_EQ(told.second, 1u);
+}
+
+// What is wrong with one is not held against the others, whichever proof of it does not hold
+TEST_F(payments_at_once, good_ones_and_bad_ones)
+{
+  const transaction another = pay(COIN, m_miner.get_keys().m_account_address, {}), again = spend_again();
+  for (const bool range_proof: {false, true})
+  {
+    SCOPED_TRACE(range_proof);
+    std::vector<sent> others{{m_payments[1], true}, {spoilt(m_payments[2]), true}, {m_payments[3], true}, {another, true}};
+    if (range_proof)
+      others[1].tx = without_range_proof(m_payments[2]);
+    auto tvc = hear_together(m_payments[0], others);
+    for (const size_t i: {0, 1, 3, 4})
+      expect_taken(tvc[i]);
+    expect_bad(tvc[2], true);
+    std::set<crypto::hash> expected = payments({0, 1, 3});
+    expected.insert(get_transaction_hash(another));
+    EXPECT_EQ(pool(), expected);
+    go_back();
+    // the same with two that spend the same output, in this order and in the other one: the one that the node sees to first is taken
+    for (const bool other_order: {false, true})
+    {
+      others = {{another, true}, {m_payments[1], true}, {again, true}, {range_proof ? without_range_proof(m_payments[2]) : spoilt(m_payments[2]), true}};
+      if (other_order)
+        std::swap(others[0], others[2]);
+      tvc = hear_together(m_payments[0], others);
+      expect_taken(tvc[0]);
+      expect_taken(tvc[2]);
+      const size_t taken = tvc[1].m_added_to_pool ? 1 : 3;
+      expect_taken(tvc[taken]);
+      expect_bad(tvc[4 - taken], false);
+      EXPECT_TRUE(tvc[4 - taken].m_double_spend);
+      expect_bad(tvc[4], true);
+      expected = payments({0, 1});
+      expected.insert(get_transaction_hash(others[taken - 1].tx));
+      EXPECT_EQ(pool(), expected);
+      go_back();
+    }
+  }
+}
+
+// Whatever way a payment comes, the same is looked at, and nothing that was found about its proofs helps it against the rest
+TEST_F(payments_at_once, that_hold_nowhere_are_refused_on_every_way)
+{
+  const account_public_address &me = m_miner.get_keys().m_account_address;
+  const made good_block = make_block(6, {pay(COIN, me, {})});
+  // (what the forger signs holds as long as the amounts do)
+  const transaction honest = signed_anew(pay(COIN, me, {}), 0);
+  expect_taken(hear_of(honest));
+  go_back();
+  EXPECT_EQ(give({entry(with(good_block, honest))}), "");
+  EXPECT_EQ(m_chain.get_current_blockchain_height(), m_height + 1);
+  go_back();
+
+  // (all of these spend one output, as no other is spent by them)
+  const auto pay_with_it = [&](const account_public_address &to) {
+    const transaction tx = pay(COIN, to, {});
+    --m_spent;
+    return tx;
+  };
+  const std::vector<std::pair<std::string, std::function<transaction()>>> kinds{
+    {"its ring signature does not hold", [&]() { return spoilt(pay_with_it(me)); }},
+    {"its range proof does not hold", [&]() { return without_range_proof(pay_with_it(me)); }},
+    {"it makes coins from nothing, and its ring signature holds", [&]() { return signed_anew(pay_with_it(me), 1000 * COIN); }},
+    {"its ring has an output twice, and its ring signature holds", [&]() {
+      transaction tx = pay_with_it(me);
+      std::vector<uint64_t> &offsets = boost::get<txin_to_key>(tx.vin[0]).key_offsets;
+      const size_t twice = m_last_payment.source.real_output < 2 ? 3 : 1;
+      offsets[twice + 1] += offsets[twice];
+      offsets[twice] = 0;
+      return signed_anew(tx, 0);
+    }},
+    {"it pays the stake address, and is no deposit", [&]() { return pay_with_it(get_pos_stake_address()); }},
+  };
+  for (const auto &kind: kinds)
+  {
+    SCOPED_TRACE(kind.first);
+    const auto expect_refused = [this](const transaction &tx, const tx_verification_context &tvc) {
+      EXPECT_TRUE(tvc.m_verifivation_failed);
+      EXPECT_FALSE(tvc.m_added_to_pool);
+      EXPECT_FALSE(tvc.m_should_be_relayed);
+      EXPECT_FALSE(m_core.pool_has_tx(get_transaction_hash(tx)));
+    };
+    // (for each way another one, as the node remembers some of them)
+    for (const bool from_peer: {true, false})
+    {
+      SCOPED_TRACE(from_peer);
+      const transaction tx = kind.second();
+      for (size_t i = 0; i < 2; ++i)
+      {
+        tx_verification_context tvc{};
+        m_core.handle_incoming_tx(tx_to_blob(tx), tvc, false, from_peer, false);
+        expect_refused(tx, tvc);
+      }
+    }
+    const transaction among_others = kind.second();
+    const auto tvc = hear_together(m_payments[0], {{m_payments[1], true}, {among_others, true}, {m_payments[2], true}});
+    for (const size_t i: {0, 1, 3})
+      expect_taken(tvc[i]);
+    expect_refused(among_others, tvc[2]);
+    go_back();
+    EXPECT_NE(give({entry(with(good_block, kind.second()))}), "");
+    EXPECT_EQ(m_chain.get_current_blockchain_height(), m_height);
+    // (a peer that announces such a block is not always to blame for it)
+    announce(entry(with(good_block, kind.second())));
+    EXPECT_EQ(m_chain.get_current_blockchain_height(), m_height);
+    EXPECT_TRUE(pool().empty());
+    go_back();
+  }
+  EXPECT_EQ(give({entry(good_block)}), "");
+}
+
+// Of payments that spend the same output only one can be taken, so whoever sends many of them makes the node check the proofs of one
+TEST_F(payments_at_once, that_spend_the_same_output_cost_the_proofs_of_one)
+{
+  const account_public_address &me = m_miner.get_keys().m_account_address;
+  const std::vector<sent> same{{pay(COIN, me, {}), true}, {spend_again(), true}, {spend_again(), true}, {spend_again(), true}};
+  const size_t before = m_db->ring_members();
+  const auto tvc = hear_together(m_payments[0], same);
+  expect_taken(tvc[0]);
+  size_t taken = 0;
+  for (size_t i = 1; i < tvc.size(); ++i)
+    taken += tvc[i].m_added_to_pool;
+  EXPECT_EQ(taken, 1u);
+  // the ring of each is looked up before its proofs are checked, and again for the signatures and when it gets into the pool
+  EXPECT_EQ(m_db->ring_members(), before + (tvc.size() + 2 * pool().size()) * RING_SIZE);
+}
+
+// A user of this node sends a payment, and later peers do. The first of them shows that it is public now: it is passed on like a new one
+TEST_F(payments_at_once, of_a_user_is_public_once_a_peer_has_it)
+{
+  const blobdata blob = tx_to_blob(m_payments[0]);
+  const crypto::hash id = get_transaction_hash(m_payments[0]);
+  tx_verification_context tvc{};
+  m_core.handle_incoming_tx(blob, tvc, false, false, false);
+  EXPECT_TRUE(tvc.m_added_to_pool);
+  EXPECT_TRUE(m_told.empty());
+  for (const bool is_first: {true, false})
+  {
+    tvc = {};
+    m_core.handle_incoming_tx(blob, tvc, false, true, false);
+    EXPECT_FALSE(tvc.m_added_to_pool);
+    EXPECT_FALSE(tvc.m_verifivation_failed);
+    EXPECT_EQ(tvc.m_should_be_relayed, is_first);
+    EXPECT_EQ(m_told[id], 1u);
+  }
+}
+
+// A user of this node sends a payment, and a peer has got it from another node that the user has sent it to
+TEST_F(payments_at_once, the_same_one_from_a_user_and_from_a_peer)
+{
+  const crypto::hash id = get_transaction_hash(m_payments[1]);
+  for (const bool user_first: {false, true})
+    for (const bool holds: {true, false})
+    {
+      SCOPED_TRACE(testing::Message() << user_first << holds);
+      m_told.clear();
+      const transaction tx = holds ? m_payments[1] : spoilt(m_payments[1]);
+      const auto tvc = hear_together(m_payments[0], {{tx, !user_first}, {tx, user_first}, {m_payments[2], true}});
+      expect_taken(tvc[0]);
+      expect_taken(tvc[3]);
+      const size_t user = user_first ? 1 : 2, peer = 3 - user;
+      EXPECT_EQ(tvc[user].m_verifivation_failed, !holds);
+      EXPECT_EQ(tvc[peer].m_verifivation_failed, !holds);
+      EXPECT_EQ(tvc[user].m_added_to_pool + tvc[peer].m_added_to_pool, holds ? 1 : 0);
+      // what a peer knows is passed on, whether the user's came first or not
+      EXPECT_EQ(tvc[peer].m_should_be_relayed, holds);
+      EXPECT_EQ(pool(), holds ? payments({0, 1, 2}) : payments({0, 2}));
+      EXPECT_EQ(m_told[id], holds ? 1u : 0u);
+      std::vector<blobdata> for_peers;
+      EXPECT_TRUE(m_core.get_txpool_complement({}, for_peers));
+      EXPECT_EQ(for_peers.size(), holds ? 3u : 2u);
+      go_back();
+    }
+}
+
+// Each of many peers sends all of them, the bad ones too, and so does a user of this node, each in an order of its own. And again,
+// when their proofs have been checked before
+TEST_F(payments_at_once, from_everywhere)
+{
+  constexpr size_t SENDERS = 8;
+  std::vector<transaction> txs = m_payments;
+  const size_t good = txs.size();
+  txs.push_back(spoilt(pay(COIN, m_miner.get_keys().m_account_address, {})));
+  txs.push_back(without_range_proof(pay(COIN, m_miner.get_keys().m_account_address, {})));
+  std::vector<blobdata> blobs;
+  for (const transaction &tx: txs)
+    blobs.push_back(tx_to_blob(tx));
+  for (size_t round = 0; round < 6; ++round)
+  {
+    SCOPED_TRACE(round);
+    m_told.clear();
+    std::vector<std::vector<tx_verification_context>> tvc(SENDERS, std::vector<tx_verification_context>(txs.size()));
+    std::vector<std::thread> senders;
+    std::promise<void> begin;
+    const std::shared_future<void> begins = begin.get_future().share();
+    for (size_t s = 0; s < SENDERS; ++s)
+      senders.emplace_back([&, s]() {
+        begins.wait();
+        for (size_t i = 0; i < txs.size(); ++i)
+        {
+          const size_t n = (i * (s % 2 ? 1 : 5) + s / 2 + round) % txs.size();
+          m_core.handle_incoming_tx(blobs[n], tvc[s][n], false, s != 0, false);
+        }
+      });
+    begin.set_value();
+    for (std::thread &t: senders)
+      t.join();
+    EXPECT_EQ(pool(), payments({0, 1, 2, 3}));
+    for (size_t n = 0; n < txs.size(); ++n)
+    {
+      SCOPED_TRACE(n);
+      size_t added = 0, failed = 0, passed_on = 0;
+      for (size_t s = 0; s < SENDERS; ++s)
+      {
+        const tx_verification_context &t = tvc[s][n];
+        added += t.m_added_to_pool;
+        failed += t.m_verifivation_failed;
+        passed_on += s && t.m_should_be_relayed;
+        EXPECT_FALSE(t.m_no_drop_offense);
+      }
+      const bool holds = n < good;
+      EXPECT_EQ(added, holds ? 1u : 0u);
+      EXPECT_EQ(passed_on, holds ? 1u : 0u);
+      EXPECT_EQ(m_told[get_transaction_hash(txs[n])], holds ? 1u : 0u);
+      if (holds)
+        EXPECT_EQ(failed, 0u);
+      else
+        EXPECT_GE(failed, 2u);      // (at least the user's, and one from a peer)
+    }
+    go_back();
+  }
+}
+
+// A block brings payments that come from peers too, before it, at the same time and after it
+TEST_F(payments_at_once, with_their_block)
+{
+  const block_complete_entry block = entry(m_ours[0]);
+  std::vector<blobdata> blobs;
+  for (const transaction &tx: m_payments)
+    blobs.push_back(tx_to_blob(tx));
+  for (size_t round = 0; round < 12; ++round)
+  {
+    SCOPED_TRACE(round);
+    std::vector<std::vector<tx_verification_context>> tvc(4, std::vector<tx_verification_context>(blobs.size()));
+    std::vector<std::thread> senders;
+    std::promise<void> begin;
+    const std::shared_future<void> begins = begin.get_future().share();
+    for (size_t s = 0; s < tvc.size(); ++s)
+      senders.emplace_back([&, s]() {
+        begins.wait();
+        for (size_t i = 0; i < blobs.size(); ++i)
+          m_core.handle_incoming_tx(blobs[(i + s) % blobs.size()], tvc[s][(i + s) % blobs.size()], false, true, false);
+      });
+    begin.set_value();
+    std::this_thread::sleep_for(std::chrono::milliseconds(4 * round));
+    EXPECT_EQ(announce(block), "");
+    for (std::thread &t: senders)
+      t.join();
+    EXPECT_EQ(m_core.get_tail_id(), id_of(block));
+    EXPECT_EQ(pool(), payments({2, 3}));
+    for (const auto &of_sender: tvc)
+      for (const tx_verification_context &t: of_sender)
+        EXPECT_FALSE(t.m_verifivation_failed);
+    go_back();
+  }
+}
+
+namespace
+{
+  // Blocks that hold more than a payment for free only after others that had claims: a free part of 3,000 bytes, one of 6,000 at
+  // the most, and it follows in 2 blocks upwards and in 8 downwards
+  class free_part: public payment_rings
+  {
+  protected:
+    static constexpr uint64_t LEAST = 3000, MOST = 6000, RISE = 2, FALL = 8, UNIT = 1000000;
+    free_part(): payment_rings(18, 300, 0, false) {}
+
+    virtual void change_rules(pos::config &c) override
+    {
+      c.claim_free_weight = LEAST;
+      c.claim_max_free_weight = MOST;
+      c.free_weight_rise_blocks = RISE;
+      c.free_weight_fall_blocks = FALL;
+    }
+    // (the tax of one slot is enough for the claim)
+    transaction claiming(uint8_t claim) { return pay(COIN, m_miner.get_keys().m_account_address, {}, false, 0, rct::RangeProofPaddedBulletproof, 1, claim); }
+    static uint64_t weight_of(const made &m)
+    {
+      uint64_t res = 0;
+      for (const blobdata &blob: m.txs)
+      {
+        transaction tx;
+        EXPECT_TRUE(parse_and_validate_tx_from_blob(blob, tx));
+        res += get_transaction_weight(tx, blob.size());
+      }
+      return res;
+    }
+    uint64_t rule() const
+    {
+      uint64_t free_weight = 0, step_weight = 0;
+      EXPECT_TRUE(m_chain.get_claim_rule(free_weight, step_weight));
+      return free_weight;
+    }
+    // another number in that block, which its proposer has signed
+    made saying(made m, uint64_t free_weight)
+    {
+      m.b.pos_free_weight = free_weight;
+      sign(m.b);
+      return m;
+    }
+  };
+}
+
+TEST_F(free_part, follows_the_blocks_and_goes_back_with_them)
+{
+  const uint64_t least = LEAST * UNIT;
+  ASSERT_EQ(m_chain.get_pos_free_weight(), least);
+  EXPECT_EQ(rule(), LEAST);
+  std::vector<made> blocks;
+  std::vector<uint64_t> free_weights{least};
+  // two blocks with a payment that has a claim behind one that has none, one with a single payment, and empty ones
+  for (size_t i = 0; i < 12; ++i)
+  {
+    SCOPED_TRACE(i);
+    std::vector<transaction> txs;
+    if (i < 3)
+      txs.push_back(claiming(0));
+    if (i < 2)
+      txs.push_back(claiming(4));
+    blocks.push_back(make_block(1 + i, txs));
+    const made &m = blocks.back();
+    const uint64_t held = weight_of(m) * UNIT, before = free_weights.back();
+    EXPECT_EQ(weight_of(m) > LEAST, i < 2);
+    uint64_t after = before;
+    if (held > before)
+      after += (held - before) / RISE;
+    after -= (before - least + FALL - 1) / FALL;
+    EXPECT_EQ(m.b.pos_free_weight, after);
+    if (i < 2)
+      EXPECT_GT(after, before);
+    else
+      EXPECT_LT(after, before);
+    ASSERT_EQ(give({entry(m)}), "");
+    ASSERT_EQ(m_core.get_tail_id(), get_block_hash(m.b));
+    EXPECT_EQ(m_chain.get_pos_free_weight(), after);
+    EXPECT_EQ(rule(), after / UNIT);
+    free_weights.push_back(after);
+  }
+  for (size_t i = blocks.size(); i-- > 0; )
+  {
+    m_chain.pop_blocks(1, false);
+    EXPECT_EQ(m_chain.get_pos_free_weight(), free_weights[i]);
+    EXPECT_EQ(rule(), free_weights[i] / UNIT);
+  }
+  go_back();
+}
+
+// A block that says another number than the one that follows from its transactions and the block before it holds nowhere
+TEST_F(free_part, is_what_the_rule_says)
+{
+  const made m = make_block(1, {claiming(0), claiming(4)});
+  const uint64_t right = m.b.pos_free_weight;
+  ASSERT_GT(right, LEAST * UNIT);
+  for (const uint64_t wrong: {right - 1, right + 1})
+  {
+    SCOPED_TRACE(wrong);
+    EXPECT_EQ(give({entry(saying(m, wrong))}), "a block does not hold");
+    EXPECT_EQ(m_chain.get_current_blockchain_height(), m_height);
+    EXPECT_EQ(m_chain.get_pos_free_weight(), LEAST * UNIT);
+    go_back();
+  }
+  EXPECT_EQ(give({entry(m)}), "");
+  EXPECT_EQ(m_core.get_tail_id(), get_block_hash(m.b));
+  // and after it one that says the same again, as if nothing had changed
+  const made next = make_block(2, {});
+  ASSERT_LT(next.b.pos_free_weight, right);
+  EXPECT_EQ(give({entry(saying(next, right))}), "a block does not hold");
+  EXPECT_EQ(give({entry(saying(next, LEAST * UNIT))}), "a block does not hold");
+  EXPECT_EQ(give({entry(next)}), "");
+  EXPECT_EQ(m_core.get_tail_id(), get_block_hash(next.b));
 }
 
 // The validators go over to a chain that is shorter. For a moment there was a block at a height at which there is none now, and the

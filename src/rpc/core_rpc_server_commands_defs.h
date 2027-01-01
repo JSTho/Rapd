@@ -2396,7 +2396,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       uint64_t pooled_votes;
       uint64_t pooled_exits;
       uint64_t pooled_proofs;
-      uint64_t own_validator_keys;      // keys that this node proposes and votes with
+      uint64_t own_validator_keys;      // keys that this node proposes and votes with (0 on a restricted port)
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(status)

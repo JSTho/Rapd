@@ -2455,7 +2455,9 @@ namespace cryptonote
     const network_type nettype = m_core.get_nettype();
     const Blockchain &bc = m_core.get_blockchain_storage();
     res = {};
-    res.own_validator_keys = m_core.get_pos_validator().key_count();
+    // (not for everyone to know: whoever finds the nodes that validate can try to keep them from it)
+    if (!(m_restricted && ctx))
+      res.own_validator_keys = m_core.get_pos_validator().key_count();
     // (first, without the state's lock: the pool takes its own and then the chain's)
     uint8_t advice = 0;
     const uint64_t block_txs_weight = bc.get_current_cumulative_block_weight_limit() > CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE ? bc.get_current_cumulative_block_weight_limit() - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE : 0;

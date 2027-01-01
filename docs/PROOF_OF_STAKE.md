@@ -473,8 +473,9 @@ when it is spent, to the mother wallet:
     have not rested does not raise it, nor does it keep it from sinking, however long it lasts.
     One from coins that have rested raises it slowly, and the faster it is to rise, the more they
     have to claim.
-  - 300 kB is about 125 payments a second, and 26 GB a day. It is the size up to which Monero's
-    blocks (one every two minutes) are free of a penalty.
+  - 300 kB is about 125 payments a second that spend one output each (2.4 kB), or about 90 that
+    spend two (3.2 kB), and 26 GB a day. It is the size up to which Monero's blocks (one every two
+    minutes) are free of a penalty.
   - A proposer goes through its pool, the most claim per byte first, and puts each transaction
     before those taken so far if they all still keep the rule; the block has the least claim per
     byte first. A pool orders its transactions by claim per byte, and refuses one that no block

@@ -177,7 +177,8 @@ Every block names the free part of the next one, and every node checks it.
 How many payments a block takes past its free part depends on the coins that pay: 10 to 100 Rapd
 that have rested for a day can claim places up to 100 to 130 kB past it. So when more people want
 to pay than fit in, a block holds 50 to 65 payments at first, and about 125 after one to two weeks
-of that.
+of that. These are payments that spend one output of a wallet (2.4 kB). One that has to combine two
+outputs takes 3.2 kB, so if all did that, a block would hold 38 to 47 at first and about 90 later.
 
 The tax grows with the amount and with the time since the coins last moved, so the coins that
 have rested longest go first, and a sender's rate is tied to what they hold. For example, a
@@ -191,9 +192,9 @@ so its transactions use the free part of a block only.
 ### Paying many people at once
 
 One transaction pays up to 13 receivers, and they share most of it: a payment to one takes about
-2.4 kB of a block, a payment to 13 takes 6.3 kB (6.8 kB to subaddresses). So whoever pays many, as
-an exchange or a payroll does, uses about a fifth of the space for each of them, and when blocks
-are full needs one claim for 13.
+2.4 kB of a block, a payment to 13 takes 6.3 kB (6.8 kB to subaddresses). Every further output that
+a transaction spends adds 0.9 kB. So whoever pays many, as an exchange or a payroll does, uses about
+a fifth of the space for each of them, and when blocks are full needs one claim for 13.
 
 - Command line wallet: `transfer <address> <amount> <address> <amount> ...`. With more than 13 it
   makes several transactions.

@@ -314,12 +314,10 @@ bool simple_wallet::handle_savings_command_line(const boost::program_options::va
       fail_msg_writer() << tr("the file of --haveno-password-file could not be read: ") << password_file;
       return false;
     }
-    // the password is the file's first line
-    const size_t end = content.find_first_of("\r\n");
-    if (end != std::string::npos)
-      content.erase(end);
-    m_haveno_password = epee::wipeable_string(content.data(), content.size());
-    memwipe(&content[0], content.size());
+    // the file's first line, or the line apiPassword= of a config file of Haveno's own (files.h)
+    m_haveno_password = savings::password_in_file(content);
+    if (!content.empty())
+      memwipe(&content[0], content.size());
     if (m_haveno_password.empty())
     {
       fail_msg_writer() << tr("the file of --haveno-password-file is empty: ") << password_file;

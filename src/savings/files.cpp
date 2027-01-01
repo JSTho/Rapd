@@ -28,6 +28,7 @@
 
 #include "files.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <boost/filesystem.hpp>
 
@@ -41,18 +42,32 @@
 
 namespace savings
 {
+  namespace
+  {
+    // A new file, open for writing, that only the user can read: what was at the path is removed, the file is made
+    // with those rights (O_EXCL: by this call and no other; O_NOFOLLOW: not through a link).
+    FILE *create_private(const std::string &path)
+    {
+#ifdef _WIN32
+      return fopen(path.c_str(), "wb");
+#else
+      if (unlink(path.c_str()) != 0 && errno != ENOENT)
+        return nullptr;
+      const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      if (fd < 0)
+        return nullptr;
+      FILE *f = fdopen(fd, "wb");
+      if (!f)
+        close(fd);
+      return f;
+#endif
+    }
+  }
+
   bool write_file_durably(const std::string &path, const std::string &content)
   {
     const std::string tmp = path + ".new";
-#ifdef _WIN32
-    FILE *f = fopen(tmp.c_str(), "wb");
-#else
-    // only the user reads it
-    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    FILE *f = fd < 0 ? nullptr : fdopen(fd, "wb");
-    if (fd >= 0 && !f)
-      close(fd);
-#endif
+    FILE *f = create_private(tmp);
     if (!f)
       return false;
     bool ok = content.empty() || fwrite(content.data(), 1, content.size(), f) == content.size();
@@ -86,6 +101,72 @@ namespace savings
     }
 #endif
     return true;
+  }
+
+  bool write_private_file(const std::string &path, const std::string &content)
+  {
+    FILE *f = create_private(path);
+    if (!f)
+      return false;
+    bool ok = content.empty() || fwrite(content.data(), 1, content.size(), f) == content.size();
+    ok = fclose(f) == 0 && ok;
+    if (!ok)
+    {
+      boost::system::error_code ec;
+      boost::filesystem::remove(path, ec);
+    }
+    return ok;
+  }
+
+  bool make_file_private(const std::string &path)
+  {
+#ifdef _WIN32
+    (void)path;
+    return true;
+#else
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+      return errno == ENOENT;
+    struct stat st;
+    bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+    if (ok && (st.st_mode & 077) != 0)
+      ok = fchmod(fd, st.st_mode & 0700) == 0;
+    close(fd);
+    return ok;
+#endif
+  }
+
+  epee::wipeable_string password_in_file(const std::string &content)
+  {
+    static const std::string key = "apiPassword=";
+    size_t start = 0, end = content.find_first_of("\r\n");
+    bool haveno_file = false;
+    for (size_t line = 0; line < content.size(); )
+    {
+      size_t line_end = content.find_first_of("\r\n", line);
+      if (line_end == std::string::npos)
+        line_end = content.size();
+      const size_t b = content.find_first_not_of(" \t", line);
+      if (b < line_end && content.compare(b, key.size(), key) == 0)
+      {
+        start = b + key.size();
+        end = line_end;
+        haveno_file = true;
+        break;
+      }
+      line = line_end + 1;
+    }
+    if (end == std::string::npos)
+      end = content.size();
+    if (haveno_file)
+      while (end > start && (content[end - 1] == ' ' || content[end - 1] == '\t'))
+        --end;
+    epee::wipeable_string password;
+    password.reserve(end - start);
+    for (size_t i = start; i < end; ++i)
+      if (!(haveno_file && content[i] == '\\' && i + 1 < end && content[i + 1] == ':'))
+        password.push_back(content[i]);
+    return password;
   }
 
   bool read_file(const std::string &path, std::string &content)

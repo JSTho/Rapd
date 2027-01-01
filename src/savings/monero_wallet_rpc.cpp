@@ -382,13 +382,14 @@ namespace savings
   {
   }
 
-  void monero_wallet_rpc_client::set_server(const std::string &host, uint16_t port, const std::string &user, const epee::wipeable_string &password)
+  void monero_wallet_rpc_client::set_server(const std::string &host, uint16_t port, const std::string &user, const epee::wipeable_string &password,
+      epee::net_utils::ssl_options_t ssl)
   {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::optional<epee::net_utils::http::login> login;
     if (!user.empty())
       login.emplace(user, password);
-    m_http.set_server(host, std::to_string(port), std::move(login), epee::net_utils::ssl_support_t::e_ssl_support_disabled);
+    m_http.set_server(host, std::to_string(port), std::move(login), std::move(ssl));
   }
 
   template<class t_request, class t_response>

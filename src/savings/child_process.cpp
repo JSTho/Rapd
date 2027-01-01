@@ -43,6 +43,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -198,6 +199,8 @@ namespace savings
     {
       // the child: only calls that are safe after a fork from a program with threads
       setsid(); // no terminal: Ctrl-C in the wallet is not for this program
+      // what the program writes (its log, which names the account's address, and its wallet files) only the user reads
+      umask(077);
 #ifdef __linux__
       prctl(PR_SET_PDEATHSIG, SIGTERM);
       if (getppid() != parent)

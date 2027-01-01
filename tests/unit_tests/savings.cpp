@@ -31,9 +31,15 @@
 
 #include "gtest/gtest.h"
 
+#include <chrono>
 #include <fstream>
 #include <set>
+#include <thread>
 #include <boost/filesystem.hpp>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
 
 extern "C"
 {
@@ -319,6 +325,134 @@ TEST(savings_files, durable_write)
   EXPECT_FALSE(savings::write_file_durably((dir / "none" / "file").string(), "x"));
   boost::filesystem::remove_all(dir);
 }
+
+TEST(savings_files, the_password_of_haveno)
+{
+  const auto pw = [](const std::string &content) { const epee::wipeable_string p = savings::password_in_file(content); return std::string(p.data(), p.size()); };
+  // a file whose first line is the password
+  EXPECT_EQ("secret", pw("secret"));
+  EXPECT_EQ("secret", pw("secret\nmore"));
+  EXPECT_EQ("secret", pw("secret\r\n"));
+  EXPECT_EQ(" with blanks ", pw(" with blanks \n"));
+  EXPECT_EQ("", pw(""));
+  EXPECT_EQ("", pw("\nsecret"));
+  // Haveno's own config file, read as Haveno reads it
+  EXPECT_EQ("0123abcd", pw("# the daemon's options\napiPort=9998\napiPassword=0123abcd\npasswordRequired=true\n"));
+  EXPECT_EQ("ab:cd=ef", pw("  apiPassword=ab\\:cd=ef \t\r\n"));
+  EXPECT_EQ("x", pw("first line\napiPassword=x"));
+  EXPECT_EQ("", pw("apiPort=9998\napiPassword=\n"));
+  // a line that only looks like it
+  EXPECT_EQ("#apiPassword=no", pw("#apiPassword=no\n"));
+  EXPECT_EQ("apiPasswordX=no", pw("apiPasswordX=no\n"));
+}
+
+#ifndef _WIN32
+namespace
+{
+  unsigned file_mode(const std::string &path)
+  {
+    struct stat st;
+    return lstat(path.c_str(), &st) == 0 ? (st.st_mode & 07777) : 01000000;
+  }
+  bool is_link(const std::string &path)
+  {
+    struct stat st;
+    return lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+  }
+  void put(const std::string &path, const std::string &content, unsigned mode)
+  {
+    { std::ofstream f(path, std::ios::binary | std::ios::trunc); f << content; }
+    chmod(path.c_str(), mode);
+  }
+}
+
+TEST(savings_files, private_files_are_private_from_their_first_moment)
+{
+  namespace fs = boost::filesystem;
+  const fs::path dir = fs::temp_directory_path() / fs::unique_path("rapidly-savings-%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directory(dir));
+  // whatever the umask says
+  const mode_t old_umask = umask(0);
+  const std::string path = (dir / "login").string(), target = (dir / "elsewhere").string();
+  std::string content;
+
+  ASSERT_TRUE(savings::write_private_file(path, "secret"));
+  EXPECT_EQ(0600u, file_mode(path));
+  ASSERT_TRUE(savings::read_file(path, content));
+  EXPECT_EQ("secret", content);
+  // a file that was there, readable by all: a new file takes its place
+  put(path, "old", 0644);
+  ASSERT_TRUE(savings::write_private_file(path, "new"));
+  EXPECT_EQ(0600u, file_mode(path));
+  ASSERT_TRUE(savings::read_file(path, content));
+  EXPECT_EQ("new", content);
+  // a link that somebody put there is not written through
+  put(target, "not yours", 0644);
+  fs::remove(path);
+  fs::create_symlink(target, path);
+  ASSERT_TRUE(savings::write_private_file(path, "mine"));
+  EXPECT_FALSE(is_link(path));
+  EXPECT_EQ(0600u, file_mode(path));
+  ASSERT_TRUE(savings::read_file(target, content));
+  EXPECT_EQ("not yours", content);
+  EXPECT_EQ(0644u, file_mode(target));
+  // nothing is written where there is no folder
+  EXPECT_FALSE(savings::write_private_file((dir / "none" / "file").string(), "x"));
+
+  // the same for the second file of a durable write
+  const std::string durable = (dir / "swaps").string();
+  put(durable + ".new", "left over", 0644);
+  ASSERT_TRUE(savings::write_file_durably(durable, "state"));
+  EXPECT_EQ(0600u, file_mode(durable));
+  fs::create_symlink(target, durable + ".new");
+  ASSERT_TRUE(savings::write_file_durably(durable, "state 2"));
+  EXPECT_EQ(0600u, file_mode(durable));
+  ASSERT_TRUE(savings::read_file(durable, content));
+  EXPECT_EQ("state 2", content);
+  ASSERT_TRUE(savings::read_file(target, content));
+  EXPECT_EQ("not yours", content);
+
+  // a file that is there is made private, a link is not followed, no file is no fault
+  const std::string log = (dir / "log").string();
+  put(log, "address", 0644);
+  EXPECT_TRUE(savings::make_file_private(log));
+  EXPECT_EQ(0600u, file_mode(log));
+  put(log, "address", 0640);
+  EXPECT_TRUE(savings::make_file_private(log));
+  EXPECT_EQ(0600u, file_mode(log));
+  EXPECT_TRUE(savings::make_file_private((dir / "none").string()));
+  const std::string link = (dir / "link").string();
+  fs::create_symlink(target, link);
+  EXPECT_FALSE(savings::make_file_private(link));
+  EXPECT_EQ(0644u, file_mode(target));
+
+  umask(old_umask);
+  fs::remove_all(dir);
+}
+
+TEST(savings_programs, what_a_started_program_writes_only_the_user_reads)
+{
+  namespace fs = boost::filesystem;
+  const fs::path dir = fs::temp_directory_path() / fs::unique_path("rapidly-savings-%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directory(dir));
+  const mode_t old_umask = umask(022);
+  const std::string out = (dir / "written").string(), mask = (dir / "umask").string(), log = (dir / "log").string();
+  savings::child_process child;
+  std::string err;
+  ASSERT_TRUE(child.start("/bin/sh", {"-c", "umask > '" + mask + "'; echo x > '" + out + "'"}, log, err)) << err;
+  for (int i = 0; i < 100 && child.running(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_FALSE(child.running());
+  EXPECT_EQ(0600u, file_mode(out));
+  EXPECT_EQ(0600u, file_mode(mask));
+  EXPECT_EQ(0600u, file_mode(log));
+  std::string content;
+  ASSERT_TRUE(savings::read_file(mask, content));
+  EXPECT_EQ("0077", content.substr(0, 4));
+  umask(old_umask);
+  fs::remove_all(dir);
+}
+#endif
 
 TEST(savings_wallet, files_and_defaults)
 {

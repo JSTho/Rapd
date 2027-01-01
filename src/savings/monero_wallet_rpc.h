@@ -92,8 +92,10 @@ namespace savings
   {
   public:
     monero_wallet_rpc_client();
-    // Where the program listens and its login. Nothing is sent yet.
-    void set_server(const std::string &host, uint16_t port, const std::string &user, const epee::wipeable_string &password);
+    // Where the program listens and its login, and how it is reached: with ssl, over TLS, and only if the program
+    // shows the certificate that the options name (see savings_wallet::start). Nothing is sent yet.
+    void set_server(const std::string &host, uint16_t port, const std::string &user, const epee::wipeable_string &password,
+        epee::net_utils::ssl_options_t ssl = epee::net_utils::ssl_support_t::e_ssl_support_disabled);
 
     // Every call throws rpc_error.
     uint32_t get_version();

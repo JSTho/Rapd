@@ -30,10 +30,20 @@
 
 #include <chrono>
 #include <fstream>
+#include <memory>
 #include <thread>
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/filesystem.hpp>
+#include <openssl/bio.h>
+#include <openssl/ec.h>
+#include <openssl/evp.h>
+#include <openssl/obj_mac.h>
+#include <openssl/opensslv.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
 
 #include "crypto/crypto.h"
+#include "files.h"
 #include "misc_log_ex.h"
 #include "string_tools.h"
 
@@ -68,25 +78,71 @@ namespace savings
       return epee::string_tools::buff_to_hex_nodelimer(raw);
     }
 
-    // A file that only the user can read, with this content. The login of the Monero wallet program goes to the
-    // program this way and not on its command line, which every user of the computer can read.
-    bool write_private_file(const boost::filesystem::path &path, const std::string &content)
+    std::string bio_text(BIO *bio)
     {
-      namespace fs = boost::filesystem;
-      boost::system::error_code ec;
-      fs::remove(path, ec);
+      char *data = nullptr;
+      const long size = BIO_get_mem_data(bio, &data);
+      return size > 0 && data ? std::string(data, static_cast<size_t>(size)) : std::string();
+    }
+
+    // A key and a certificate of its own for one start of Monero's wallet program, and the certificate's SHA-256.
+    // The program shows the certificate, and the client speaks only to a program that shows it (TLS with the
+    // certificate pinned): another user of the computer who takes the program's port first learns nothing, not the
+    // keys that make the account, not the password of its file, not the login. P-256, made anew each time.
+    bool make_tls_identity(std::string &key_pem, std::string &cert_pem, std::vector<uint8_t> &sha256)
+    {
+      std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> pkey(nullptr, &EVP_PKEY_free);
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+      pkey.reset(EVP_EC_gen("P-256"));
+#else
       {
-        std::ofstream create(path.string(), std::ios::binary | std::ios::trunc);
-        if (!create)
-          return false;
+        EC_KEY *ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+        if (ec)
+        {
+          EC_KEY_set_asn1_flag(ec, OPENSSL_EC_NAMED_CURVE);
+          pkey.reset(EVP_PKEY_new());
+          if (!EC_KEY_generate_key(ec) || !pkey || EVP_PKEY_assign_EC_KEY(pkey.get(), ec) != 1)
+          {
+            EC_KEY_free(ec);
+            pkey.reset();
+          }
+        }
       }
-      fs::permissions(path, fs::owner_read | fs::owner_write, ec);
-      if (ec)
+#endif
+      if (!pkey)
         return false;
-      std::ofstream out(path.string(), std::ios::binary | std::ios::trunc);
-      out << content;
-      out.close();
-      return out.good();
+      std::unique_ptr<X509, decltype(&X509_free)> cert(X509_new(), &X509_free);
+      if (!cert)
+        return false;
+      std::vector<unsigned char> serial(16);
+      crypto::rand(serial.size(), serial.data());
+      serial[0] &= 0x7f;
+      std::unique_ptr<BIGNUM, decltype(&BN_free)> serial_bn(BN_bin2bn(serial.data(), serial.size(), nullptr), &BN_free);
+      X509_NAME *name = X509_get_subject_name(cert.get());
+      if (!serial_bn || !BN_to_ASN1_INTEGER(serial_bn.get(), X509_get_serialNumber(cert.get()))
+          || X509_set_version(cert.get(), 2) != 1
+          || !X509_gmtime_adj(X509_get_notBefore(cert.get()), -3600)
+          || !X509_gmtime_adj(X509_get_notAfter(cert.get()), 3600L * 24 * 3650)
+          || !name || X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0) != 1
+          || X509_set_issuer_name(cert.get(), name) != 1
+          || X509_set_pubkey(cert.get(), pkey.get()) != 1
+          || X509_sign(cert.get(), pkey.get(), EVP_sha256()) == 0)
+        return false;
+      std::unique_ptr<BIO, decltype(&BIO_free)> key_bio(BIO_new(BIO_s_mem()), &BIO_free), cert_bio(BIO_new(BIO_s_mem()), &BIO_free);
+      if (!key_bio || !cert_bio
+          || PEM_write_bio_PrivateKey(key_bio.get(), pkey.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1
+          || PEM_write_bio_X509(cert_bio.get(), cert.get()) != 1)
+        return false;
+      key_pem = bio_text(key_bio.get());
+      cert_pem = bio_text(cert_bio.get());
+      // the memory BIO's copy of the key
+      BIO_reset(key_bio.get());
+      unsigned char digest[EVP_MAX_MD_SIZE];
+      unsigned int size = 0;
+      if (key_pem.empty() || cert_pem.empty() || !X509_digest(cert.get(), EVP_sha256(), digest, &size) || size != 32)
+        return false;
+      sha256.assign(digest, digest + size);
+      return true;
     }
   }
 
@@ -196,10 +252,54 @@ namespace savings
     const std::string user = "rapidly";
     const std::string login_password = random_hex(32);
 
+    // What the program writes is the user's alone: the umask of the program (child_process) makes new files so,
+    // and files that an older version left readable by others are made so here. Its log names the account's address.
+    for (const std::string &file : {name, name + ".keys", name + ".address.txt", name + ".log"})
+      make_file_private((dir / file).string());
+    {
+      boost::system::error_code ec;
+      for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+      {
+        // the logs that were set aside when they grew large: <name>.log-<time>
+        const std::string f = it->path().filename().string();
+        if (f.compare(0, name.size() + 5, name + ".log-") == 0)
+          make_file_private(it->path().string());
+      }
+    }
+
+    // TLS with a certificate made for this start: the client speaks only to the program that was given it
+    const fs::path key_file = dir / (name + ".tls-key"), cert_file = dir / (name + ".tls-cert");
+    std::vector<uint8_t> fingerprint;
+    {
+      std::string key_pem, cert_pem;
+      const bool made = make_tls_identity(key_pem, cert_pem, fingerprint);
+      const bool written = made && write_private_file(key_file.string(), key_pem) && write_private_file(cert_file.string(), cert_pem);
+      if (!key_pem.empty())
+        memwipe(&key_pem[0], key_pem.size());
+      if (!written)
+      {
+        boost::system::error_code ec;
+        fs::remove(key_file, ec);
+        fs::remove(cert_file, ec);
+        err = made ? "could not write " + key_file.string() : "could not make a certificate for the link to Monero's wallet program";
+        return false;
+      }
+    }
+    // the key and the certificate are read by both sides when they start: then they go
+    const auto remove_tls_files = [&key_file, &cert_file]()
+    {
+      boost::system::error_code ec;
+      fs::remove(key_file, ec);
+      fs::remove(cert_file, ec);
+    };
+
     std::string options;
     options += "rpc-bind-ip=127.0.0.1\n";
     options += "rpc-bind-port=" + std::to_string(port) + "\n";
     options += "rpc-login=" + user + ":" + login_password + "\n";
+    options += "rpc-ssl=enabled\n";
+    options += "rpc-ssl-private-key=" + key_file.string() + "\n";
+    options += "rpc-ssl-certificate=" + cert_file.string() + "\n";
     options += "wallet-dir=" + dir.string() + "\n";
     options += "log-file=" + (dir / (name + ".log")).string() + "\n";
     options += "non-interactive=1\n";
@@ -219,16 +319,31 @@ namespace savings
       std::ifstream extra(m_config.extra_config_file);
       if (!extra)
       {
+        remove_tls_files();
         err = "could not read " + m_config.extra_config_file;
         return false;
       }
       std::string line;
       while (std::getline(extra, line))
+      {
+        // how the program is reached is the wallet's: not on another address, not without the login or TLS
+        std::string key = line.substr(0, line.find('='));
+        boost::algorithm::trim(key);
+        if (key.compare(0, 4, "rpc-") == 0 || key == "disable-rpc-login" || key == "confirm-external-bind")
+        {
+          remove_tls_files();
+          err = "the option " + key + " in " + m_config.extra_config_file + " is the wallet's own: it sets how Monero's wallet program is reached";
+          return false;
+        }
         options += line + "\n";
+      }
     }
+    // The login of the Monero wallet program goes to it in a file that only the user can read (files.h), and not on
+    // its command line, which every user of the computer can read.
     const fs::path options_file = dir / (name + ".options");
-    if (!write_private_file(options_file, options))
+    if (!write_private_file(options_file.string(), options))
     {
+      remove_tls_files();
       err = "could not write " + options_file.string();
       return false;
     }
@@ -237,10 +352,27 @@ namespace savings
     std::string start_err;
     const bool child_ok = m_child.start(program, {"--config-file", options_file.string()}, std::string(), start_err);
     m_rpc.reset(new monero_wallet_rpc_client());
-    m_rpc->set_server("127.0.0.1", port, user, epee::wipeable_string(login_password.data(), login_password.size()));
-    bool ok = child_ok && wait_until_ready(start_err);
+    bool ok = child_ok;
+    if (ok)
+    {
+      try
+      {
+        // pinned: the program's certificate and no other. The client shows the same one (else it would make a key of
+        // its own at every start); the program asks none.
+        epee::net_utils::ssl_options_t ssl({fingerprint}, std::string());
+        ssl.auth = epee::net_utils::ssl_authentication_t{key_file.string(), cert_file.string()};
+        m_rpc->set_server("127.0.0.1", port, user, epee::wipeable_string(login_password.data(), login_password.size()), std::move(ssl));
+      }
+      catch (const std::exception &e)
+      {
+        start_err = std::string("the link to Monero's wallet program could not be set up: ") + e.what();
+        ok = false;
+      }
+    }
+    ok = ok && wait_until_ready(start_err);
     boost::system::error_code ec;
     fs::remove(options_file, ec);
+    remove_tls_files();
     if (!ok)
     {
       m_child.stop(5);

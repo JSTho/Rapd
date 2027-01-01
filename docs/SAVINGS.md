@@ -118,13 +118,20 @@ The files are beside the wallet's own:
 | File | |
 |---|---|
 | `<wallet>.savings`, `<wallet>.savings.keys` | the Monero wallet, encrypted with a password that is made from the Rapidly wallet's spend key |
-| `<wallet>.savings.log` | the log of `monero-wallet-rpc` |
+| `<wallet>.savings.log` | the log of `monero-wallet-rpc`; it names the savings address |
 | `<wallet>.swaps` | the wallet's swaps, encrypted as the wallet's own data is |
+
+Only you can read these files: `monero-wallet-rpc` runs with a umask that makes every file it
+writes so, and files that an older version left readable by others are made so at the start.
 
 `monero-wallet-rpc` listens on this computer only, on a port that is free, with a login that the
 wallet makes anew at each start and hands over in a file that only you can read and that is
-deleted once the program runs. `--monero-wallet-rpc-config <file>` gives it more options, one
-`name=value` a line, such as `proxy=127.0.0.1:9050` for Tor or `daemon-login=user:password`.
+deleted once the program runs. The wallet speaks to it over TLS, with a key and a certificate that
+it also makes anew at each start and hands over the same way, and only if the program shows that
+certificate. So another user of the computer who takes the port first learns nothing: not the
+keys that make the account, not the password of its file, not the login. `--monero-wallet-rpc-config <file>`
+gives it more options, one `name=value` a line, such as `proxy=127.0.0.1:9050` for Tor or
+`daemon-login=user:password`; the `rpc-` options are the wallet's and cannot be given there.
 
 ### Addresses that look alike
 
@@ -329,16 +336,22 @@ file to add and the steps.
 
 ### The daemon
 
-Each wallet needs a Haveno daemon of its own on the same computer:
+Each wallet needs a Haveno daemon of its own on the same computer. Its API password goes in a
+file that only you can read, never on the command line, where every user of the computer can read
+it. The daemon and the wallet read the same file:
 
 ```
+umask 077
+openssl rand -hex 32 | sed 's/^/apiPassword=/' > ~/haveno-api.properties
 ./haveno-daemon --baseCurrencyNetwork=XMR_MAINNET --appName=<the network's name> \
-    --apiPort=9998 --apiPassword=<a long random password> --passwordRequired=true
+    --apiPort=9998 --passwordRequired=true --configFile=$HOME/haveno-api.properties
+./rapidly-wallet-cli --wallet-file <wallet> --haveno-password-file ~/haveno-api.properties
 ```
 
-- `--apiPassword` protects the daemon's API. Whoever has it can spend the swap wallet. Give it to
-  the wallet in a file that only you can read, `--haveno-password-file <file>`, or in the
-  environment variable `RAPIDLY_HAVENO_PASSWORD`.
+- `apiPassword` protects the daemon's API. Whoever has it can spend the swap wallet. The daemon
+  reads it from the file that `--configFile` names (with its full path), the wallet from the
+  file that `--haveno-password-file` names: its line `apiPassword=`, or else its first line. The
+  environment variable `RAPIDLY_HAVENO_PASSWORD` works for the wallet as well.
 - `--passwordRequired=true` makes the daemon wait for its account instead of making one itself.
   The wallet then makes it, with a password and a swap wallet that both come from the Rapidly
   wallet's keys, and opens it at each later start.
@@ -356,7 +369,7 @@ The wallet reaches the daemon at `127.0.0.1:9998` unless `--haveno-address` says
 | `--monero-daemon-address <host>:<port>` | the Monero node (default: `127.0.0.1` with Monero's port for the network) |
 | `--monero-wallet-rpc-config <file>` | more options for Monero's wallet program, one `name=value` a line |
 | `--haveno-address <host>:<port>` | the Haveno daemon's API (default `127.0.0.1:9998`) |
-| `--haveno-password-file <file>` | a file whose first line is the API password (or set `RAPIDLY_HAVENO_PASSWORD`) |
+| `--haveno-password-file <file>` | a file with the API password: Haveno's own config file with its line `apiPassword=`, or a file whose first line is the password (or set `RAPIDLY_HAVENO_PASSWORD`) |
 | `--haveno-allow-remote` | accept a Haveno daemon on another computer |
 | `--swap-confirmations <n>` | before proof of stake: how deep a Rapd payment must be to count as received (default 10) |
 | `--swap-keep-xmr <amount>` | Monero that stays in the swap wallet after a swap (default: none) |

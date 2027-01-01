@@ -30,6 +30,8 @@
 
 #include <string>
 
+#include "wipeable_string.h"
+
 namespace savings
 {
   // Writes a file so that it is either the old or the new content after a crash: to a second file, forced to
@@ -37,4 +39,15 @@ namespace savings
   bool write_file_durably(const std::string &path, const std::string &content);
   // False if the file is not there or cannot be read.
   bool read_file(const std::string &path, std::string &content);
+  // Writes a new file that only the user can read, with this content. Whatever was at the path is removed first, and
+  // the file is made with those rights from its first moment, not through a link that somebody put in its place.
+  // False if it could not be written (then nothing is left there).
+  bool write_private_file(const std::string &path, const std::string &content);
+  // A file that is there already is made readable by the user alone (a link is not followed). True if it is so now,
+  // or if there is no such file.
+  bool make_file_private(const std::string &path);
+  // The password in the content of a password file: its first line, or, in a config file of Haveno's own, what its
+  // line apiPassword= says, read as Haveno reads it (the line without the blanks around it, "\:" for ":"). Then the
+  // Haveno daemon (--configFile) and the wallet read the same file, and the password is on no command line.
+  epee::wipeable_string password_in_file(const std::string &content);
 }

@@ -78,6 +78,7 @@ set(unit_tests_sources
   output_distribution.cpp
   parse_amount.cpp
   pos.cpp
+  pos_keys.cpp
   pos_chain.cpp
   pos_tx.cpp
   pos_validator.cpp

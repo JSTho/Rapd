@@ -67,10 +67,10 @@
 #include "cryptonote_protocol/cryptonote_protocol_defs.h"
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
 #include "p2p/net_node.h"
-#include "pos/bls.h"
 #include "pos/pos_config.h"
 #include "pos/pos_state.h"
 #include "pos/pos_tax.h"
+#include "pos_test_keys.h"
 #include "rpc/core_rpc_server.h"
 #include "rpc/daemon_handler.h"
 #include "scope_guard.h"
@@ -810,7 +810,7 @@ namespace
     static const uint64_t DEPOSITS_HEIGHT = CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW + RING_SIZE + 1;
 
     pos::config m_config;
-    std::vector<std::pair<pos::bls_public_key, pos::bls_secret_key>> m_keys;
+    std::vector<pos::validator_secret_key> m_keys;
     const uint64_t m_slot;                    // the one that it is now
     const uint64_t m_seconds_per_slot;
     const uint64_t m_tax_window_slots;        // 0: as pos::test_config() has it
@@ -827,7 +827,7 @@ namespace
 
     virtual void SetUp() override
     {
-      m_config = pos::test_config();
+      m_config = pos_test::small_keys(pos::test_config());
       m_config.deposit_start_height = DEPOSITS_HEIGHT;
       m_config.min_genesis_active_validator_count = VALIDATORS;
       m_config.seconds_per_slot = m_seconds_per_slot;
@@ -890,17 +890,47 @@ namespace
       return m;
     }
 
-    // with this, validator i begins
+    // with this, a validator begins
     transaction deposit(size_t i)
     {
       const crypto::hash seed = crypto::cn_fast_hash(&i, sizeof(i));
       m_keys.emplace_back();
-      EXPECT_TRUE(pos::bls::derive_secret_key((const unsigned char*)seed.data, sizeof(seed.data), m_keys[i].second));
-      EXPECT_TRUE(pos::bls::secret_key_to_public_key(m_keys[i].second, m_keys[i].first));
+      static_assert(sizeof(seed.data) == sizeof(m_keys[i].data), "a secret key is a hash here");
+      memcpy(m_keys[i].data, seed.data, sizeof(seed.data));
       const account_public_address &owner = m_miner.get_keys().m_account_address;
       std::vector<uint8_t> extra;
-      EXPECT_TRUE(make_pos_deposit_extra(m_keys[i].second, pos::withdrawal_address{owner.m_spend_public_key, owner.m_view_public_key}, m_config, extra));
+      EXPECT_TRUE(make_pos_deposit_extra(*pos_test::long_term_key(m_keys[i], m_config), pos::withdrawal_address{owner.m_spend_public_key, owner.m_view_public_key}, m_config, extra));
       return pay(m_config.min_activation_balance, get_pos_stake_address(), extra);
+    }
+
+    // (the validators are not in the order of m_keys: a block's transactions have an order of their own)
+    const pos::validator_secret_key &secret_of(const pos_chain &p, uint64_t validator) const
+    {
+      std::string err;
+      const std::shared_ptr<const pos::state> state = p.get_state_at_slot(p.anchor().id, 0, err);
+      for (const pos::validator_secret_key &key: m_keys)
+        if (state && pos_test::long_term_key(key, m_config)->public_key() == state->validators().at(validator).pubkey)
+          return key;
+      throw std::runtime_error("no key of this validator: " + err);
+    }
+    // the one-time keys of a validator for an epoch. (When proof of stake starts is a question of the clock here, and so is when a new period begins.)
+    std::shared_ptr<const pos::period_keys> keys_of(const pos_chain &p, uint64_t validator, uint64_t epoch) const
+    {
+      return pos_test::keys_of_epoch(secret_of(p, validator), p.anchor().genesis_time, epoch, m_config);
+    }
+    std::shared_ptr<const pos::period_keys> keys_of(uint64_t validator, uint64_t epoch) const
+    {
+      return m_chain.with_pos([&](const pos_chain &p) { return keys_of(p, validator, epoch); });
+    }
+    // the validators announce their keys, as soon as they can
+    void announce_keys()
+    {
+      const uint64_t epoch = m_chain.with_pos([](const pos_chain &p) { return p.fork_choice()->current_epoch(); });
+      for (size_t i = 0; i < m_keys.size(); ++i)
+      {
+        for (const uint64_t of_epoch: {epoch, epoch + (UINT64_C(1) << m_config.vote_tree_height)})
+          EXPECT_NE(m_chain.add_pos_key_announcement(pos_test::announcement(i, *keys_of(i, of_epoch)), m_err), pos_chain::message_result::invalid) << m_err;
+      }
     }
 
     // the block that a validator makes for this slot on the chain as it is now, with these transactions
@@ -908,11 +938,13 @@ namespace
     {
       made m;
       take(txs);
-      for (const auto &key: m_keys)
+      announce_keys();
+      for (size_t i = 0; i < m_keys.size(); ++i)
       {
-        if (!m_chain.create_pos_block(key.second, slot, true, m.b, m.txs, m_err))
+        const std::shared_ptr<const pos::period_keys> keys = keys_of(i, m_config.epoch_at_slot(slot));
+        if (!m_chain.create_pos_block(*keys, slot, true, m.b, m.txs, m_err))
           continue;
-        EXPECT_TRUE(m_chain.with_pos([&](const pos_chain &p) { return p.sign_block(m.b, get_block_hash(m.b), key.second, m.b.pos_signature); }));
+        EXPECT_TRUE(m_chain.with_pos([&](const pos_chain &p) { return p.sign_block(m.b, get_block_hash(m.b), *keys, m.b.pos_signature); }));
         EXPECT_EQ(m.txs.size(), txs.size());
         EXPECT_TRUE(m_chain.flush_txes_from_pool(m.b.tx_hashes));
         return m;
@@ -925,7 +957,7 @@ namespace
     {
       pos::single_attestation vote;
       crypto::hash signing_root;
-      pos::bls_public_key pubkey;
+      uint64_t genesis_time = 0;
       EXPECT_TRUE(m_chain.with_pos([&](const pos_chain &p) {
         if (!p.make_attestation_data(slot, vote.data, m_err))
           return false;
@@ -934,16 +966,12 @@ namespace
         if (!state || !pos::get_beacon_committee(*state, slot, p.config(), committee) || committee.size() != 1)
           return false;
         vote.attester_index = committee[0];
-        pubkey = state->validators()[committee[0]].pubkey;
+        genesis_time = p.anchor().genesis_time;
         signing_root = pos::attestation_signing_root(vote.data, p.config(), p.anchor().id);
         return true;
       })) << m_err;
-      for (const auto &key: m_keys)
-      {
-        if (key.first != pubkey)
-          continue;
-        EXPECT_TRUE(pos::bls::sign(key.second, signing_root, vote.signature));
-      }
+      const uint64_t epoch = vote.data.target.epoch;
+      EXPECT_TRUE(keys_of(vote.attester_index, epoch)->sign_vote(genesis_time, epoch, signing_root, vote.signature));
       blobdata blob;
       EXPECT_TRUE(t_serializable_object_to_blob(vote, blob));
       return blob;
@@ -1062,11 +1090,8 @@ namespace
     {
       b.invalidate_hashes();
       EXPECT_TRUE(m_chain.with_pos([&](const pos_chain &p) {
-        const std::shared_ptr<const pos::state> state = p.get_state_at_slot(b.prev_id, b.pos_slot, m_err);
-        for (const auto &key: m_keys)
-          if (state && key.first == state->validators()[b.pos_proposer_index].pubkey)
-            return p.sign_block(b, get_block_hash(b), key.second, b.pos_signature);
-        return false;
+        const uint64_t epoch = m_config.epoch_at_slot(b.pos_slot);
+        return p.sign_block(b, get_block_hash(b), *keys_of(p, b.pos_proposer_index, epoch), b.pos_signature);
       })) << m_err;
     }
     // the same block with this payment in the place of its first one (which no honest proposer would make if the payment does not hold)

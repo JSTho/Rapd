@@ -46,6 +46,7 @@
 #include "gtest/gtest.h"
 #include "cryptonote_core/pos_validator.h"
 #include "pos/pos_state.h"
+#include "pos_test_keys.h"
 #include "string_tools.h"
 
 namespace
@@ -76,17 +77,21 @@ namespace
     }
   };
 
-  pos::bls_public_key test_key(uint64_t n)
+  typedef cryptonote::pos_validator::file_key file_key;
+
+  // (the smallest keys: nothing here depends on how large they are)
+  const pos::config &rules()
   {
-    const crypto::hash seed = pos::sha256("rapd unit test protection key:" + std::to_string(n));
-    pos::bls_secret_key sk;
-    pos::bls_public_key pk;
-    if (!pos::bls::derive_secret_key((const unsigned char*)seed.data, sizeof(seed.data), sk) || !pos::bls::secret_key_to_public_key(sk, pk))
-      throw std::runtime_error("key derivation failed");
-    return pk;
+    static const pos::config c = pos_test::small_keys(pos::test_config());
+    return c;
   }
 
-  std::string hex(const pos::bls_public_key &pk)
+  pos::validator_public_key test_key(uint64_t n)
+  {
+    return pos_test::long_term_key(pos_test::secret_key(n, "protection key"), rules())->public_key();
+  }
+
+  std::string hex(const pos::validator_public_key &pk)
   {
     return epee::string_tools::pod_to_hex(pk);
   }
@@ -289,18 +294,72 @@ TEST(pos_validator, protection_file_lines_for_one_key_are_taken_together)
   ASSERT_TRUE(same(read[0], make_record(1, true, 10, true, 3, 7)));
 }
 
+TEST(pos_validator, a_line_of_a_key_file)
+{
+  const pos::validator_secret_key secret = pos_test::secret_key(3);
+  const pos::validator_public_key pubkey = pos_test::long_term_key(secret, rules())->public_key();
+  const std::string s = cryptonote::pos_validator::key_to_hex(secret), p = hex(pubkey);
+  ASSERT_EQ(s.size(), 64u);
+  ASSERT_EQ(p.size(), 96u);
+  const auto is_secret = [&](const file_key &k) { return memcmp(k.secret.data, secret.data, sizeof(secret.data)) == 0; };
+  file_key key;
+  // the secret key alone
+  ASSERT_TRUE(cryptonote::pos_validator::parse_key_line(s, key));
+  ASSERT_TRUE(is_secret(key));
+  ASSERT_FALSE(key.has_pubkey);
+  // with the public key behind it
+  std::string upper = s;
+  for (char &ch: upper)
+    ch = (char)toupper(ch);
+  for (const std::string &line: {s + " " + p, s + "\t" + p, s + "  \t " + p, upper + " " + p})
+  {
+    key = file_key();
+    ASSERT_TRUE(cryptonote::pos_validator::parse_key_line(line, key)) << line;
+    ASSERT_TRUE(is_secret(key));
+    ASSERT_TRUE(key.has_pubkey);
+    ASSERT_EQ(key.pubkey, pubkey);
+  }
+  for (const std::string &bad: {std::string(), s.substr(1), s.substr(0, 63), s + "0", s + p, s + " " + p.substr(1), s + " " + p + "0", s + " " + p + " " + p, s + " ", s + " " + s,
+      " " + s, p, p + " " + s, "x" + s.substr(1), s + " x" + p.substr(1), s + " # mine", std::string(64, '0'), std::string(64, '0') + " " + p, "0x" + s})
+    ASSERT_FALSE(cryptonote::pos_validator::parse_key_line(bad, key)) << bad;
+}
+
+// The public key in the file says which network the line was made for.
+TEST(pos_validator, a_key_is_for_one_network)
+{
+  const pos::validator_secret_key secret = pos_test::secret_key(3);
+  file_key key;
+  std::string err;
+  ASSERT_TRUE(cryptonote::pos_validator::parse_key_line(cryptonote::pos_validator::key_to_hex(secret), key));
+  const std::shared_ptr<const pos::long_term_key> made = cryptonote::pos_validator::make_long_term_key(key, rules(), err);
+  ASSERT_TRUE(made != nullptr) << err;
+  ASSERT_TRUE(made->tree().made());
+  // (made by several threads, it is the same)
+  ASSERT_EQ(made->public_key(), pos_test::long_term_key(secret, rules())->public_key());
+  const std::string line = cryptonote::pos_validator::key_to_hex(secret) + " " + hex(made->public_key());
+  ASSERT_TRUE(cryptonote::pos_validator::parse_key_line(line, key));
+  ASSERT_TRUE(cryptonote::pos_validator::make_long_term_key(key, rules(), err) != nullptr) << err;
+  pos::config other = rules();
+  other.network_id[3] ^= 1;
+  ASSERT_TRUE(cryptonote::pos_validator::make_long_term_key(key, other, err) == nullptr);
+  ASSERT_NE(err.find(hex(made->public_key())), std::string::npos) << err;
+  // and the message says what the key is there
+  ASSERT_NE(err.find(hex(pos::get_public_key(secret, other))), std::string::npos) << err;
+}
+
 TEST(pos_validator, a_key_that_is_added_leaves_the_others_in_the_file)
 {
   temp_file file;
-  std::vector<pos::bls_secret_key> added, read;
-  std::vector<pos::bls_public_key> pubkeys;
+  std::vector<pos::validator_secret_key> added;
+  std::vector<pos::validator_public_key> pubkeys;
+  std::vector<file_key> read;
   std::string err;
   // (as many as take more room than one read of the file gets)
   for (size_t i = 0; i < 70; ++i)
   {
-    pos::bls_secret_key key;
-    pos::bls_public_key pubkey;
-    ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+    pos::validator_secret_key key;
+    pos::validator_public_key pubkey;
+    ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), rules(), key, pubkey, err)) << err;
     added.push_back(key);
     pubkeys.push_back(pubkey);
   }
@@ -308,31 +367,50 @@ TEST(pos_validator, a_key_that_is_added_leaves_the_others_in_the_file)
   ASSERT_EQ(read.size(), added.size());
   for (size_t i = 0; i < added.size(); ++i)
   {
-    pos::bls_public_key pubkey;
-    ASSERT_TRUE(pos::bls::secret_key_to_public_key(read[i], pubkey));
-    ASSERT_TRUE(pubkey == pubkeys[i]) << i;
+    ASSERT_EQ(memcmp(read[i].secret.data, added[i].data, sizeof(added[i].data)), 0) << i;
+    ASSERT_TRUE(read[i].has_pubkey) << i;
+    ASSERT_TRUE(read[i].pubkey == pubkeys[i]) << i;
+    ASSERT_TRUE(pos::get_public_key(read[i].secret, rules()) == pubkeys[i]) << i;
   }
+  // the form of the file: a comment line, then the two keys of each validator
+  const auto text_of = [&]() {
+    std::ifstream in(file.name(), std::ios::binary);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+  };
+  std::string expected = "# Rapd validator keys, one validator per line: the secret key, the public key. Whoever reads this file can get the validators slashed.\n";
+  for (size_t i = 0; i < added.size(); ++i)
+    expected += cryptonote::pos_validator::key_to_hex(added[i]) + " " + hex(pubkeys[i]) + "\n";
+  ASSERT_EQ(text_of(), expected);
 
-  // a file that somebody has written: a remark, an empty line, no end of line after the last key
-  const std::string first = cryptonote::pos_validator::key_to_hex(added[0]), second = cryptonote::pos_validator::key_to_hex(added[1]);
+  // a file that somebody has written: a remark, an empty line, a secret key alone, no end of line after the last key
+  const std::string first = cryptonote::pos_validator::key_to_hex(added[0]), second = cryptonote::pos_validator::key_to_hex(added[1]) + " " + hex(pubkeys[1]);
   file.write("# mine\n\n" + first + "\r\n" + second);
-  pos::bls_secret_key key;
-  pos::bls_public_key pubkey;
-  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
-  std::ifstream in(file.name(), std::ios::binary);
-  std::stringstream text;
-  text << in.rdbuf();
-  ASSERT_EQ(text.str(), "# mine\n\n" + first + "\r\n" + second + "\n" + cryptonote::pos_validator::key_to_hex(key) + "\n");
+  pos::validator_secret_key key;
+  pos::validator_public_key pubkey;
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), rules(), key, pubkey, err)) << err;
+  ASSERT_EQ(text_of(), "# mine\n\n" + first + "\r\n" + second + "\n" + cryptonote::pos_validator::key_to_hex(key) + " " + hex(pubkey) + "\n");
   ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
   ASSERT_EQ(read.size(), 3u);
+  ASSERT_FALSE(read[0].has_pubkey);
+  ASSERT_TRUE(read[1].has_pubkey);
+  ASSERT_TRUE(read[2].has_pubkey);
 
   // an empty file is a file without keys
   file.write("");
   ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
   ASSERT_TRUE(read.empty());
-  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), rules(), key, pubkey, err)) << err;
   ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
   ASSERT_EQ(read.size(), 1u);
+
+  // one line that is none, and nothing is read: the line is named, what stands in it is not
+  file.write(first + "\n" + second + "0\n");
+  ASSERT_FALSE(cryptonote::pos_validator::read_key_file(file.name(), read, err));
+  ASSERT_TRUE(read.empty());
+  ASSERT_NE(err.find("line 2"), std::string::npos) << err;
+  ASSERT_EQ(err.find(second.substr(0, 16)), std::string::npos) << err;
 }
 
 #ifndef _WIN32
@@ -345,14 +423,14 @@ TEST(pos_validator, a_key_file_that_cannot_be_read_is_left_as_it_is)
   temp_file directory, file;
   ASSERT_TRUE(boost::filesystem::create_directory(directory.path));
   boost::filesystem::create_symlink(directory.path, file.path);
-  std::vector<pos::bls_secret_key> read;
+  std::vector<file_key> read;
   std::string err;
   ASSERT_FALSE(cryptonote::pos_validator::read_key_file(file.name(), read, err));
   ASSERT_NE(err.find("cannot read"), std::string::npos) << err;
   err.clear();
-  pos::bls_secret_key key;
-  pos::bls_public_key pubkey;
-  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err));
+  pos::validator_secret_key key;
+  pos::validator_public_key pubkey;
+  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(file.name(), rules(), key, pubkey, err));
   ASSERT_NE(err.find("cannot read"), std::string::npos) << err;
   ASSERT_TRUE(boost::filesystem::is_symlink(file.path));
 
@@ -373,13 +451,13 @@ TEST(pos_validator, a_new_key_file_uses_nothing_that_was_there)
     const boost::filesystem::file_status st = boost::filesystem::symlink_status(file.path);
     return st.type() == boost::filesystem::regular_file ? (int)(st.permissions() & 0777) : -1;
   };
-  pos::bls_secret_key key;
-  pos::bls_public_key pubkey;
+  pos::validator_secret_key key;
+  pos::validator_public_key pubkey;
   std::string err;
   other.write("something else");
   ASSERT_EQ(chmod(other.name().c_str(), 0666), 0);
   boost::filesystem::create_symlink(other.path, tmp);
-  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), rules(), key, pubkey, err)) << err;
   ASSERT_EQ(rights(), 0600);
   std::ifstream in(other.name());
   std::string line;
@@ -387,16 +465,16 @@ TEST(pos_validator, a_new_key_file_uses_nothing_that_was_there)
   ASSERT_EQ(line, "something else");
 
   boost::filesystem::rename(other.path, tmp);
-  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err)) << err;
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file.name(), rules(), key, pubkey, err)) << err;
   ASSERT_EQ(rights(), 0600);
   ASSERT_FALSE(boost::filesystem::exists(tmp));
-  std::vector<pos::bls_secret_key> read;
+  std::vector<file_key> read;
   ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
   ASSERT_EQ(read.size(), 2u);
 
   // a directory cannot be taken out of the way: no key is added, and the file stays
   ASSERT_TRUE(boost::filesystem::create_directory(tmp));
-  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(file.name(), key, pubkey, err));
+  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(file.name(), rules(), key, pubkey, err));
   ASSERT_NE(err.find("cannot write"), std::string::npos) << err;
   ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file.name(), read, err)) << err;
   ASSERT_EQ(read.size(), 2u);
@@ -411,15 +489,15 @@ TEST(pos_validator, a_link_to_a_key_file_stays_a_link)
   ASSERT_TRUE(boost::filesystem::create_directory(directory.path));
   const std::string file = (directory.path / "keys").string();
   boost::filesystem::create_symlink(file, link.path);
-  pos::bls_secret_key key;
-  pos::bls_public_key pubkey;
-  std::vector<pos::bls_secret_key> read;
+  pos::validator_secret_key key;
+  pos::validator_public_key pubkey;
+  std::vector<file_key> read;
   std::vector<record> records, read_records;
   records.push_back(make_record(1, true, 12, true, 3, 4));
   std::string err;
 
   // while the disk is not there, there is no file, but that does not make this a new one
-  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(link.name(), key, pubkey, err));
+  ASSERT_FALSE(cryptonote::pos_validator::add_key_to_file(link.name(), rules(), key, pubkey, err));
   ASSERT_NE(err.find("cannot open"), std::string::npos) << err;
   err.clear();
   ASSERT_FALSE(cryptonote::pos_validator::read_protection_file(link.name(), read_records, err));
@@ -429,8 +507,8 @@ TEST(pos_validator, a_link_to_a_key_file_stays_a_link)
   ASSERT_FALSE(boost::filesystem::exists(file));
 
   // a key is added to the file that the link leads to
-  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file, key, pubkey, err)) << err;
-  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(link.name(), key, pubkey, err)) << err;
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(file, rules(), key, pubkey, err)) << err;
+  ASSERT_TRUE(cryptonote::pos_validator::add_key_to_file(link.name(), rules(), key, pubkey, err)) << err;
   ASSERT_TRUE(boost::filesystem::is_symlink(link.path));
   ASSERT_FALSE(boost::filesystem::is_symlink(file));
   ASSERT_TRUE(cryptonote::pos_validator::read_key_file(file, read, err)) << err;

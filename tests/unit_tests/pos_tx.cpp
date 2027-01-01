@@ -734,6 +734,7 @@ namespace
     b.pos_slot = 4711;
     b.pos_proposer_index = 300;
     memset(b.pos_state_root.data, 0x77, sizeof(b.pos_state_root.data));
+    b.pos_free_weight = UINT64_C(20480123456);
     memset(b.pos_body.randao_reveal.data, 0x11, sizeof(b.pos_body.randao_reveal.data));
     pos::attestation a;
     a.aggregation_bits = pos::bitlist(10);
@@ -1000,6 +1001,7 @@ TEST(pos_block, blocks_before_proof_of_stake_are_serialized_as_before)
   ASSERT_EQ(parsed.pos_slot, 0u);
   ASSERT_EQ(parsed.pos_proposer_index, 0u);
   ASSERT_TRUE(parsed.pos_state_root == crypto::null_hash);
+  ASSERT_EQ(parsed.pos_free_weight, 0u);
   ASSERT_TRUE(parsed.pos_body.attestations.empty());
   ASSERT_TRUE(parsed.pos_body.deposits.empty());
   const pos::bls_signature no_signature = block().pos_signature;
@@ -1024,6 +1026,7 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   ASSERT_EQ(parsed.pos_slot, b.pos_slot);
   ASSERT_EQ(parsed.pos_proposer_index, b.pos_proposer_index);
   ASSERT_TRUE(parsed.pos_state_root == b.pos_state_root);
+  ASSERT_EQ(parsed.pos_free_weight, b.pos_free_weight);
   ASSERT_TRUE(parsed.pos_signature == b.pos_signature);
   ASSERT_TRUE(parsed.pos_body.randao_reveal == b.pos_body.randao_reveal);
   ASSERT_EQ(parsed.pos_body.attestations.size(), 1u);
@@ -1052,7 +1055,7 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   ASSERT_EQ(block_to_blob(move_assigned), blob);
 
   // every field but the proposer's signature is part of the block's id
-  std::vector<block> changed(8, b);
+  std::vector<block> changed(9, b);
   changed[0].pos_slot += 1;
   changed[1].pos_proposer_index += 1;
   changed[2].pos_state_root.data[0] ^= 1;
@@ -1061,6 +1064,7 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   changed[5].pos_body.deposits[0].amount += 1;
   changed[6].pos_body.voluntary_exits.clear();
   changed[7].pos_body.attester_slashings[0].attestation_2.attesting_indices.push_back(9);
+  changed[8].pos_free_weight += 1;
   for (size_t i = 0; i < changed.size(); ++i)
   {
     changed[i].invalidate_hashes();

@@ -535,6 +535,7 @@ namespace cryptonote
     uint64_t pos_slot;                // the block's place in time: timestamp = start of proof of stake + slot * slot length
     uint64_t pos_proposer_index;      // the validator that was drawn for the slot
     crypto::hash pos_state_root;      // the root of the validators' state after this block (pos::state_root_for_block)
+    uint64_t pos_free_weight;         // the free part of the block after this one, in millionths of a byte (pos::next_free_weight)
     pos::block_body pos_body;         // the proposer's RANDAO part, votes, proofs of offences, deposits, exits
 
     BEGIN_SERIALIZE()
@@ -548,6 +549,7 @@ namespace cryptonote
         VARINT_FIELD(pos_slot)
         VARINT_FIELD(pos_proposer_index)
         FIELD(pos_state_root)
+        VARINT_FIELD(pos_free_weight)
         FIELD(pos_body)
       }
     END_SERIALIZE()

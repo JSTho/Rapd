@@ -54,6 +54,7 @@ using namespace epee;
 #include "rpc/rpc_args.h"
 #include "cryptonote_core/pos_tx.h"
 #include "pos/pos_state.h"
+#include "pos/pos_tax.h"
 #include "rpc/rpc_handler.h"
 #include "core_rpc_server_error_codes.h"
 #include "p2p/net_node.h"
@@ -2477,7 +2478,9 @@ namespace cryptonote
       res.min_genesis_validators = c.min_genesis_active_validator_count;
       res.tax_rate_per_trillion = c.tax_rate_per_trillion;
       res.tax_window_slots = c.tax_window_slots;
-      res.claim_free_weight = c.claim_free_weight;
+      res.claim_free_weight = bc.get_pos_free_weight() / pos::FREE_WEIGHT_UNITS;
+      res.claim_min_free_weight = c.claim_free_weight;
+      res.claim_max_free_weight = c.claim_max_free_weight;
       res.claim_step_weight = c.claim_step_weight;
       if (with_advice)
       {

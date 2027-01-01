@@ -105,6 +105,19 @@ namespace pos
     return need != std::numeric_limits<uint64_t>::max() && claim_amount >= need;
   }
 
+  uint64_t next_free_weight(uint64_t free_weight, uint64_t txs_weight, uint64_t least, uint64_t most, uint64_t rise_blocks, uint64_t fall_blocks)
+  {
+    // (128 bits: no weight and no free part, whatever somebody has put into a block, can make it overflow)
+    const unsigned __int128 now = free_weight, held = (unsigned __int128)txs_weight * FREE_WEIGHT_UNITS;
+    const unsigned __int128 low = (unsigned __int128)least * FREE_WEIGHT_UNITS, high = std::max((unsigned __int128)most * FREE_WEIGHT_UNITS, low);
+    unsigned __int128 next = now;
+    if (held > now)
+      next += (held - now) / std::max<uint64_t>(rise_blocks, 1);
+    if (now > low)
+      next -= (now - low + std::max<uint64_t>(fall_blocks, 1) - 1) / std::max<uint64_t>(fall_blocks, 1);
+    return (uint64_t)std::min<unsigned __int128>(std::min(std::max(next, low), high), std::numeric_limits<uint64_t>::max());
+  }
+
   std::vector<bool> claim_block_taken(const std::vector<claim_candidate> &candidates, uint64_t free_weight, uint64_t step_weight, uint64_t max_weight)
   {
     // the ones taken, from the last of the block to the first: a new one goes to the end of this list

@@ -2014,8 +2014,14 @@ namespace cryptonote
         continue;
       }
 
+      // A proof of stake block has no reward that its weight could lessen. Which of these it takes, the coin-age rule says
+      // (Blockchain::create_pos_block())
+      if (version >= HF_VERSION_ETH_POS)
+      {
+        coinbase = fee + meta.fee;
+      }
       // start using the optimal filling algorithm from v5
-      if (version >= 5)
+      else if (version >= 5)
       {
         // If we're getting lower coinbase tx,
         // stop including more tx

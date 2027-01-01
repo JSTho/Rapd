@@ -308,6 +308,7 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const cryptonote::b
     INSERT_INTO_JSON_OBJECT(dest, pos_slot, b.pos_slot);
     INSERT_INTO_JSON_OBJECT(dest, pos_proposer_index, b.pos_proposer_index);
     INSERT_INTO_JSON_OBJECT(dest, pos_state_root, b.pos_state_root);
+    INSERT_INTO_JSON_OBJECT(dest, pos_free_weight, b.pos_free_weight);
     INSERT_INTO_JSON_OBJECT(dest, pos_body, epee::to_hex::string(epee::strspan<std::uint8_t>(cryptonote::t_serializable_object_to_blob(b.pos_body))));
     INSERT_INTO_JSON_OBJECT(dest, pos_signature, b.pos_signature);
   }
@@ -335,6 +336,7 @@ void fromJsonValue(const rapidjson::Value& val, cryptonote::block& b)
     GET_FROM_JSON_OBJECT(val, b.pos_slot, pos_slot);
     GET_FROM_JSON_OBJECT(val, b.pos_proposer_index, pos_proposer_index);
     GET_FROM_JSON_OBJECT(val, b.pos_state_root, pos_state_root);
+    GET_FROM_JSON_OBJECT(val, b.pos_free_weight, pos_free_weight);
     std::string body_hex, body;
     GET_FROM_JSON_OBJECT(val, body_hex, pos_body);
     if (!epee::from_hex::to_string(body, body_hex) || !::serialization::parse_binary(body, b.pos_body))

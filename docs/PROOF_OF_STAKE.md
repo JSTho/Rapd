@@ -346,9 +346,10 @@ takes about an hour for every year of the chain.
   rewards are paid out, so the stake stays whole and the payouts are that much smaller: over a
   year a validator that does all its duties is paid out about 1.9 times its stake.
 - Proof of stake blocks carry no block subsidy, and their transactions pay no fees (see "No fees:
-  the network tax"). A block above 300 kB is invalid: it would have to pay out of its fees the
-  penalty that blocks above the median weight have always paid (the median of the last 100
-  blocks counts as at least 300 kB, and so it never grows past that).
+  the network tax"). So there is no penalty for a block above the median weight of the last 100
+  blocks, which the blocks of the old kind pay out of their subsidy and fees. A block weighs at
+  most twice that median, which counts as at least 300 kB; what it holds is up to the coin-age
+  rule (see there).
 - Rewards stop when the coins ever issued reach 9,000,000,000,000 (amounts are 64-bit numbers).
   Stake that triples every year gets there within a few years; what happens then is a decision
   for the project, and the limit is the `max_supply` rule.
@@ -450,10 +451,30 @@ when it is spent, to the mother wallet:
 - When blocks are full the coin-age rule decides which payments go first. In a block's order,
   the transaction that ends at a total of `W` bytes of the block's transactions (the miner
   transaction is not counted) needs a claim of at least `ceil(weight x 2^floor((W - F - 1) / S) / 1024)`
-  atomic units if `W` is above `F`; `F` is the free part (`claim_free_weight`, 20 kB, about seven
-  payments) and `S` the step (`claim_step_weight`, 10 kB). Without a claim a block holds `F`
-  bytes of transactions; past it a unit per kilobyte is needed, doubled every 10 kB. A block whose
-  order breaks the rule is invalid. The rule needs no state: it is checked on each block alone.
+  atomic units if `W` is above `F`; `F` is the free part (20 kB or more, see below) and `S` the
+  step (`claim_step_weight`, 10 kB). Without a claim a block holds `F` bytes of transactions; past
+  it a unit per kilobyte is needed, doubled every 10 kB. A block whose order breaks the rule is
+  invalid. The rule needs no state: it is checked on each block and the one before it.
+  - The free part follows use. Every block says in its header (`pos_free_weight`, in millionths of
+    a byte) what the free part of the next one is. Of a block whose transactions weigh `w`, with a
+    free part `F`, it is `F + max(0, w - F) / 604800 - (F - 20 kB) / 2419200`, at least 20 kB
+    (`claim_free_weight` of the rules) and at most 300,000 bytes (`claim_max_free_weight`). A
+    block that says another number is invalid. The first block of proof of stake says what follows
+    from 20 kB.
+  - The two numbers are the blocks of a week (`free_weight_rise_blocks`) and of four weeks
+    (`free_weight_fall_blocks`). Blocks that hold `w` for a long time bring the free part to 20 kB
+    and four fifths of what `w` has above that, 244 kB for 300 kB. An hour of such blocks moves it
+    by less than 2 kB. When blocks hold less, it loses half of what it has above 20 kB in 19 days.
+  - How full blocks get is up to the claims. Payments of 10 to 100 Rapd that have rested for a day
+    can claim places up to 100 to 130 kB past the free part. So when more people want to pay than
+    fit in, blocks hold 120 to 150 kB at first (50 to 65 payments), 210 to 270 kB after a week of
+    that, and 300 kB after 9 to 16 days.
+  - Only transactions with a claim take a block past its free part. So a flood from coins that
+    have not rested does not raise it, nor does it keep it from sinking, however long it lasts.
+    One from coins that have rested raises it slowly, and the faster it is to rise, the more they
+    have to claim.
+  - 300 kB is about 125 payments a second, and 26 GB a day. It is the size up to which Monero's
+    blocks (one every two minutes) are free of a penalty.
   - A proposer goes through its pool, the most claim per byte first, and puts each transaction
     before those taken so far if they all still keep the rule; the block has the least claim per
     byte first. A pool orders its transactions by claim per byte, and refuses one that no block
@@ -465,7 +486,8 @@ when it is spent, to the mother wallet:
   - The wallet asks its node (`get_pos_info` with `claim_weight`) for the least claim with which
     a transaction of that weight gets into the next block, and uses it if its tax covers it.
     Otherwise it refuses and says how long the coins have to rest. A wallet makes no transaction
-    heavier than `F` in the proof of stake era: it splits a payment into more transactions instead.
+    heavier than 20 kB in the proof of stake era, whatever the free part is: it splits a payment
+    into more transactions instead.
   - A claim is public: it tells that the transaction's tax is at least that amount, and so
     something of its coins' amount and age. The wallet takes its node's advice, so a node that is
     not the user's own can make it claim more than the block needs. With its own node a wallet
@@ -535,11 +557,11 @@ If every validator leaves, no block can be made any more. Where the deposit of a
 is in a block already, the chain stands still until that validator becomes active and goes on
 with its blocks. Where there is none, the chain stops for good.
 
-## Daemon RPC (JSON RPC, version 2.20)
+## Daemon RPC (JSON RPC, version 2.21)
 
 | Method | |
 |---|---|
-| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`); the coin-age rule (`claim_free_weight`, `claim_step_weight`), and with `claim_weight` in the request the least claim byte with which a transaction of that weight gets into the next block (`claim_advice`: 0 for none, 255 when no claim gets it in) and its amount (`claim_needed`) |
+| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`); the coin-age rule (`claim_free_weight`, the free part of the next block, between `claim_min_free_weight` and `claim_max_free_weight`, and `claim_step_weight`), and with `claim_weight` in the request the least claim byte with which a transaction of that weight gets into the next block (`claim_advice`: 0 for none, 255 when no claim gets it in) and its amount (`claim_needed`) |
 | `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout; before proof of stake has started, the validators that the start names |
 | `submit_pos_exit` | hands in a signed exit (`validator_index`, `epoch`, `signature`) |
 

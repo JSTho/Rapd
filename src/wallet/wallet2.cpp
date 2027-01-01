@@ -12523,10 +12523,10 @@ bool wallet2::use_fork_rules(uint8_t version, int64_t early_blocks) const
 uint64_t wallet2::get_upper_transaction_weight_limit() const
 {
   const uint64_t limit = m_upper_transaction_weight_limit > 0 ? m_upper_transaction_weight_limit : UPPER_TRANSACTION_SIZE;
-  // in the proof of stake era no heavier than the part of a block that needs no coin-age claim: such a transaction can
+  // in the proof of stake era no heavier than the part that needs no coin-age claim in any block: such a transaction can
   // always get in when blocks are not full
-  if (m_pos_tax.era && m_pos_tax.claim_free_weight > 0)
-    return std::min<uint64_t>(limit, m_pos_tax.claim_free_weight);
+  if (m_pos_tax.era && m_pos_tax.claim_min_free_weight > 0)
+    return std::min<uint64_t>(limit, m_pos_tax.claim_min_free_weight);
   return limit;
 }
 //----------------------------------------------------------------------------------------------------
@@ -13908,8 +13908,7 @@ bool wallet2::refresh_pos_tax(std::string &err)
   state.window_slots = info.tax_window_slots;
   state.anchor_height = info.anchor_height;
   state.genesis_time = info.genesis_time;
-  state.claim_free_weight = info.claim_free_weight;
-  state.claim_step_weight = info.claim_step_weight;
+  state.claim_min_free_weight = info.claim_min_free_weight;
   state.finalized_height = info.finalized_height;
   // a block is final as a rule two or three epochs after its own: after three its outputs are spent (spendable_age)
   state.final_age = 3 * info.slots_per_epoch;

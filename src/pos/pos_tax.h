@@ -70,6 +70,18 @@ namespace pos
   // false if no claim can be enough (a block that heavy cannot be made)
   bool claim_fits(uint64_t claim_amount, uint64_t weight, uint64_t cumulative, uint64_t free_weight, uint64_t step_weight);
 
+  // The free part of the blocks follows what they hold. A block whose transactions weigh txs_weight bytes together, with the
+  // free part `free_weight`, leaves the next one the free part
+  //   free_weight + (txs_weight - free_weight) / rise_blocks      if it holds more than its free part,
+  //               - (free_weight - least) / fall_blocks           in any case,
+  // between `least` and `most` bytes (the first share rounded down, the second one up). So it comes near the weight that
+  // blocks have for days, and a flood of hours hardly moves it. Only a transaction with a claim can be past the free part: a
+  // flood without coin age neither raises it nor holds it up. Where it settles, blocks go past it by a fixed share of what it
+  // has above the least: rise_blocks / fall_blocks.
+  // Free parts are counted in millionths of a byte here, as in the blocks' headers: one block moves it by less than a byte.
+  const uint64_t FREE_WEIGHT_UNITS = 1000000; // to a byte
+  uint64_t next_free_weight(uint64_t free_weight, uint64_t txs_weight, uint64_t least, uint64_t most, uint64_t rise_blocks, uint64_t fall_blocks);
+
   // A transaction that a block can take: its weight and its claim (rct::tax_claim_amount).
   struct claim_candidate
   {

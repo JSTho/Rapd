@@ -625,10 +625,16 @@ namespace cryptonote
     bool tax_slot_fits_now(const transaction &tx) const;
 
     /**
-     * @brief the coin-age rule of proof of stake blocks (pos::claim_needed): the free weight and the step weight of this
-     * network; false if proof of stake is off
+     * @brief the coin-age rule of proof of stake blocks (pos::claim_needed): the free part of the next block on top of the
+     * chain, in bytes, and the step weight of this network; false if proof of stake is off
      */
     bool get_claim_rule(uint64_t &free_weight, uint64_t &step_weight) const;
+
+    /**
+     * @brief the free part of the next block on top of the chain, in millionths of a byte (pos::next_free_weight): what the
+     * top block says, or the least one if that is not a proof of stake block
+     */
+    uint64_t get_pos_free_weight() const;
 
     /**
      * @brief whether a block can take a transaction of this weight with its coin-age claim, as its only one: false for
@@ -1355,6 +1361,10 @@ namespace cryptonote
     std::unordered_map<crypto::hash, std::unordered_map<crypto::key_image, std::vector<output_data_t>>> m_scan_table;
     std::unordered_map<crypto::hash, crypto::hash> m_blocks_longhash_table;
 
+    // what get_pos_free_weight() has read, and the chain's top block that it has read it from
+    mutable uint64_t m_pos_free_weight;
+    mutable crypto::hash m_pos_free_weight_block;
+
     // Keccak hashes for each block and for fast pow checking
     std::vector<crypto::hash> m_blocks_hash_of_hashes;
     std::vector<crypto::hash> m_blocks_hash_check;
@@ -1934,14 +1944,14 @@ namespace cryptonote
      *
      * It has to be exactly the transaction that pays the block's withdrawals, the tax on
      * the coins at stake to the mother wallet when the validators' state pays it out, and,
-     * to the proposer, the transaction fees less the penalty for the block's weight.
+     * to the proposer, the transaction fees.
      *
      * @param base_reward return-by-reference the amount that the count of the old emission schedule moves on by
      */
     bool validate_pos_miner_transaction(const block &b, const pos_chain::block_meta &meta, size_t cumulative_block_weight, uint64_t fee, uint64_t &base_reward, uint64_t already_generated_coins, uint8_t version);
 
-    // what a proposer's block pays its proposer: the fees less the weight penalty. False if the block is too heavy for its fees.
-    bool get_pos_fee_amount(size_t median_weight, size_t block_weight, uint64_t fee, uint64_t already_generated_coins, uint8_t version, uint64_t height, uint64_t &fee_amount, uint64_t &base_reward) const;
+    // the free part that a proof of stake block on top of the chain leaves the next one: its transactions weigh txs_weight
+    uint64_t get_pos_free_weight_after(uint64_t txs_weight) const;
 
     /**
      * @brief checks a block's timestamp

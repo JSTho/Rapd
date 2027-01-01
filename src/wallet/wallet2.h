@@ -995,9 +995,9 @@ private:
       uint64_t anchor_height = 0;
       uint64_t genesis_time = 0;
       cryptonote::account_public_address mother = {};
-      // the coin-age rule of blocks (pos::claim_needed); a transaction is made no heavier than the free part
-      uint64_t claim_free_weight = 0;
-      uint64_t claim_step_weight = 0;
+      // The coin-age rule of blocks (pos::claim_needed): the least free part that a block can have, in bytes. A transaction
+      // is made no heavier.
+      uint64_t claim_min_free_weight = 0;
       // the daemon's last final block when it was read, and the blocks of three epochs, after which a block is final
       // as a rule (spendable_age)
       uint64_t finalized_height = 0;

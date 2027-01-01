@@ -195,6 +195,7 @@ namespace boost
       a & b.pos_slot;
       a & b.pos_proposer_index;
       a & b.pos_state_root;
+      a & b.pos_free_weight;
       std::string body;
       if (typename Archive::is_saving() && !::serialization::dump_binary(b.pos_body, body))
         throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "block: bad proof of stake body");

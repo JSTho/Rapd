@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 20
+#define CORE_RPC_VERSION_MINOR 21
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -2349,8 +2349,11 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       std::string mother_address;
       // the coin-age rule of blocks: the transactions of a block up to claim_free_weight bytes need no claim, after that one
       // needs a claim (a lower bound of its tax, which its signature proves) of an atomic unit per 1024 bytes of its weight,
-      // doubled every claim_step_weight bytes
+      // doubled every claim_step_weight bytes. claim_free_weight is that of the next block. It follows what the blocks hold,
+      // between claim_min_free_weight and claim_max_free_weight
       uint64_t claim_free_weight;
+      uint64_t claim_min_free_weight;
+      uint64_t claim_max_free_weight;
       uint64_t claim_step_weight;
       // asked with claim_weight: the least claim with which a transaction of that weight would be in a block made from the
       // pool now, as a claim byte (0: none needed; 1 to 64: a claim of 2^(byte-1) atomic units; 255: no claim gets it into
@@ -2414,6 +2417,8 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(tax_window_slots)
         KV_SERIALIZE(mother_address)
         KV_SERIALIZE(claim_free_weight)
+        KV_SERIALIZE(claim_min_free_weight)
+        KV_SERIALIZE(claim_max_free_weight)
         KV_SERIALIZE(claim_step_weight)
         KV_SERIALIZE(claim_advice)
         KV_SERIALIZE(claim_needed)

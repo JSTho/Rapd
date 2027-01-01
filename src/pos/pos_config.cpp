@@ -147,10 +147,15 @@ namespace pos
     // into a block of that slot or of the slots in the 10 minutes after it.
     c.tax_rate_per_trillion = 3359;
     c.tax_window_slots = 600 / c.seconds_per_slot;
-    // When blocks fill, the coin-age rule: the first 20 kB of a block's transactions are free (about seven payments a
+    // When blocks fill, the coin-age rule: the first 20 kB of a block's transactions are free (about eight payments a
     // second), after that a transaction needs a claim of a unit (0.000001 Rapd) of tax per kB, doubled every 10 kB.
     c.claim_free_weight = 20 * 1024;
     c.claim_step_weight = 10 * 1024;
+    // The free part grows with use, over a week, to at most the size up to which Monero's blocks are free of a penalty
+    // (CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5), here every second: 26 GB a day. It shrinks over four weeks.
+    c.claim_max_free_weight = 300000;
+    c.free_weight_rise_blocks = 7 * 86400 / c.seconds_per_slot;
+    c.free_weight_fall_blocks = 4 * c.free_weight_rise_blocks;
     return c;
   }
 
@@ -170,6 +175,8 @@ namespace pos
     c.min_partial_withdrawal = 5;
     c.maximum_clock_disparity_ms = 500;
     c.tax_window_slots = 600 / c.seconds_per_slot;
+    c.free_weight_rise_blocks = 7 * 86400 / c.seconds_per_slot;
+    c.free_weight_fall_blocks = 4 * c.free_weight_rise_blocks;
     return c;
   }
 
@@ -235,6 +242,9 @@ namespace pos
       {"tax_window_slots", &config::tax_window_slots},
       {"claim_free_weight", &config::claim_free_weight},
       {"claim_step_weight", &config::claim_step_weight},
+      {"claim_max_free_weight", &config::claim_max_free_weight},
+      {"free_weight_rise_blocks", &config::free_weight_rise_blocks},
+      {"free_weight_fall_blocks", &config::free_weight_fall_blocks},
     };
     // every number of the configuration is in the table, see config_hash()
     static_assert(sizeof(config) == sizeof(config::network_id) + sizeof(uint64_t) * (sizeof(field_names) / sizeof(field_names[0])), "a field of the proof of stake configuration is not in the table of names");
@@ -353,8 +363,9 @@ namespace pos
     POS_CONFIG_CHECK(c.maximum_clock_disparity_ms < c.seconds_per_slot * 1000);
     POS_CONFIG_CHECK(c.tax_rate_per_trillion < UINT64_C(1000000000000));
     POS_CONFIG_CHECK(c.tax_window_slots >= 1 && c.tax_window_slots <= 86400 / c.seconds_per_slot);
-    POS_CONFIG_CHECK(c.claim_free_weight <= (UINT64_C(1) << 40));
+    POS_CONFIG_CHECK(c.claim_free_weight <= c.claim_max_free_weight && c.claim_max_free_weight <= (UINT64_C(1) << 40));
     POS_CONFIG_CHECK(c.claim_step_weight >= 1 && c.claim_step_weight <= (UINT64_C(1) << 40));
+    POS_CONFIG_CHECK(c.free_weight_rise_blocks >= 1 && c.free_weight_fall_blocks >= 1);
     return true;
   }
 

@@ -161,12 +161,23 @@ mother wallet's outputs are recognised from their form alone, without a list.
 
 ### When blocks are full: the coin-age rule
 
-There are no fees to bid with, so the coins' age decides. The first 20 kB of every block are
-free for any transaction, about seven payments a second. Past them a transaction must show that
+There are no fees to bid with, so the coins' age decides. A part of every block is free for any
+transaction: at first 20 kB, about eight payments a second. Past it a transaction must show that
 the tax it pays is at least a certain amount: 0.000001 Rapd per kilobyte of the transaction,
 doubled with every further 10 kB of the block. Its signature proves this without telling the
 tax: the transaction names a power of two, and its range proof covers the tax less that amount.
 A block puts the transactions that show the least per byte first.
+
+The free part follows use. When blocks hold more than it, which takes coins that have rested, it
+grows; when they do not, it sinks back. It takes about a week to follow upwards and four weeks to
+go back, so an hour of full blocks moves it by less than 2 kB, and a flood of payments whose coins
+have not rested never raises it. With use it can grow to 300 kB, about 125 payments a second.
+Every block names the free part of the next one, and every node checks it.
+
+How many payments a block takes past its free part depends on the coins that pay: 10 to 100 Rapd
+that have rested for a day can claim places up to 100 to 130 kB past it. So when more people want
+to pay than fit in, a block holds 50 to 65 payments at first, and about 125 after one to two weeks
+of that.
 
 The tax grows with the amount and with the time since the coins last moved, so the coins that
 have rested longest go first, and a sender's rate is tied to what they hold. For example, a
@@ -339,8 +350,12 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
   them as far as there are enough.
 - When blocks are full, a sender with many coins can still fill them for longer than one with
   few, at the cost of the tax on them; a payment of a few coins that have just arrived waits
-  until they have rested (the wallet says how long). The free part of a block, 20 kB, can be
-  filled by anyone for free.
+  until they have rested (the wallet says how long). The free part of a block can be filled by
+  anyone for free, 20 kB or, after weeks of heavy use, up to 300 kB.
+- Much use asks more of every node. At 300 kB in every block the chain grows by 26 GB a day,
+  checking the payments keeps about two cores of a 2.1 GHz server processor busy, and each
+  connection to another node carries up to 0.3 MB a second in each direction. A node sends 8 MB a
+  second at most, enough for about 25 connections then, unless `--limit-rate-up` allows more.
 - A coin-age claim is public: it tells that the payment's tax is at least that amount, and so
   something of its coins' amount and age. The wallet claims what its node advises, so a node
   that is not your own can make it claim more than it needs.

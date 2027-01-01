@@ -152,6 +152,7 @@ static const struct {
 //------------------------------------------------------------------
 Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_db(), m_tx_pool(tx_pool), m_hardfork(NULL), m_timestamps_and_difficulties_height(0), m_reset_timestamps_and_difficulties_height(true), m_current_block_cumul_weight_limit(0), m_current_block_cumul_weight_median(0),
+  m_pos_free_weight(0), m_pos_free_weight_block(crypto::null_hash),
   m_enforce_dns_checkpoints(false), m_max_prepare_blocks_threads(4), m_db_sync_on_blocks(true), m_db_sync_threshold(1), m_db_sync_mode(db_async), m_db_default_sync(false), m_fast_sync(true), m_show_time_stats(false), m_sync_counter(0), m_bytes_to_sync(0), m_cancel(false),
   m_difficulty_for_next_block_top_hash(crypto::null_hash),
   m_difficulty_for_next_block(1),
@@ -3803,10 +3804,31 @@ bool Blockchain::get_claim_rule(uint64_t &free_weight, uint64_t &step_weight) co
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   if (!m_pos.enabled())
     return false;
-  const pos::config &c = m_pos.config();
-  free_weight = c.claim_free_weight;
-  step_weight = c.claim_step_weight;
+  free_weight = get_pos_free_weight() / pos::FREE_WEIGHT_UNITS;
+  step_weight = m_pos.config().claim_step_weight;
   return true;
+}
+//------------------------------------------------------------------
+uint64_t Blockchain::get_pos_free_weight() const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  const uint64_t least = m_pos.config().claim_free_weight * pos::FREE_WEIGHT_UNITS;
+  if (m_db->height() == 0)
+    return least;
+  const crypto::hash top = get_tail_id();
+  if (top != m_pos_free_weight_block)
+  {
+    const block b = m_db->get_top_block();
+    m_pos_free_weight = b.major_version >= HF_VERSION_ETH_POS ? b.pos_free_weight : least;
+    m_pos_free_weight_block = top;
+  }
+  return m_pos_free_weight;
+}
+//------------------------------------------------------------------
+uint64_t Blockchain::get_pos_free_weight_after(uint64_t txs_weight) const
+{
+  const pos::config &c = m_pos.config();
+  return pos::next_free_weight(get_pos_free_weight(), txs_weight, c.claim_free_weight, c.claim_max_free_weight, c.free_weight_rise_blocks, c.free_weight_fall_blocks);
 }
 //------------------------------------------------------------------
 bool Blockchain::claim_can_fit(const transaction &tx, uint64_t weight) const
@@ -4503,6 +4525,9 @@ leave:
   size_t coinbase_weight = get_transaction_weight(bl.miner_tx);
   size_t cumulative_block_weight = coinbase_weight;
   uint64_t pos_txs_weight = 0; // of the transactions so far, for the coin-age rule
+  uint64_t free_weight = 0, step_weight = 0;
+  if (pos_block)
+    get_claim_rule(free_weight, step_weight);
 
   std::vector<transaction> txs;
   std::vector<txpool_tx_meta_t> txs_meta;       // what the pool knew about them
@@ -4650,16 +4675,16 @@ leave:
     cumulative_block_weight += tx_meta.weight;
 
     // the coin-age rule (pos::claim_needed): in the block's order, each transaction needs a claim for the place it takes.
-    // It needs nothing but the block, so a block that breaks it is invalid wherever it is.
+    // It needs nothing but the block and the one before it, so a block that breaks it is invalid wherever it is.
     if (pos_block)
     {
       pos_txs_weight += tx_meta.weight;
-      const pos::config &c = m_pos.config();
       const uint64_t claim = tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax ? rct::tax_claim_amount(tx.rct_signatures.taxClaim) : 0;
-      if (!pos::claim_fits(claim, tx_meta.weight, pos_txs_weight, c.claim_free_weight, c.claim_step_weight))
+      if (!pos::claim_fits(claim, tx_meta.weight, pos_txs_weight, free_weight, step_weight))
       {
         MERROR_VER("Block with id: " << id << " has a transaction (id: " << tx_id << ") whose coin-age claim of " << claim << " is less than its place needs: "
-            << pos::claim_needed(tx_meta.weight, pos_txs_weight, c.claim_free_weight, c.claim_step_weight) << " for " << tx_meta.weight << " bytes ending at " << pos_txs_weight);
+            << pos::claim_needed(tx_meta.weight, pos_txs_weight, free_weight, step_weight) << " for " << tx_meta.weight << " bytes ending at " << pos_txs_weight
+            << ", " << free_weight << " of them free");
         add_block_as_invalid(bl, id);
         bvc.m_verifivation_failed = true;
         return_tx_to_pool(bl, txs, txs_meta);
@@ -4669,6 +4694,17 @@ leave:
   }
 
   m_blocks_txs_check.clear();
+
+  // what the block says that the next one holds without a claim
+  if (pos_block && bl.pos_free_weight != get_pos_free_weight_after(pos_txs_weight))
+  {
+    MERROR_VER("Block with id: " << id << " leaves the next one a free part of " << bl.pos_free_weight << " millionths of a byte, and it has to be "
+        << get_pos_free_weight_after(pos_txs_weight) << " after " << pos_txs_weight << " bytes of transactions");
+    add_block_as_invalid(bl, id);
+    bvc.m_verifivation_failed = true;
+    return_tx_to_pool(bl, txs, txs_meta);
+    goto leave;
+  }
 
   TIME_MEASURE_START(vmt);
   uint64_t base_reward = 0;
@@ -4784,7 +4820,7 @@ leave:
   if (pos_block)
   {
     // no subsidy: a proof of stake block pays out what the validators' state says (with the tax on the coins at stake,
-    // when that goes to the mother wallet), and the fees less the penalty for its weight
+    // when that goes to the mother wallet), and the fees
     paid = pos_meta.payouts.total();
     paid_fees = get_outs_money_amount(bl.miner_tx) - paid;
   }

@@ -35,6 +35,7 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <random>
 #include "pos/pos_tax.h"
@@ -258,4 +259,102 @@ TEST(pos_claim, the_advice_in_a_flood)
   // what no claim gets in: the block is full of the most claim per byte
   std::vector<claim_candidate> top(200, claim_candidate{2048, claim_of(64)});
   EXPECT_EQ(pos::claim_advice(top, 2048, F, S, 20 * 2048), 255);
+}
+
+// The free part of the blocks follows what they hold (pos::next_free_weight), in millionths of a byte.
+namespace
+{
+  const uint64_t U = pos::FREE_WEIGHT_UNITS, LEAST = F, MOST = 300000, RISE = 604800, FALL = 4 * RISE;
+
+  uint64_t next(uint64_t free_weight, uint64_t txs_weight, uint64_t rise = RISE, uint64_t fall = FALL)
+  {
+    return pos::next_free_weight(free_weight, txs_weight, LEAST, MOST, rise, fall);
+  }
+
+  // days of blocks; weight(free part in bytes) says what each one's transactions weigh. (A hundredth of the blocks, each of
+  // which moves the free part a hundred times as far.)
+  template<typename W>
+  uint64_t after(uint64_t free_weight, double days, const W &weight)
+  {
+    for (uint64_t i = 0; i < (uint64_t)(864 * days + 0.5); ++i)
+      free_weight = next(free_weight, weight(free_weight / U), RISE / 100, FALL / 100);
+    return free_weight;
+  }
+}
+
+TEST(pos_free_weight, a_block_moves_it_by_its_share)
+{
+  // at the least it stays there while blocks do not go past it
+  EXPECT_EQ(next(LEAST * U, 0), LEAST * U);
+  EXPECT_EQ(next(LEAST * U, LEAST), LEAST * U);
+  // the first byte past it
+  EXPECT_EQ(next(LEAST * U, LEAST + 1), LEAST * U + U / RISE);
+  EXPECT_EQ(next(LEAST * U, LEAST + 10240), LEAST * U + 10240 * U / RISE);
+  // above the least every block takes its share, rounded up, whatever it holds
+  const uint64_t f = 100000 * U;
+  const uint64_t fall = ((100000 - LEAST) * U + FALL - 1) / FALL;
+  EXPECT_EQ(next(f, 0), f - fall);
+  EXPECT_EQ(next(f, 99999), f - fall);
+  EXPECT_EQ(next(f, 100000), f - fall);
+  EXPECT_EQ(next(f, 150000), f + 50000 * U / RISE - fall);
+  // what goes past it is counted to the millionth of a byte
+  EXPECT_EQ(next(f + 400000, 100001, 1, FALL), f + 400000 + 600000 - ((100000 - LEAST) * U + 400000 + FALL - 1) / FALL);
+  // down to the least and no further, up to the most and no further
+  EXPECT_EQ(next(LEAST * U + 1, 0), LEAST * U);
+  EXPECT_EQ(next(LEAST * U + 1, 0, 1, 1), LEAST * U);
+  EXPECT_EQ(next(f, 0, 1, 1), LEAST * U);
+  EXPECT_EQ(next(f, 10 * MOST, 1, FALL), MOST * U);
+  EXPECT_EQ(next(MOST * U, 2 * MOST), MOST * U);
+}
+
+TEST(pos_free_weight, no_number_breaks_it)
+{
+  for (const uint64_t f: {UINT64_C(0), UINT64_C(1), LEAST * U, MOST * U, NONE})
+    for (const uint64_t w: {UINT64_C(0), UINT64_C(1), MOST, NONE / U, NONE})
+      for (const uint64_t blocks: {UINT64_C(0), UINT64_C(1), RISE, NONE})
+      {
+        const uint64_t n = pos::next_free_weight(f, w, LEAST, MOST, blocks, blocks);
+        EXPECT_GE(n, LEAST * U) << f << " " << w << " " << blocks;
+        EXPECT_LE(n, MOST * U) << f << " " << w << " " << blocks;
+        EXPECT_EQ(pos::next_free_weight(f, w, LEAST, LEAST, blocks, blocks), LEAST * U);
+      }
+  // a least above the most, or beyond what the header can hold
+  EXPECT_EQ(pos::next_free_weight(LEAST * U, 0, LEAST, 1, 1, 1), LEAST * U);
+  EXPECT_EQ(pos::next_free_weight(0, 0, NONE, NONE, 1, 1), NONE);
+}
+
+TEST(pos_free_weight, follows_what_blocks_hold_for_days)
+{
+  // blocks of 200 kB, every second. In the end blocks go past the free part by a fifth of what they have above the least. The
+  // way there takes 5.6 days for all but a share of 1/e
+  const auto busy = [](uint64_t) { return UINT64_C(200000); };
+  const double end = 20480 + 0.8 * 179520;
+  const auto way = [&](double days) { return end - 0.8 * 179520 * std::exp(-days * 1.25 / 7); };
+  EXPECT_NEAR(after(LEAST * U, 1, busy) / U, way(1), 50);
+  EXPECT_NEAR(after(LEAST * U, 7, busy) / U, way(7), 50);
+  EXPECT_NEAR(after(LEAST * U, 30, busy) / U, way(30), 50);
+  const uint64_t settled = after(LEAST * U, 200, busy);
+  EXPECT_NEAR(settled / U, end, 2);
+  // an hour of it is a kilobyte
+  EXPECT_NEAR(after(LEAST * U, 1. / 24, busy) / U, LEAST + 1060, 30);
+  // without the demand half of it is gone after 28 days * ln 2, and in the end all of it
+  const auto quiet = [](uint64_t) { return UINT64_C(5000); };
+  EXPECT_NEAR(after(settled, 19.408, quiet) / U, 20480 + 0.4 * 179520, 50);
+  EXPECT_EQ(after(settled, 700, quiet), LEAST * U);
+}
+
+TEST(pos_free_weight, a_flood_without_claims_neither_raises_it_nor_holds_it_up)
+{
+  // what has no claim ends within the free part: full blocks of it at the least
+  const auto flood = [](uint64_t free_bytes) { return free_bytes; };
+  EXPECT_EQ(after(LEAST * U, 100, flood), LEAST * U);
+  // and when it was raised before, it falls as fast as without the flood
+  uint64_t with = 250000 * U, without = with;
+  for (size_t i = 0; i < 200000; ++i)
+  {
+    with = next(with, with / U);
+    without = next(without, 0);
+    ASSERT_EQ(with, without) << i;
+  }
+  EXPECT_LT(with, 250000 * U);
 }

@@ -1187,42 +1187,24 @@ void Blockchain::tell_pos_reorgs(bool lasting)
         "%n", std::to_string(r.height - r.split_height).c_str(), "%d", std::to_string(r.discarded).c_str(), NULL);
 }
 //------------------------------------------------------------------
-bool Blockchain::get_pos_fee_amount(size_t median_weight, size_t block_weight, uint64_t fee, uint64_t already_generated_coins, uint8_t version, uint64_t height, uint64_t &fee_amount, uint64_t &base_reward) const
-{
-  // What the old rules made a block's miner lose of the block subsidy for a block above the
-  // median weight, a proof of stake block loses of its fees: the fees have to cover it.
-  uint64_t full_reward = 0;
-  if (!get_block_reward(median_weight, block_weight, already_generated_coins, base_reward, version, height))
-  {
-    MERROR_VER("block weight " << block_weight << " is bigger than allowed for this blockchain");
-    return false;
-  }
-  if (!get_block_reward(median_weight, 0, already_generated_coins, full_reward, version, height))
-    return false;
-  const uint64_t penalty = full_reward > base_reward ? full_reward - base_reward : 0;
-  if (fee < penalty)
-  {
-    MERROR_VER("the block's fees " << print_money(fee) << " do not cover the penalty for its weight, " << print_money(penalty));
-    return false;
-  }
-  fee_amount = fee - penalty;
-  return true;
-}
-//------------------------------------------------------------------
 bool Blockchain::validate_pos_miner_transaction(const block &b, const pos_chain::block_meta &meta, size_t cumulative_block_weight, uint64_t fee, uint64_t &base_reward, uint64_t already_generated_coins, uint8_t version)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
+  // The old rules take a part of the miner's subsidy for a block above the median weight. This one has no subsidy: what it can
+  // weigh is for the coin-age rule (pos::claim_needed) to say, up to twice the median weight.
   std::vector<size_t> last_blocks_weights;
   get_last_n_blocks_weights(last_blocks_weights, CRYPTONOTE_REWARD_BLOCKS_WINDOW);
-  uint64_t fee_amount = 0;
-  if (!get_pos_fee_amount(epee::misc_utils::median(last_blocks_weights), cumulative_block_weight, fee, already_generated_coins, version, m_db->height(), fee_amount, base_reward))
+  if (!get_block_reward(epee::misc_utils::median(last_blocks_weights), cumulative_block_weight, already_generated_coins, base_reward, version, m_db->height()))
+  {
+    MERROR_VER("block weight " << cumulative_block_weight << " is bigger than allowed for this blockchain");
     return false;
+  }
 
   // a proof of stake block creates no coins of its own: its miner transaction pays out what the
   // validators' state says (to validators, and the tax on the coins at stake to the mother
   // wallet), and the fees. Nothing in it is the proposer's choice.
   transaction expected;
-  if (!construct_pos_miner_tx(m_db->height(), b.prev_id, meta.payouts, payout_address(m_pos_mother_address), fee_amount, meta.proposer_address, expected))
+  if (!construct_pos_miner_tx(m_db->height(), b.prev_id, meta.payouts, payout_address(m_pos_mother_address), fee, meta.proposer_address, expected))
   {
     MERROR("Failed to construct the miner transaction that the block has to have");
     m_pos_fail_reason = pos_fail_internal;
@@ -1231,7 +1213,7 @@ bool Blockchain::validate_pos_miner_transaction(const block &b, const pos_chain:
   if (tx_to_blob(expected) != tx_to_blob(b.miner_tx))
   {
     MERROR_VER("the miner transaction is not the one that pays the block's " << meta.payouts.withdrawals.size() << " withdrawal(s), " << print_money(meta.payouts.stake_tax)
-        << " of tax on the coins at stake to the mother wallet and " << print_money(fee_amount) << " of fees to the proposer");
+        << " of tax on the coins at stake to the mother wallet and " << print_money(fee) << " of fees to the proposer");
     return false;
   }
   return true;
@@ -1510,7 +1492,9 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
       candidates.push_back({c.weight, c.claim});
       total += c.weight;
     }
-    const std::vector<size_t> order = pos::claim_block_order(candidates, m_pos.config().claim_free_weight, m_pos.config().claim_step_weight, total);
+    uint64_t free_weight = 0, step_weight = 0;
+    get_claim_rule(free_weight, step_weight);
+    const std::vector<size_t> order = pos::claim_block_order(candidates, free_weight, step_weight, total);
     std::vector<chosen_tx> ordered;
     std::vector<crypto::hash> ordered_ids;
     ordered.reserve(order.size());
@@ -1527,9 +1511,8 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
   }
 
   // The miner transaction pays the withdrawals that the state names, the tax on the coins at
-  // stake when the state pays it out, and the fees less the weight penalty. Its own size is part
-  // of the block's weight, so the fee amount is found by trying; if the fees do not cover the
-  // penalty the last transaction is left out.
+  // stake when the state pays it out, and the fees. Its own size is part of the block's weight:
+  // if that makes the block too heavy, the last transaction is left out.
   for (;;)
   {
     std::vector<pos::deposit> deposits;
@@ -1549,25 +1532,14 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
       return false;
     b.pos_proposer_index = proposer_index;
     b.pos_state_root = state_root;
-
-    bool done = false;
-    uint64_t fee_amount = fee;
-    for (size_t tries = 0; tries < 10 && !done; ++tries)
+    b.pos_free_weight = get_pos_free_weight_after(txs_weight);
+    if (!construct_pos_miner_tx(height, parent, meta.payouts, payout_address(m_pos_mother_address), fee, meta.proposer_address, b.miner_tx))
     {
-      if (!construct_pos_miner_tx(height, parent, meta.payouts, payout_address(m_pos_mother_address), fee_amount, meta.proposer_address, b.miner_tx))
-      {
-        err = "failed to construct the miner transaction";
-        return false;
-      }
-      uint64_t amount = 0, base_reward = 0;
-      if (!get_pos_fee_amount(median_weight, txs_weight + get_transaction_weight(b.miner_tx), fee, already_generated_coins, version, height, amount, base_reward))
-        break;
-      if (amount == fee_amount)
-        done = true;
-      else
-        fee_amount = amount;
+      err = "failed to construct the miner transaction";
+      return false;
     }
-    if (done)
+    uint64_t base_reward = 0;
+    if (get_block_reward(median_weight, txs_weight + get_transaction_weight(b.miner_tx), already_generated_coins, base_reward, version, height))
       break;
     if (chosen.empty())
     {

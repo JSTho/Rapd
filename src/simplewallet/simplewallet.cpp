@@ -679,6 +679,11 @@ namespace
       fail_msg_writer() << sw::tr("Not enough money in unlocked balance");
       warn_of_possible_attack = false;
     }
+    catch (const tools::error::too_few_outputs& e)
+    {
+      fail_msg_writer() << e.what();
+      warn_of_possible_attack = false;
+    }
     catch (const tools::error::tx_not_possible& e)
     {
       LOG_PRINT_L0(boost::format("not enough money to transfer, available only %s, transaction amount %s = %s + %s (fee)") %

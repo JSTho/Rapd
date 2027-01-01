@@ -1725,6 +1725,8 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const std::vector<stri
         } catch (const tools::error::not_enough_money& e) {
             setStatusError((boost::format(tr("insufficient funds to send %s plus the transaction fee (balance %s)")) %
                             print_money(e.tx_amount()) % print_money(e.available())).str());
+        } catch (const tools::error::too_few_outputs& e) {
+            setStatusError(e.what());
         } catch (const tools::error::tx_not_possible& e) {
             std::ostringstream writer;
 
@@ -1820,6 +1822,8 @@ PendingTransaction *WalletImpl::createSweepUnmixableTransaction()
                       print_money(e.available()) %
                       print_money(e.tx_amount());
             setStatusError(writer.str());
+        } catch (const tools::error::too_few_outputs& e) {
+            setStatusError(e.what());
         } catch (const tools::error::tx_not_possible& e) {
             setStatusError("");
             std::ostringstream writer;

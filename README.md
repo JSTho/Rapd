@@ -188,6 +188,22 @@ accrued enough yet, says how long to wait. A transaction weighs at most 20 kB, s
 with many inputs is split into more transactions. The mother wallet's own outputs pay no tax,
 so its transactions use the free part of a block only.
 
+### Paying many people at once
+
+One transaction pays up to 13 receivers, and they share most of it: a payment to one takes about
+2.4 kB of a block, a payment to 13 takes 6.3 kB (6.8 kB to subaddresses). So whoever pays many, as
+an exchange or a payroll does, uses about a fifth of the space for each of them, and when blocks
+are full needs one claim for 13.
+
+- Command line wallet: `transfer <address> <amount> <address> <amount> ...`. With more than 13 it
+  makes several transactions.
+- Wallet RPC: `transfer` with up to 13 `destinations`, `transfer_split` with any number.
+
+Every transaction spends outputs of its own, and the change of one can be spent again when it is
+final, after about a minute and a half. Whoever pays hundreds of people at once therefore keeps
+the balance in several outputs: one transaction that sends several amounts to an address of their
+own splits it. If there are too few, the wallet says so.
+
 ## Wallets
 
 `rapidly-wallet-cli` (interactive) and `rapidly-wallet-rpc` (JSON RPC for services) offer:

@@ -11729,6 +11729,9 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
     // if we need to spend money and don't have any left, we fail
     if (unused_dust_indices->empty() && unused_transfers_indices->empty()) {
       LOG_PRINT_L2("No more outputs to choose from");
+      // (the rest of the money is the change of the transactions before this one)
+      THROW_WALLET_EXCEPTION_IF(txes.size() > 1 && !adding_fee && accumulated_change > 0, error::too_few_outputs, unlocked_balance(subaddr_account, false), needed_money, accumulated_fee + needed_fee,
+        txes.size() - 1, max_dsts);
       THROW_WALLET_EXCEPTION_IF(1, error::tx_not_possible, unlocked_balance(subaddr_account, false), needed_money, accumulated_fee + needed_fee);
     }
 

@@ -548,10 +548,40 @@ namespace tools
         return ss.str();
       }
 
+    protected:
+      explicit tx_not_possible(std::string&& loc, const std::string& message, uint64_t available, uint64_t tx_amount, uint64_t fee)
+        : transfer_error(std::move(loc), message)
+        , m_available(available)
+        , m_tx_amount(tx_amount)
+        , m_fee(fee)
+      {
+      }
+
     private:
       uint64_t m_available;
       uint64_t m_tx_amount;
       uint64_t m_fee;
+    };
+    //----------------------------------------------------------------------------------------------------
+    // The wallet has the money, but too few outputs: one transaction pays a limited number of recipients, and each transaction
+    // spends outputs of its own. The change comes back when it is final.
+    struct too_few_outputs : public tx_not_possible
+    {
+      explicit too_few_outputs(std::string&& loc, uint64_t available, uint64_t tx_amount, uint64_t fee, size_t transactions, size_t recipients_per_tx)
+        : tx_not_possible(std::move(loc), make_message(transactions, recipients_per_tx), available, tx_amount, fee)
+      {
+      }
+
+    private:
+      static std::string make_message(size_t transactions, size_t recipients_per_tx)
+      {
+        std::ostringstream ss;
+        ss << "The wallet has too few outputs for so many recipients: a transaction pays at most " << recipients_per_tx
+           << " of them and spends outputs of its own, and the first " << transactions << " transaction(s) would take all that can be spent now."
+           << " Pay fewer recipients at once and the others when the change is final, or split the balance first:"
+           << " send several amounts to an address of your own in one transaction";
+        return ss.str();
+      }
     };
     //----------------------------------------------------------------------------------------------------
     struct not_enough_outs_to_mix : public transfer_error

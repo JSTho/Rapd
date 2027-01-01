@@ -48,11 +48,13 @@
 #include "pos_chain.h"
 #include "pos/pos_state.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
+#include "common/threadpool.h"
 #include "common/util.h"
 #include "string_tools.h"
 #include "hex.h"
 #include "span.h"
 #include "memwipe.h"
+#include "scope_guard.h"
 #include "wipeable_string.h"
 #include "misc_log_ex.h"
 
@@ -66,6 +68,8 @@ namespace cryptonote
     // Duties begin this long after the service's start, so that the first peers have said how far
     // their chains are.
     const int START_GRACE_SECONDS = 15;
+    // how often it is looked which period's one-time keys are needed
+    const uint64_t KEY_CHECK_MS = 1000;
 
     uint64_t now_ms()
     {
@@ -258,7 +262,13 @@ namespace cryptonote
   //------------------------------------------------------------------
   pos_validator::pos_validator(core &c):
     m_core(c),
+    m_config(pos::mainnet_config()),
     m_resets(0),
+    m_index_epoch(NO_INDEX),
+    m_has_period(false),
+    m_period(0),
+    m_next_period_threads(0),
+    m_said_made(false),
     m_stop(false),
     m_running(false)
   {
@@ -269,17 +279,56 @@ namespace cryptonote
     try { stop(); } catch (...) {}
   }
   //------------------------------------------------------------------
-  bool pos_validator::key_from_hex(const std::string &hex, pos::bls_secret_key &key)
+  const uint64_t pos_validator::NO_INDEX;
+  //------------------------------------------------------------------
+  bool pos_validator::parse_key_line(const std::string &line, file_key &key)
   {
-    return hex.size() == 2 * sizeof(key.data) && epee::from_hex::to_buffer(epee::span<uint8_t>(key.data, sizeof(key.data)), hex) && pos::bls::secret_key_valid(key);
+    key = file_key();
+    constexpr size_t secret_size = 2 * sizeof(key.secret.data), public_size = 2 * sizeof(key.pubkey.data);
+    if (line.size() < secret_size || !epee::from_hex::to_buffer(epee::span<uint8_t>(key.secret.data, sizeof(key.secret.data)), boost::string_ref(line.data(), secret_size))
+        || !pos::secret_key_valid(key.secret))
+      return false;
+    if (line.size() == secret_size)
+      return true;
+    const size_t at = line.find_first_not_of(" \t", secret_size);
+    if (at == secret_size || at == std::string::npos || line.size() - at != public_size
+        || !epee::from_hex::to_buffer(epee::span<uint8_t>(key.pubkey.data, sizeof(key.pubkey.data)), boost::string_ref(line.data() + at, public_size)))
+      return false;
+    key.has_pubkey = true;
+    return true;
   }
   //------------------------------------------------------------------
-  std::string pos_validator::key_to_hex(const pos::bls_secret_key &key)
+  std::string pos_validator::key_to_hex(const pos::validator_secret_key &key)
   {
     return epee::to_hex::string(epee::span<const uint8_t>(key.data, sizeof(key.data)));
   }
   //------------------------------------------------------------------
-  bool pos_validator::read_key_file(const std::string &file, std::vector<pos::bls_secret_key> &keys, std::string &err)
+  std::shared_ptr<const pos::long_term_key> pos_validator::make_long_term_key(const pos::validator_secret_key &secret, const pos::config &c)
+  {
+    const std::shared_ptr<pos::long_term_key> key = std::make_shared<pos::long_term_key>(secret, c);
+    // (jobs of some milliseconds each)
+    tools::threadpool &tpool = tools::threadpool::getInstanceForCompute();
+    tools::threadpool::waiter waiter(tpool);
+    for (uint32_t i = 0; i < key->tree().parts(); ++i)
+      tpool.submit(&waiter, [&key, i]() { key->tree().make_part(i); }, true);
+    if (!waiter.wait())
+      throw std::runtime_error("failed to make a validator's key");
+    key->tree().finish();
+    return key;
+  }
+  //------------------------------------------------------------------
+  std::shared_ptr<const pos::long_term_key> pos_validator::make_long_term_key(const file_key &key, const pos::config &c, std::string &err)
+  {
+    const std::shared_ptr<const pos::long_term_key> made = make_long_term_key(key.secret, c);
+    if (key.has_pubkey && made->public_key() != key.pubkey)
+    {
+      err = "the public key " + epee::string_tools::pod_to_hex(key.pubkey) + " is not the one that the secret key beside it has on this network: that is " + epee::string_tools::pod_to_hex(made->public_key());
+      return nullptr;
+    }
+    return made;
+  }
+  //------------------------------------------------------------------
+  bool pos_validator::read_key_file(const std::string &file, std::vector<file_key> &keys, std::string &err)
   {
     keys.clear();
     epee::wipeable_string text;
@@ -292,21 +341,21 @@ namespace cryptonote
       ++n;
       if (line.empty() || line[0] == '#')
         continue;
-      pos::bls_secret_key sk;
-      const bool ok = key_from_hex(line, sk);
+      file_key key;
+      const bool ok = parse_key_line(line, key);
       memwipe(&line[0], line.size());
       if (!ok)
       {
-        err = file + ", line " + std::to_string(n) + ": not a validator key (64 hexadecimal digits)";
+        err = file + ", line " + std::to_string(n) + ": not a validator key (the secret key as 64 hexadecimal digits and, behind it or left out, the public key as 96)";
         keys.clear();
         return false;
       }
-      keys.push_back(sk);
+      keys.push_back(key);
     }
     return true;
   }
   //------------------------------------------------------------------
-  bool pos_validator::add_key_to_file(const std::string &file, pos::bls_secret_key &key, pos::bls_public_key &pubkey, std::string &err)
+  bool pos_validator::add_key_to_file(const std::string &file, const pos::config &c, pos::validator_secret_key &key, pos::validator_public_key &pubkey, std::string &err)
   {
     epee::wipeable_string text;
     if (file_exists(file))
@@ -320,16 +369,14 @@ namespace cryptonote
     }
     else
     {
-      text += "# Rapd validator keys: one secret key per line. Whoever reads this file can get the validators slashed.\n";
+      text += "# Rapd validator keys, one validator per line: the secret key, the public key. Whoever reads this file can get the validators slashed.\n";
     }
-    pos::bls::generate_secret_key(key);
-    if (!pos::bls::secret_key_to_public_key(key, pubkey))
-    {
-      err = "failed to make a key";
-      return false;
-    }
+    pos::generate_secret_key(key);
+    pubkey = make_long_term_key(key, c)->public_key();
     std::string hex = key_to_hex(key);
     text += hex;
+    text += ' ';
+    text += epee::string_tools::pod_to_hex(pubkey);
     text += '\n';
     memwipe(&hex[0], hex.size());
     if (!write_file_durably(file, text, true))
@@ -344,7 +391,8 @@ namespace cryptonote
   {
     m_key_file = key_file;
     m_protection_file = key_file + ".protection";
-    std::vector<pos::bls_secret_key> keys;
+    m_config = m_core.get_blockchain_storage().with_pos([](const pos_chain &p) { return p.config(); });
+    std::vector<file_key> keys;
     std::string err;
     if (!read_key_file(key_file, keys, err))
     {
@@ -352,24 +400,25 @@ namespace cryptonote
       return false;
     }
     m_keys.clear();
-    for (const pos::bls_secret_key &sk: keys)
+    m_key_numbers.clear();
+    for (const file_key &f: keys)
     {
       key_entry k;
-      k.secret = sk;
-      if (!pos::bls::secret_key_to_public_key(sk, k.pubkey))
+      k.secret = f.secret;
+      k.long_term = make_long_term_key(f, m_config, err);
+      if (!k.long_term)
       {
-        MERROR("Validator keys: a key of " << key_file << " is not usable");
+        MERROR("Validator keys: " << key_file << ": " << err);
         return false;
       }
+      k.pubkey = k.long_term->public_key();
+      k.index = NO_INDEX;
       k.proposed = false;
       k.last_proposal_slot = 0;
       k.attested = false;
       k.last_source_epoch = 0;
       k.last_target_epoch = 0;
-      bool twice = false;
-      for (const key_entry &o: m_keys)
-        twice = twice || o.pubkey == k.pubkey;
-      if (!twice)
+      if (m_key_numbers.emplace(k.pubkey, m_keys.size()).second)
         m_keys.push_back(k);
     }
     if (m_keys.empty())
@@ -533,9 +582,9 @@ namespace cryptonote
     return write_protection_file(m_protection_file, records);
   }
   //------------------------------------------------------------------
-  std::vector<pos::bls_public_key> pos_validator::get_public_keys() const
+  std::vector<pos::validator_public_key> pos_validator::get_public_keys() const
   {
-    std::vector<pos::bls_public_key> keys;
+    std::vector<pos::validator_public_key> keys;
     keys.reserve(m_keys.size());
     for (const key_entry &k: m_keys)
       keys.push_back(k.pubkey);
@@ -549,8 +598,12 @@ namespace cryptonote
       return false;
     if (m_stop)
       return true;
-    m_thread = boost::thread(&pos_validator::run, this);
     m_running = true;
+    // the keys of the current period are wanted soon, but the rest of the node goes on beside them
+    const unsigned threads = tools::get_max_concurrency();
+    for (unsigned i = 0; i < (threads > 1 ? threads - 1 : 1); ++i)
+      m_key_threads.emplace_back(&pos_validator::make_keys, this);
+    m_thread = boost::thread(&pos_validator::run, this);
     return true;
   }
   //------------------------------------------------------------------
@@ -562,14 +615,176 @@ namespace cryptonote
       return;
     if (m_thread.joinable())
       m_thread.join();
+    for (boost::thread &t: m_key_threads)
+      if (t.joinable())
+        t.join();
+    m_key_threads.clear();
     m_running = false;
+  }
+  //------------------------------------------------------------------
+  size_t pos_validator::ready_key_count() const
+  {
+    const boost::lock_guard<boost::mutex> lock(m_periods_lock);
+    size_t ready = 0;
+    for (const key_entry &k: m_keys)
+    {
+      const auto current = k.periods.find(m_period);
+      if (m_has_period && current != k.periods.end() && current->second->announced)
+        ++ready;
+    }
+    return ready;
+  }
+  //------------------------------------------------------------------
+  void pos_validator::prepare_keys()
+  {
+    uint64_t genesis_time = 0;
+    if (!m_core.get_blockchain_storage().with_pos([&](const pos_chain &p) { genesis_time = p.anchor().genesis_time; return p.started(); }))
+      return;
+    const uint64_t now = now_ms() / 1000;
+    want_keys(pos::key_period(genesis_time, now > genesis_time ? (now - genesis_time) / m_config.seconds_per_epoch() : 0, m_config));
+  }
+  //------------------------------------------------------------------
+  void pos_validator::want_keys(uint64_t period)
+  {
+    const boost::lock_guard<boost::mutex> lock(m_periods_lock);
+    const bool changed = !m_has_period || m_period != period;
+    m_has_period = true;
+    m_period = period;
+    bool made = true;
+    for (key_entry &k: m_keys)
+    {
+      // (the clock may have been set back as well)
+      for (auto it = k.periods.begin(); it != k.periods.end(); )
+      {
+        if (it->first == period || it->first == period + 1)
+          ++it;
+        else
+          it = k.periods.erase(it);
+      }
+      for (uint64_t p: {period, period + 1})
+        if (!k.periods.count(p))
+          k.periods[p] = std::make_shared<period_entry>(k.secret, k.pubkey, p, m_config);
+      made = made && k.periods[period]->announced;
+    }
+    if (changed)
+    {
+      m_said_made = made;
+      if (!made)
+        MGINFO("Validator keys: making the one-time keys of " << m_keys.size() << " validator(s) for the current period");
+    }
+  }
+  //------------------------------------------------------------------
+  void pos_validator::make_keys()
+  {
+    MLOG_SET_THREAD_NAME("[validator keys]");
+    while (!m_stop)
+    {
+      bool worked = false;
+      try
+      {
+        worked = make_some_keys();
+      }
+      catch (const std::exception &e)
+      {
+        MERROR("Validator keys: " << e.what());
+      }
+      if (!worked)
+        boost::this_thread::sleep_for(boost::chrono::milliseconds(50));
+    }
+  }
+  //------------------------------------------------------------------
+  bool pos_validator::make_some_keys()
+  {
+    period_ptr entry;
+    key_entry *owner = NULL;
+    uint64_t period = 0;
+    bool votes = false, next = false;
+    uint32_t part = 0;
+    {
+      const boost::lock_guard<boost::mutex> lock(m_periods_lock);
+      if (!m_has_period)
+        return false;
+      // The current period's first, and of those the ones for votes: they are made quickly, and every validator votes in
+      // every epoch. The ones of the next period have hours: one thread is enough.
+      for (unsigned step = 0; step < 4 && !entry; ++step)
+      {
+        votes = step % 2 == 0;
+        next = step >= 2;
+        if (next && m_next_period_threads > 0)
+          return false;
+        period = m_period + (next ? 1 : 0);
+        for (key_entry &k: m_keys)
+        {
+          const auto it = k.periods.find(period);
+          if (it == k.periods.end())
+            continue;
+          period_entry::progress &p = votes ? it->second->votes : it->second->blocks;
+          if (p.given >= (votes ? it->second->keys.votes() : it->second->keys.blocks()).parts())
+            continue;
+          part = p.given++;
+          entry = it->second;
+          owner = &k;
+          break;
+        }
+      }
+      if (!entry)
+        return false;
+      if (next)
+        ++m_next_period_threads;
+    }
+    pos::lms::tree &tree = votes ? entry->keys.votes() : entry->keys.blocks();
+    bool failed = true;
+    const epee::scope_guard when_done([&]()
+    {
+      const boost::lock_guard<boost::mutex> lock(m_periods_lock);
+      if (next)
+        --m_next_period_threads;
+      // (a part is missing then: want_keys() has the work begin again)
+      const auto it = owner->periods.find(period);
+      if (failed && it != owner->periods.end() && it->second == entry)
+        owner->periods.erase(it);
+    });
+    tree.make_part(part);
+    const boost::lock_guard<boost::mutex> lock(m_periods_lock);
+    period_entry::progress &p = votes ? entry->votes : entry->blocks;
+    if (++p.done == tree.parts())
+    {
+      tree.finish();
+      p.made = true;
+      if (entry->votes.made && entry->blocks.made)
+      {
+        if (!entry->keys.announce(*owner->long_term))
+          throw std::runtime_error("the announcement of a period's keys could not be signed");
+        entry->announced = true;
+        MINFO("Validator " << pos::short_name(owner->pubkey) << ": the one-time keys of period " << period << " are made");
+        const auto is_ready = [this](const key_entry &k) { const auto it = k.periods.find(m_period); return it != k.periods.end() && it->second->announced; };
+        if (!m_said_made && std::all_of(m_keys.begin(), m_keys.end(), is_ready))
+        {
+          m_said_made = true;
+          MGINFO("Validator keys: the one-time keys of " << m_keys.size() << " validator(s) for the current period are made");
+        }
+      }
+    }
+    failed = false;
+    return true;
+  }
+  //------------------------------------------------------------------
+  pos_validator::period_ptr pos_validator::get_keys(const key_entry &k, uint64_t period, made_part part) const
+  {
+    const boost::lock_guard<boost::mutex> lock(m_periods_lock);
+    const auto it = k.periods.find(period);
+    if (it == k.periods.end())
+      return nullptr;
+    const bool made = part == made_part::votes ? it->second->votes.made : part == made_part::blocks ? it->second->blocks.made : it->second->announced;
+    return made ? it->second : nullptr;
   }
   //------------------------------------------------------------------
   void pos_validator::run()
   {
     MLOG_SET_THREAD_NAME("[validator]");
     uint64_t current_slot = 0, current_genesis_time = 0;
-    bool have_slot = false, proposed = true, attested = true;
+    bool have_slot = false, proposed = true, announced = true, attested = true;
+    uint64_t keys_looked_at_ms = 0, announced_early_ms = 0;
     bool have_resets = false;
     uint64_t lost_ms = 0;       // what had come of the slots that start up to this time is lost
     bool said_waiting = false, said_silent = false;
@@ -585,6 +800,13 @@ namespace cryptonote
         Blockchain &bc = m_core.get_blockchain_storage();
         if (!bc.pos_started())
           continue;
+        // the one-time keys take a while to make, so that begins before all that follows
+        const uint64_t now = now_ms();
+        if (now < keys_looked_at_ms || now - keys_looked_at_ms >= KEY_CHECK_MS)
+        {
+          keys_looked_at_ms = now;
+          prepare_keys();
+        }
         // a node that is behind would vote for an old head and propose where nobody builds
         if (std::chrono::steady_clock::now() < ready_time || !m_core.is_chain_synchronized())
         {
@@ -613,9 +835,17 @@ namespace cryptonote
           have_slot = false;
           continue;
         }
-        const uint64_t now = now_ms();
         if (now < genesis_time * 1000)
-          continue;     // the block that proof of stake starts from carries a time that has not come yet
+        {
+          // The block that proof of stake starts from carries a time that has not come yet. The first blocks can
+          // take in the more announcements the more of them are known by then.
+          if (now < announced_early_ms || now - announced_early_ms >= KEY_CHECK_MS)
+          {
+            announced_early_ms = now;
+            announce(0);
+          }
+          continue;
+        }
         const uint64_t slot = (now / 1000 - genesis_time) / seconds_per_slot;
         if (!have_slot || slot != current_slot || genesis_time != current_genesis_time)
         {
@@ -623,10 +853,11 @@ namespace cryptonote
           current_slot = slot;
           current_genesis_time = genesis_time;
           // Slot 0 belongs to the block that proof of stake starts from: there is nothing to
-          // propose in it. Its committee votes like that of every other slot, for that block;
-          // without the vote its members would be penalised for the first epoch.
+          // propose in it. Nor can its committee vote: the chain knows nobody's one-time keys before
+          // it has a block that takes them in.
           proposed = slot == 0;
-          attested = false;
+          announced = false;
+          attested = slot == 0;
           said_silent = false;
         }
         const uint64_t slot_ms = (genesis_time + slot * seconds_per_slot) * 1000;
@@ -656,6 +887,12 @@ namespace cryptonote
           propose(slot);
           continue;
         }
+        if (!announced)
+        {
+          announced = true;
+          announce(slot);
+          continue;
+        }
         if (!attested)
         {
           // vote when the slot's block has come, or when a third of the slot has passed without one
@@ -674,13 +911,121 @@ namespace cryptonote
     }
   }
   //------------------------------------------------------------------
+  void pos_validator::find_validators(const pos::state &s, uint64_t epoch)
+  {
+    // A validator's number changes only if the chain does. New ones are looked for once in an epoch.
+    const std::vector<pos::validator> &validators = s.validators();
+    bool found = m_index_epoch == epoch;
+    for (const key_entry &k: m_keys)
+      found = found && (k.index == NO_INDEX || (k.index < validators.size() && validators[k.index].pubkey == k.pubkey));
+    if (found)
+      return;
+    for (key_entry &k: m_keys)
+      k.index = NO_INDEX;
+    for (size_t i = 0; i < validators.size(); ++i)
+    {
+      const auto own = m_key_numbers.find(validators[i].pubkey);
+      if (own != m_key_numbers.end())
+        m_keys[own->second].index = i;
+    }
+    m_index_epoch = epoch;
+  }
+  //------------------------------------------------------------------
+  void pos_validator::announce(uint64_t slot)
+  {
+    struct unknown_keys
+    {
+      key_entry *key;
+      uint64_t period;
+      uint64_t activation_epoch;
+    };
+    std::vector<unknown_keys> unknown;
+    const uint64_t epoch = m_config.epoch_at_slot(slot);
+    uint64_t genesis_time = 0, current = 0;
+    m_core.get_blockchain_storage().with_pos([&](const pos_chain &p) {
+      std::string err;
+      const std::shared_ptr<const pos::state> s = p.started() ? p.get_state_at_slot(p.get_head(), slot, err) : std::shared_ptr<const pos::state>();
+      if (!s)
+        return false;
+      genesis_time = s->genesis_time;
+      current = pos::key_period(genesis_time, epoch, m_config);
+      find_validators(*s, epoch);
+      for (key_entry &k: m_keys)
+      {
+        if (k.index == NO_INDEX)
+          continue;
+        const pos::validator &v = s->validators()[k.index];
+        for (uint64_t period: {current, current + 1})
+        {
+          // what the chain does not know, of a period in which the validator has duties
+          uint64_t first_epoch, last_epoch;
+          pos::get_period_epochs(genesis_time, period, m_config, first_epoch, last_epoch);
+          if (!v.slashed && v.activation_epoch <= last_epoch && v.exit_epoch > std::max(epoch, first_epoch) && !s->keys().find(k.index, period))
+            unknown.push_back({&k, period, v.activation_epoch});
+        }
+      }
+      return true;
+    });
+
+    NOTIFY_POS_MESSAGES::request arg = AUTO_VAL_INIT(arg);
+    for (const unknown_keys &u: unknown)
+    {
+      const period_ptr keys = get_keys(*u.key, u.period, made_part::announcement);
+      if (!keys)
+        continue;
+      // The keys of the next period are made known in the first half of this one, at a time that is the
+      // validator's own: a block takes in a few announcements. Those of this period are late already.
+      const bool is_next = u.period != current;
+      if (is_next)
+      {
+        std::string text(reinterpret_cast<const char*>(u.key->pubkey.data), sizeof(u.key->pubkey.data));
+        text += std::to_string(u.period);
+        const crypto::hash h = pos::sha256(text);
+        uint64_t number;
+        memcpy(&number, h.data, sizeof(number));
+        if (pos::vote_key_number(genesis_time, epoch, m_config) < number % ((m_config.epochs_per_key_period() + 1) / 2))
+          continue;
+      }
+      // again until the chain has it: a message may have reached nobody
+      const uint64_t pause = is_next ? m_config.slots_per_epoch : std::max<uint64_t>(1, m_config.slots_per_epoch / 4);
+      if (keys->sent && slot >= keys->sent_slot && slot - keys->sent_slot < pause)
+        continue;
+      keys->sent = true;
+      keys->sent_slot = slot;
+      // (after 31 years on the main network)
+      if (u.period >= pos::key_period(genesis_time, u.activation_epoch, m_config) + pos::announcement_keys(m_config))
+      {
+        MERROR("Validator " << pos::short_name(u.key->pubkey) << ": its key has announced one-time keys for " << pos::announcement_keys(m_config)
+            << " periods and cannot do so again. Let the validator leave, and stake the coins with a new key");
+        continue;
+      }
+      pos::key_announcement a;
+      a.validator_index = u.key->index;
+      a.period = u.period;
+      a.keys = keys->keys.announced();
+      arg.key_announcements.push_back(t_serializable_object_to_blob(a));
+      MINFO("Validator " << pos::short_name(u.key->pubkey) << ": announces its one-time keys of period " << u.period << (is_next ? ", the next one" : ", the current one"));
+    }
+    if (arg.empty())
+      return;
+    NOTIFY_POS_MESSAGES::request relay = AUTO_VAL_INIT(relay);
+    if (!m_core.handle_incoming_pos_messages(arg, relay))
+    {
+      MERROR("Validator duties: this node refuses its own announcement of keys in slot " << slot);
+      return;
+    }
+    // (this node may know them already: they go out again all the same)
+    m_core.relay_pos_messages(arg);
+  }
+  //------------------------------------------------------------------
   void pos_validator::propose(uint64_t slot)
   {
     Blockchain &bc = m_core.get_blockchain_storage();
     // the head as it is at the start of the slot
     bc.pos_tick();
-    pos::bls_public_key proposer;
-    bool other_block = false;
+    pos::validator_public_key proposer;
+    uint64_t period = 0;
+    bool other_block = false, keys_known = false;
     const bool known = bc.with_pos([&](const pos_chain &p) {
       if (p.resets() != m_resets)
         return false;     // (run() says so)
@@ -695,27 +1040,27 @@ namespace cryptonote
       if (s->validators()[index].slashed)
         return false;
       proposer = s->validators()[index].pubkey;
+      period = pos::key_period(s->genesis_time, m_config.epoch_at_slot(slot), m_config);
+      keys_known = s->keys().find(index, period) != NULL;
       // a block of the slot's proposer that is here already (it may be the head itself)
       other_block = p.has_other_proposal(slot, index, crypto::null_hash);
       return true;
     });
     if (!known)
       return;
-    key_entry *key = NULL;
-    for (key_entry &k: m_keys)
-      if (k.pubkey == proposer)
-        key = &k;
-    if (!key)
+    const auto own = m_key_numbers.find(proposer);
+    if (own == m_key_numbers.end())
       return;
+    key_entry *const key = &m_keys[own->second];
     if (key->proposed && slot <= key->last_proposal_slot)
     {
-      MWARNING("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << ": no block for slot " << slot << ", a block was already signed for slot " << key->last_proposal_slot);
+      MWARNING("Validator " << pos::short_name(key->pubkey) << ": no block for slot " << slot << ", a block was already signed for slot " << key->last_proposal_slot);
       return;
     }
     // A block of this validator for this slot that was not made here: its key signs on another
     // node as well. A second block for the slot would get the validator slashed.
     const auto key_is_in_use_elsewhere = [&]() {
-      MERROR("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << ": another block of this validator for slot " << slot
+      MERROR("Validator " << pos::short_name(key->pubkey) << ": another block of this validator for slot " << slot
           << " has been seen, so its key is in use on another node as well. No block is signed here. A key that signs on two nodes gets its validator slashed.");
     };
     if (other_block)
@@ -724,12 +1069,20 @@ namespace cryptonote
       return;
     }
 
+    // (a block brings the announcement itself if the chain does not know the keys)
+    const period_ptr keys = get_keys(*key, period, keys_known ? made_part::blocks : made_part::announcement);
+    if (!keys)
+    {
+      MWARNING("Validator " << pos::short_name(key->pubkey) << ": no block for slot " << slot << ", its one-time keys of this period are not made yet");
+      return;
+    }
+
     block b;
     std::vector<blobdata> txs;
     std::string err;
-    if (!bc.create_pos_block(key->secret, slot, true, b, txs, err))
+    if (!bc.create_pos_block(keys->keys, slot, true, b, txs, err))
     {
-      MERROR("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << ": failed to make the block of slot " << slot << ": " << err);
+      MERROR("Validator " << pos::short_name(key->pubkey) << ": failed to make the block of slot " << slot << ": " << err);
       return;
     }
     const crypto::hash id = get_block_hash(b);
@@ -755,16 +1108,15 @@ namespace cryptonote
       MERROR("Validator keys: cannot write " << m_protection_file << ": the block of slot " << slot << " is not signed");
       return;
     }
-    const pos::bls_secret_key &secret = key->secret;
-    if (!bc.with_pos([&](const pos_chain &p) { return p.sign_block(b, id, secret, b.pos_signature); }))
+    if (!bc.with_pos([&](const pos_chain &p) { return p.sign_block(b, id, keys->keys, b.pos_signature); }))
     {
-      MERROR("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << ": failed to sign the block of slot " << slot);
+      MERROR("Validator " << pos::short_name(key->pubkey) << ": failed to sign the block of slot " << slot);
       return;
     }
     if (m_core.handle_pos_block_made(b, txs))
-      MGINFO_GREEN("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << " proposed block " << id << " at height " << get_block_height(b) << " for slot " << slot << ", " << b.tx_hashes.size() << " transaction(s)");
+      MGINFO_GREEN("Validator " << pos::short_name(key->pubkey) << " proposed block " << id << " at height " << get_block_height(b) << " for slot " << slot << ", " << b.tx_hashes.size() << " transaction(s)");
     else
-      MWARNING("Validator " << epee::string_tools::pod_to_hex(key->pubkey).substr(0, 16) << ": the block of slot " << slot << " did not become the chain's top block");
+      MWARNING("Validator " << pos::short_name(key->pubkey) << ": the block of slot " << slot << " did not become the chain's top block");
   }
   //------------------------------------------------------------------
   void pos_validator::attest(uint64_t slot)
@@ -777,10 +1129,14 @@ namespace cryptonote
       key_entry *key;
       uint64_t index;       // the validator's
       bool other_vote;      // another vote of the validator for this epoch has been seen
+      bool keys_known;      // the chain has the validator's announcement for the period, with this root of its keys for votes
+      pos::lms::node known_root;
+      period_ptr keys;
     };
     std::vector<duty> duties;
     pos::attestation_data data;
     crypto::hash signing_root = crypto::null_hash;
+    uint64_t genesis_time = 0;
     std::string err;
     const bool ok = bc.with_pos([&](const pos_chain &p) {
       if (p.resets() != m_resets)
@@ -801,12 +1157,14 @@ namespace cryptonote
         // (the vote of a slashed validator earns nothing and counts for nothing)
         if (s->validators()[index].slashed)
           continue;
-        const pos::bls_public_key &pubkey = s->validators()[index].pubkey;
-        for (key_entry &k: m_keys)
-          if (k.pubkey == pubkey)
-            duties.push_back({&k, index, p.has_other_vote(index, data)});
+        const auto own = m_key_numbers.find(s->validators()[index].pubkey);
+        if (own == m_key_numbers.end())
+          continue;
+        const pos::registered_keys *known = pos::get_registered_keys(*s, index, data.target.epoch, m_config);
+        duties.push_back({&m_keys[own->second], index, p.has_other_vote(index, data), known != NULL, known ? known->votes : pos::lms::node(), nullptr});
       }
       signing_root = pos::attestation_signing_root(data, p.config(), p.anchor().id);
+      genesis_time = s->genesis_time;
       return true;
     });
     if (!ok)
@@ -828,19 +1186,32 @@ namespace cryptonote
       uint64_t last_target_epoch;
     };
     std::vector<vote_record> before;
-    for (const duty &d: duties)
+    for (duty &d: duties)
     {
       key_entry &k = *d.key;
+      // No vote that nobody can check: the chain of the block that it names has to know what it is signed with.
+      d.keys = get_keys(k, pos::key_period(genesis_time, data.target.epoch, m_config), made_part::votes);
+      if (!d.keys || !d.keys_known)
+      {
+        MWARNING("Validator " << pos::short_name(k.pubkey) << ": no vote in slot " << slot << ", "
+            << (d.keys ? "the chain does not have the announcement of its one-time keys of this period yet" : "its one-time keys of this period are not made yet"));
+        continue;
+      }
+      if (d.known_root != d.keys->keys.votes().root())
+      {
+        MERROR("Validator " << pos::short_name(k.pubkey) << ": no vote in slot " << slot << ", the chain has another announcement of its one-time keys of this period, which was not made by this program");
+        continue;
+      }
       if (d.other_vote && !(k.attested && data.target.epoch <= k.last_target_epoch))
       {
         // a vote of this validator for this epoch that was not made here, and that says something else
-        MERROR("Validator " << epee::string_tools::pod_to_hex(k.pubkey).substr(0, 16) << ": another vote of this validator for epoch " << data.target.epoch
+        MERROR("Validator " << pos::short_name(k.pubkey) << ": another vote of this validator for epoch " << data.target.epoch
             << " has been seen, so its key is in use on another node as well. No vote is signed here. A key that signs on two nodes gets its validator slashed.");
         continue;
       }
       if (k.attested && (data.target.epoch <= k.last_target_epoch || data.source.epoch < k.last_source_epoch))
       {
-        MWARNING("Validator " << epee::string_tools::pod_to_hex(k.pubkey).substr(0, 16) << ": no vote in slot " << slot << " (source epoch " << data.source.epoch << ", target epoch " << data.target.epoch
+        MWARNING("Validator " << pos::short_name(k.pubkey) << ": no vote in slot " << slot << " (source epoch " << data.source.epoch << ", target epoch " << data.target.epoch
             << "), a vote with source " << k.last_source_epoch << " and target " << k.last_target_epoch << " was already signed");
         continue;
       }
@@ -871,9 +1242,9 @@ namespace cryptonote
       pos::single_attestation vote;
       vote.attester_index = d.index;
       vote.data = data;
-      if (!pos::bls::sign(d.key->secret, signing_root, vote.signature))
+      if (!d.keys->keys.sign_vote(genesis_time, data.target.epoch, signing_root, vote.signature))
       {
-        MERROR("Validator " << epee::string_tools::pod_to_hex(d.key->pubkey).substr(0, 16) << ": failed to sign the vote of slot " << slot);
+        MERROR("Validator " << pos::short_name(d.key->pubkey) << ": failed to sign the vote of slot " << slot);
         continue;
       }
       arg.attestations.push_back(t_serializable_object_to_blob(vote));

@@ -75,6 +75,7 @@
 #include "mnemonics/electrum-words.h"
 #include "multisig/multisig.h"
 #include "wallet/wallet_args.h"
+#include "cryptonote_core/pos_tx.h"
 #include "cryptonote_core/pos_validator.h"
 #include "pos/pos_tax.h"
 #include "version.h"
@@ -3141,7 +3142,7 @@ simple_wallet::simple_wallet()
   m_cmd_binder.set_handler("from_staking",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::from_staking_cmd, _1),
                            tr(USAGE_FROM_STAKING),
-                           tr("Move what a validator's staking wallet holds and can spend (what the validator paid out, and its stake after it has left) to this wallet. The first characters of the validator's public key are enough; \"all\" moves the coins of every staking wallet."));
+                           tr("Move what a validator's staking wallet holds and can spend (what the validator paid out, and its stake after it has left) to this wallet. Six or more digits of the validator's public key from the 17th on are enough, as messages show them (those before are the same for all validators); \"all\" moves the coins of every staking wallet."));
   m_cmd_binder.set_handler("validator_genesis_entry",
                            boost::bind(&simple_wallet::on_command, this, &simple_wallet::validator_genesis_entry, _1),
                            tr(USAGE_VALIDATOR_GENESIS_ENTRY),
@@ -7319,13 +7320,12 @@ bool simple_wallet::sweep_below(const std::vector<std::string> &args_)
   return true;
 }
 //----------------------------------------------------------------------------------------------------
-// The validator key that a command names: the key file and, when the file holds several keys,
-// the validator's public key.
-static bool get_validator_key(const std::vector<std::string> &args, size_t first, pos::bls_secret_key &key, pos::bls_public_key &pubkey)
+// The validators of a key file, all with their public keys. Where the file does not have one it is worked out, which
+// takes a second or two.
+static bool get_validator_keys(const std::string &file, cryptonote::network_type nettype, std::vector<cryptonote::pos_validator::file_key> &keys)
 {
-  std::vector<pos::bls_secret_key> keys;
   std::string err;
-  if (!cryptonote::pos_validator::read_key_file(args[first], keys, err))
+  if (!cryptonote::pos_validator::read_key_file(file, keys, err))
   {
     fail_msg_writer() << sw::tr("Validator keys: ") << err;
     return false;
@@ -7335,41 +7335,48 @@ static bool get_validator_key(const std::vector<std::string> &args, size_t first
     fail_msg_writer() << sw::tr("The file holds no validator key");
     return false;
   }
-  std::vector<pos::bls_public_key> pubkeys(keys.size());
-  for (size_t i = 0; i < keys.size(); ++i)
+  for (cryptonote::pos_validator::file_key &key: keys)
   {
-    if (!pos::bls::secret_key_to_public_key(keys[i], pubkeys[i]))
-    {
-      fail_msg_writer() << sw::tr("A key of the file is not usable");
-      return false;
-    }
+    if (key.has_pubkey)
+      continue;
+    key.pubkey = cryptonote::pos_validator::make_long_term_key(key.secret, cryptonote::get_pos_network_config(nettype))->public_key();
+    key.has_pubkey = true;
   }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+// The validator key that a command names: the key file and, when the file holds several keys,
+// the validator's public key. NULL if there is none, which the user has been told then.
+static std::shared_ptr<const pos::long_term_key> get_validator_key(const std::vector<std::string> &args, size_t first, cryptonote::network_type nettype)
+{
+  std::vector<cryptonote::pos_validator::file_key> keys;
+  if (!get_validator_keys(args[first], nettype, keys))
+    return nullptr;
+  size_t n = 0;
   if (args.size() > first + 1)
   {
     std::string wanted = args[first + 1];
     boost::algorithm::to_lower(wanted);
-    for (size_t i = 0; i < keys.size(); ++i)
+    while (n < keys.size() && epee::string_tools::pod_to_hex(keys[n].pubkey) != wanted)
+      ++n;
+    if (n == keys.size())
     {
-      if (epee::string_tools::pod_to_hex(pubkeys[i]) == wanted)
-      {
-        key = keys[i];
-        pubkey = pubkeys[i];
-        return true;
-      }
+      fail_msg_writer() << sw::tr("The file holds no key of that validator");
+      return nullptr;
     }
-    fail_msg_writer() << sw::tr("The file holds no key of that validator");
-    return false;
   }
-  if (keys.size() != 1)
+  else if (keys.size() != 1)
   {
     fail_msg_writer() << sw::tr("The file holds several keys. Name the validator's public key, one of:");
-    for (const pos::bls_public_key &k: pubkeys)
-      message_writer() << "  " << epee::string_tools::pod_to_hex(k);
-    return false;
+    for (const cryptonote::pos_validator::file_key &k: keys)
+      message_writer() << "  " << epee::string_tools::pod_to_hex(k.pubkey);
+    return nullptr;
   }
-  key = keys[0];
-  pubkey = pubkeys[0];
-  return true;
+  std::string err;
+  const std::shared_ptr<const pos::long_term_key> key = cryptonote::pos_validator::make_long_term_key(keys[n], cryptonote::get_pos_network_config(nettype), err);
+  if (!key)
+    fail_msg_writer() << sw::tr("Validator keys: ") << err;
+  return key;
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::validator_new_key(const std::vector<std::string> &args)
@@ -7379,10 +7386,10 @@ bool simple_wallet::validator_new_key(const std::vector<std::string> &args)
     PRINT_USAGE(USAGE_VALIDATOR_NEW_KEY);
     return true;
   }
-  pos::bls_secret_key key;
-  pos::bls_public_key pubkey;
+  pos::validator_secret_key key;
+  pos::validator_public_key pubkey;
   std::string err;
-  if (!cryptonote::pos_validator::add_key_to_file(args[0], key, pubkey, err))
+  if (!cryptonote::pos_validator::add_key_to_file(args[0], cryptonote::get_pos_network_config(m_wallet->nettype()), key, pubkey, err))
   {
     fail_msg_writer() << tr("Failed to add a validator key: ") << err;
     return true;
@@ -7418,7 +7425,7 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
   bool with_amount = local_args.size() == 3;
   if (local_args.size() == 2)
   {
-    pos::bls_public_key named;
+    pos::validator_public_key named;
     with_amount = !(local_args[1].size() == 2 * sizeof(named.data) && epee::string_tools::hex_to_pod(local_args[1], named));
   }
   uint64_t amount = 0;
@@ -7427,10 +7434,10 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
     fail_msg_writer() << tr("amount is wrong: ") << local_args[0];
     return true;
   }
-  pos::bls_secret_key key;
-  pos::bls_public_key pubkey;
-  if (!get_validator_key(local_args, with_amount ? 1 : 0, key, pubkey))
+  const std::shared_ptr<const pos::long_term_key> key = get_validator_key(local_args, with_amount ? 1 : 0, m_wallet->nettype());
+  if (!key)
     return true;
+  const pos::validator_public_key pubkey = key->public_key();
   if (!try_connect_to_daemon())
     return true;
 
@@ -7439,7 +7446,7 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
   // The deposit is made from the validator's staking wallet, so that it does not publish this wallet's address
   // (staking_commands.inl). What follows is for a wallet that cannot have staking wallets, and for a validator
   // that pays out to the wallet's own address already.
-  if (stake_from_staking_wallet(key, pubkey, amount, priority, subaddr_indices))
+  if (stake_from_staking_wallet(*key, amount, priority, subaddr_indices))
     return true;
 
   try
@@ -7448,7 +7455,7 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
     const size_t fake_outs_count = m_wallet->adjust_mixin(DEFAULT_MIX);
     std::vector<tools::wallet2::pending_tx> ptx_vector(1);
     std::string err;
-    if (!m_wallet->create_stake_transaction(key, amount, fake_outs_count, priority, m_current_subaddress_account, subaddr_indices, ptx_vector[0], err))
+    if (!m_wallet->create_stake_transaction(*key, amount, fake_outs_count, priority, m_current_subaddress_account, subaddr_indices, ptx_vector[0], err))
     {
       fail_msg_writer() << err;
       return true;
@@ -7457,7 +7464,7 @@ bool simple_wallet::stake(const std::vector<std::string> &args_)
     // what the validator holds with this deposit
     cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
     cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
-    if (!m_wallet->get_pos_info(info, err) || !m_wallet->get_pos_validators(std::vector<pos::bls_public_key>(1, pubkey), validators, err) || validators.validators.size() != 1)
+    if (!m_wallet->get_pos_info(info, err) || !m_wallet->get_pos_validators(std::vector<pos::validator_public_key>(1, pubkey), validators, err) || validators.validators.size() != 1)
     {
       fail_msg_writer() << (err.empty() ? std::string(tr("The daemon's answer about the validator is not understood")) : err);
       return true;
@@ -7510,19 +7517,18 @@ bool simple_wallet::validator_genesis_entry(const std::vector<std::string> &args
     PRINT_USAGE(USAGE_VALIDATOR_GENESIS_ENTRY);
     return true;
   }
-  pos::bls_secret_key key;
-  pos::bls_public_key pubkey;
-  if (!get_validator_key(args, 0, key, pubkey))
+  const std::shared_ptr<const pos::long_term_key> key = get_validator_key(args, 0, m_wallet->nettype());
+  if (!key)
     return true;
   std::string entry, err;
-  if (!m_wallet->make_validator_genesis_entry(key, entry, err))
+  if (!m_wallet->make_validator_genesis_entry(*key, entry, err))
   {
     fail_msg_writer() << err;
     return true;
   }
   success_msg_writer() << entry;
   message_writer() << boost::format(tr("This line names the validator %s as one of the validators that proof of stake starts with, paying out to this wallet's address %s. It holds nothing secret. It counts only as a part of the programs that the network runs: give it to whoever sets up the network's start."))
-    % epee::string_tools::pod_to_hex(pubkey) % m_wallet->get_account().get_public_address_str(m_wallet->nettype());
+    % epee::string_tools::pod_to_hex(key->public_key()) % m_wallet->get_account().get_public_address_str(m_wallet->nettype());
   return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -7533,15 +7539,14 @@ bool simple_wallet::validator_exit(const std::vector<std::string> &args)
     PRINT_USAGE(USAGE_VALIDATOR_EXIT);
     return true;
   }
-  pos::bls_secret_key key;
-  pos::bls_public_key pubkey;
-  if (!get_validator_key(args, 0, key, pubkey))
+  const std::shared_ptr<const pos::long_term_key> key = get_validator_key(args, 0, m_wallet->nettype());
+  if (!key)
     return true;
   if (!try_connect_to_daemon())
     return true;
 
   std::stringstream prompt;
-  prompt << boost::format(tr("The validator %s will leave: it stops its duties, and its balance is paid out to its address after the waiting times. An exit cannot be taken back.")) % epee::string_tools::pod_to_hex(pubkey) << ENDL
+  prompt << boost::format(tr("The validator %s will leave: it stops its duties, and its balance is paid out to its address after the waiting times. An exit cannot be taken back.")) % epee::string_tools::pod_to_hex(key->public_key()) << ENDL
     << tr("Is this okay?");
   const std::string accepted = input_line(prompt.str(), true);
   if (std::cin.eof())
@@ -7556,7 +7561,7 @@ bool simple_wallet::validator_exit(const std::vector<std::string> &args)
   {
     uint64_t validator_index = 0, epoch = 0;
     std::string err;
-    if (!m_wallet->submit_validator_exit(key, validator_index, epoch, err))
+    if (!m_wallet->submit_validator_exit(*key, validator_index, epoch, err))
     {
       fail_msg_writer() << err;
       return true;
@@ -7577,27 +7582,14 @@ bool simple_wallet::validator_status(const std::vector<std::string> &args)
     PRINT_USAGE(USAGE_VALIDATOR_STATUS);
     return true;
   }
-  std::vector<pos::bls_public_key> pubkeys;
+  std::vector<pos::validator_public_key> pubkeys;
   if (args.size() == 1)
   {
-    std::vector<pos::bls_secret_key> keys;
-    std::string err;
-    if (!cryptonote::pos_validator::read_key_file(args[0], keys, err))
-    {
-      fail_msg_writer() << tr("Validator keys: ") << err;
+    std::vector<cryptonote::pos_validator::file_key> keys;
+    if (!get_validator_keys(args[0], m_wallet->nettype(), keys))
       return true;
-    }
-    for (const pos::bls_secret_key &k: keys)
-    {
-      pos::bls_public_key pubkey;
-      if (pos::bls::secret_key_to_public_key(k, pubkey))
-        pubkeys.push_back(pubkey);
-    }
-    if (pubkeys.empty())
-    {
-      fail_msg_writer() << tr("The file holds no validator key");
-      return true;
-    }
+    for (const cryptonote::pos_validator::file_key &k: keys)
+      pubkeys.push_back(k.pubkey);
   }
   if (!try_connect_to_daemon())
     return true;
@@ -7631,6 +7623,8 @@ bool simple_wallet::validator_status(const std::vector<std::string> &args)
       message_writer() << boost::format(tr("Proof of stake: started with block %u. Slot %u, epoch %u. Final up to epoch %u (block %u)."))
         % (info.anchor_height + 1) % info.current_slot % info.current_epoch % info.finalized_epoch % info.finalized_height;
       message_writer() << boost::format(tr("Validators: %u, active %u with a stake of %s")) % info.validators % info.active_validators % print_money(info.total_active_balance);
+      if (info.seats_per_epoch && info.active_validators > info.seats_per_epoch)
+        message_writer() << boost::format(tr("Of the active validators %u vote in an epoch. They are drawn for each epoch, and what one earns in it makes up for the epochs that it is not drawn for")) % info.seats_per_epoch;
       // the network tax that the coins at stake pay: a block pays it out to the mother wallet once it is worth an output
       if (info.stake_tax || info.stake_tax_paid)
         message_writer() << boost::format(tr("Network tax of the coins at stake: %s paid out to the mother wallet, %s waits (paid out from %s on)"))
@@ -7657,6 +7651,8 @@ bool simple_wallet::validator_status(const std::vector<std::string> &args)
         message_writer() << boost::format(tr("  %s, validator %u, staked %s, balance %s, counted stake %s")) % v.state % v.index % print_money(v.staked) % print_money(v.balance) % print_money(v.effective_balance);
       else
         message_writer() << "  " << v.state;
+      if (v.known && !v.slashed && !v.keys_known && v.activation_epoch <= validators.current_epoch && v.exit_epoch > validators.current_epoch)
+        message_writer() << tr("  the chain does not have its one-time keys of this period, so its votes do not count: its node makes them known by itself once it runs");
       if (v.pending_deposits)
         message_writer() << boost::format(tr("  deposits that wait to be taken in: %s")) % print_money(v.pending_deposits);
       if (!v.withdrawal_address.empty())

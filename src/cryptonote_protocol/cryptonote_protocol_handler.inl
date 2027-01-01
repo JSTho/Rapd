@@ -3035,7 +3035,7 @@ skip:
   template<class t_core>
   int t_cryptonote_protocol_handler<t_core>::handle_notify_pos_messages(int command, NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& context)
   {
-    MLOG_P2P_MESSAGE("Received NOTIFY_POS_MESSAGES (" << arg.attestations.size() << " votes, " << arg.voluntary_exits.size() << " exits, "
+    MLOG_P2P_MESSAGE("Received NOTIFY_POS_MESSAGES (" << arg.key_announcements.size() << " key announcements, " << arg.attestations.size() << " votes, " << arg.voluntary_exits.size() << " exits, "
         << arg.proposer_slashings.size() << " + " << arg.attester_slashings.size() << " proofs)");
 
     if(context.m_state != cryptonote_connection_context::state_normal)
@@ -3055,7 +3055,7 @@ skip:
     }
 
     // more than a node ever sends at once
-    if (arg.attestations.size() > P2P_POS_NOTIFICATION_MAX_VOTES || arg.voluntary_exits.size() > P2P_POS_NOTIFICATION_MAX_EXITS
+    if (arg.key_announcements.size() > P2P_POS_NOTIFICATION_MAX_KEYS || arg.attestations.size() > P2P_POS_NOTIFICATION_MAX_VOTES || arg.voluntary_exits.size() > P2P_POS_NOTIFICATION_MAX_EXITS
         || arg.proposer_slashings.size() > P2P_POS_NOTIFICATION_MAX_PROOFS || arg.attester_slashings.size() > P2P_POS_NOTIFICATION_MAX_PROOFS)
     {
       LOG_PRINT_CCONTEXT_L1("Too many proof of stake messages in one notification, dropping connection");

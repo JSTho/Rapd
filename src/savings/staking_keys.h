@@ -46,7 +46,7 @@
 // staking wallets of two validators have nothing in common that the chain shows.
 namespace staking
 {
-  // a validator's public key (BLS12-381, compressed), as pos::bls_public_key holds it
+  // a validator's public key, as pos::validator_public_key holds it
   constexpr size_t VALIDATOR_PUBKEY_SIZE = 48;
   typedef unsigned char validator_pubkey[VALIDATOR_PUBKEY_SIZE];
 

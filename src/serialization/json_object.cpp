@@ -310,7 +310,7 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const cryptonote::b
     INSERT_INTO_JSON_OBJECT(dest, pos_state_root, b.pos_state_root);
     INSERT_INTO_JSON_OBJECT(dest, pos_free_weight, b.pos_free_weight);
     INSERT_INTO_JSON_OBJECT(dest, pos_body, epee::to_hex::string(epee::strspan<std::uint8_t>(cryptonote::t_serializable_object_to_blob(b.pos_body))));
-    INSERT_INTO_JSON_OBJECT(dest, pos_signature, b.pos_signature);
+    INSERT_INTO_JSON_OBJECT(dest, pos_signature, epee::to_hex::string(epee::strspan<std::uint8_t>(b.pos_signature.data)));
   }
   INSERT_INTO_JSON_OBJECT(dest, miner_tx, b.miner_tx);
   INSERT_INTO_JSON_OBJECT(dest, tx_hashes, b.tx_hashes);
@@ -341,7 +341,10 @@ void fromJsonValue(const rapidjson::Value& val, cryptonote::block& b)
     GET_FROM_JSON_OBJECT(val, body_hex, pos_body);
     if (!epee::from_hex::to_string(body, body_hex) || !::serialization::parse_binary(body, b.pos_body))
       throw BAD_INPUT();
-    GET_FROM_JSON_OBJECT(val, b.pos_signature, pos_signature);
+    std::string signature_hex;
+    GET_FROM_JSON_OBJECT(val, signature_hex, pos_signature);
+    if (signature_hex.size() > 2 * pos::MAX_HASH_SIGNATURE_SIZE || !epee::from_hex::to_string(b.pos_signature.data, signature_hex))
+      throw BAD_INPUT();
   }
   GET_FROM_JSON_OBJECT(val, b.miner_tx, miner_tx);
   GET_FROM_JSON_OBJECT(val, b.tx_hashes, tx_hashes);

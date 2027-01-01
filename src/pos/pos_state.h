@@ -47,7 +47,10 @@ namespace pos
   {
     uint64_t epoch;
     crypto::hash seed;
-    std::vector<uint64_t> shuffled;       // the validators that are active in the epoch, shuffled
+    uint64_t active_count;                // the validators that are active in the epoch
+    // Those of them that vote in it, shuffled. All of them, or, if there are more than config::seats_per_epoch, as
+    // many as there are seats: the first ones after the shuffle. (Not in Ethereum, where all vote.)
+    std::vector<uint64_t> shuffled;
     uint64_t slots_per_epoch;
 
     // the part of `shuffled` that is the committee of the slot: [first, last)
@@ -74,7 +77,38 @@ namespace pos
     END_SERIALIZE()
   };
 
-  // Everything of a state but the validator registry.
+  // The one-time keys that the validators have announced on a chain (registered_keys), for the period before the
+  // current one, the current and the next one. A node keeps a state for every block that is not final yet, and
+  // these entries change a few at a time: copies share them in blocks of the validators with neighbouring numbers, and
+  // a block of entries is never changed once it is made.
+  class key_registry
+  {
+  public:
+    // the entry of the validator for the period, NULL if there is none
+    const registered_keys *find(uint64_t validator_index, uint64_t period) const;
+    // False if there is one for the validator and the period already: the first one stands.
+    bool add(const registered_keys &keys);
+    // lets go of the entries for the periods before this one
+    void forget_before(uint64_t period);
+    size_t size() const;
+    crypto::hash hash() const;
+    // all entries, by validator and then by period, and back (false if they are not in that order)
+    std::vector<registered_keys> to_vector() const;
+    bool from_vector(const std::vector<registered_keys> &entries);
+
+  private:
+    struct entry_block
+    {
+      std::vector<registered_keys> entries;       // in the order of to_vector()
+      crypto::hash hash;
+    };
+    void set_block(size_t i, std::vector<registered_keys> &&entries);
+    // entry i: the validators from BLOCK_SIZE * i on. NULL: none of them has an entry. The last one is never NULL.
+    static const uint64_t BLOCK_SIZE = 64;
+    std::vector<std::shared_ptr<const entry_block>> m_blocks;
+  };
+
+  // Everything of a state but the validator registry and the validators' keys.
   struct state_core
   {
     uint64_t genesis_time;
@@ -167,6 +201,10 @@ namespace pos
     // Every change of the registry goes through here.
     std::vector<validator> &validators_mut() { m_validators_hash_valid = false; m_committees.clear(); return m_validators.mut(); }
 
+    // the one-time keys that this chain knows (not in Ethereum)
+    const key_registry &keys() const { return m_keys; }
+    key_registry &keys_mut() { return m_keys; }
+
     uint64_t current_epoch(const config &c) const { return c.epoch_at_slot(slot); }
     uint64_t previous_epoch(const config &c) const { const uint64_t e = current_epoch(c); return e > GENESIS_EPOCH ? e - 1 : e; }
 
@@ -184,6 +222,12 @@ namespace pos
         const bool saving = typename Archive<W>::is_saving();
         std::vector<validator> &v = saving ? const_cast<std::vector<validator>&>(m_validators.get()) : validators_mut();
         FIELD_N("validators", v)
+        std::vector<registered_keys> k;
+        if (saving)
+          k = m_keys.to_vector();
+        FIELD_N("keys", k)
+        if (!saving && !m_keys.from_vector(k))
+          return false;
       }
     END_SERIALIZE()
 
@@ -193,6 +237,7 @@ namespace pos
   private:
     friend void process_epoch(state &s, const config &c, bool draw_proposers);
     cow_vector<validator> m_validators;
+    key_registry m_keys;
     mutable bool m_validators_hash_valid;
     mutable crypto::hash m_validators_hash;
     // committees of the epochs around the current one, computed when first asked for
@@ -215,11 +260,13 @@ namespace pos
 
   crypto::hash attestation_signing_root(const attestation_data &data, const config &c, const crypto::hash &genesis_root);
   crypto::hash block_signing_root(const block_proposal &proposal, const config &c, const crypto::hash &genesis_root);
-  crypto::hash randao_signing_root(uint64_t epoch, const config &c, const crypto::hash &genesis_root);
   crypto::hash voluntary_exit_signing_root(const voluntary_exit &exit, const config &c, const crypto::hash &genesis_root);
   // deposits are signed before the chain has a first proof of stake block: the domain names the network only
-  crypto::hash deposit_signing_root(const bls_public_key &pubkey, const withdrawal_address &withdrawal, const config &c);
+  crypto::hash deposit_signing_root(const validator_public_key &pubkey, const withdrawal_address &withdrawal, const config &c);
   bool is_valid_deposit_signature(const deposit &d, const config &c);
+  // An announcement of keys is the same on every chain of a network: the one-time key that signs it has to sign no
+  // second text on another one.
+  crypto::hash key_announcement_signing_root(const validator_public_key &pubkey, uint64_t period, const lms::node &votes, const lms::node &blocks, const config &c);
 
   // ---- arithmetic ----
 
@@ -256,11 +303,18 @@ namespace pos
   bool can_join_without_blocks(const state &s, uint64_t epoch, const config &c);
   // The keys of these validators, by their numbers: of all whose turn is set by the start of the
   // epoch, be it a turn that comes later.
-  std::map<uint64_t, bls_public_key> get_joined_without_blocks(const state &s, uint64_t epoch, const config &c);
-  // the validators that an attestation's bits name, in rising order
+  std::map<uint64_t, validator_public_key> get_joined_without_blocks(const state &s, uint64_t epoch, const config &c);
+  // The validators that an attestation's bits name, in the order of the bits and so of its signatures. False if the
+  // bits do not fit the committee, if none is set, or if there is not a signature for each.
   bool get_attesting_indices(const state &s, const attestation &a, const config &c, std::vector<uint64_t> &indices);
   bool get_attesting_indices(const epoch_committees &committees, const attestation &a, std::vector<uint64_t> &indices);
-  bool is_valid_indexed_attestation(const state &s, const indexed_attestation &a, const config &c, bool verify_signature);
+  // The keys that the validator signs with in that epoch as far as this chain knows them. NULL: it knows none.
+  const registered_keys *get_registered_keys(const state &s, uint64_t validator_index, uint64_t epoch, const config &c);
+  // Whether the signature is the validator's, by the keys that this chain knows. `signing_root` is that of the vote,
+  // `target_epoch` the epoch that the vote is for.
+  bool is_valid_vote_signature(const state &s, uint64_t validator_index, uint64_t target_epoch, const crypto::hash &signing_root, const hash_signature &signature, const config &c);
+  // the same for a vote on its own
+  bool is_valid_vote(const state &s, const single_attestation &vote, const config &c);
   bool is_slashable_attestation_data(const attestation_data &d1, const attestation_data &d2);
   // the base reward of an epoch: what a validator earns in it when it does every duty
   uint64_t get_base_reward(const state &s, uint64_t index, const config &c);
@@ -291,9 +345,19 @@ namespace pos
 
   // Applies a block to the state of its parent, moved to the block's slot. With verify false the
   // signatures and the state root are taken as checked (blocks from the node's own database).
+  // The signature of the block itself is not part of this, nor is that the body's randao_reveal is
+  // the one-time key that it is made with: verify_block_signature() looks at both.
   // `payouts`, if given, receives what the block's miner transaction has to pay out.
   bool process_block(state &s, const block_info &b, const config &c, bool verify, block_payouts *payouts, std::string &err);
   bool state_transition(state &s, const block_info &b, const config &c, bool verify, block_payouts *payouts, std::string &err);
+  // Whether the block is signed by the validator with this key, its proposer, and shows the one-time key that it is
+  // signed with. `known` are the keys that the state before the block has of the validator for the block's period. If it has
+  // none (NULL), the block has to bring the proposer's own announcement of them.
+  // `keys`, if given, receives the root that the signature was checked with.
+  bool verify_block_signature(const block_info &b, const validator_public_key &proposer, const registered_keys *known, uint64_t genesis_time, const crypto::hash &genesis_root,
+      const config &c, std::string &err, lms::node *keys = NULL);
+  // the proposer's own announcement of the keys of the block's period in a block, NULL if it has none
+  const announced_keys *get_proposers_announcement(const block_info &b, uint64_t genesis_time, const config &c);
   // The state root that a block names: the root of the state after the block, taken with the
   // field for the newest block's root set to zero. That root is the block's own id, which covers
   // the state root that the block names, so it cannot be part of it. (Ethereum leaves the state
@@ -310,21 +374,29 @@ namespace pos
   // its block to the end of the epoch that credits it. So coins pay the tax from the block that takes them to stake
   // to the end of the last epoch before the block that pays them out.
   void process_stake_tax(state &s, const config &c);
-  // (a state that refuses an attestation, a proof or an exit is left as it was)
+  // (a state that refuses an announcement, an attestation, a proof or an exit is left as it was)
+  // Not in Ethereum: the keys that a validator will sign with (key_announcement). A validator that has duties or will
+  // have some can announce them for the current period and for the next one, once for each.
+  bool process_key_announcement(state &s, const key_announcement &a, const config &c, bool verify, std::string &err);
+  // Not in Ethereum: every vote of an attestation has to earn its validator a participation flag that it does not have
+  // yet. Votes do not add up to one signature here, so votes that come again would make blocks large for nothing.
   bool process_attestation(state &s, const attestation &a, const config &c, bool verify, std::string &err);
-  // Whether a block of this state's slot that carried the attestation would give a validator a
-  // participation flag that it does not have. The signature is not looked at.
-  bool is_attestation_news(const state &s, const attestation &a, const config &c);
+  // Takes the votes out of an attestation that a block of this state's slot could not hold: those that earn nothing
+  // there and, with `verify`, those whose signature is not their validator's by the keys that this chain knows. False
+  // if nothing is left, or if such a block could hold none of them for another reason.
+  bool trim_attestation(const state &s, attestation &a, const config &c, bool verify);
   bool process_proposer_slashing(state &s, const proposer_slashing &ps, const config &c, bool verify, std::string &err);
   bool process_attester_slashing(state &s, const attester_slashing &as, const config &c, bool verify, std::string &err);
   bool process_voluntary_exit(state &s, const signed_voluntary_exit &e, const config &c, bool verify, std::string &err);
 
-  // What process_proposer_slashing, process_attester_slashing and process_voluntary_exit check,
-  // without their effect: for a node that asks whether to keep, pass on or put into a block what
-  // it holds. `objective`, if given, says of a refusal whether every state would refuse it: the
-  // message contradicts itself or carries a signature that is not its signer's. A refusal that
-  // is not objective depends on the chain that is asked (a validator that it does not know, that
-  // has left already, an exit that is not due).
+  // What process_key_announcement, process_proposer_slashing, process_attester_slashing and
+  // process_voluntary_exit check, without their effect: for a node that asks whether to keep, pass
+  // on or put into a block what it holds. `objective`, if given, says of a refusal whether every
+  // state would refuse it: the message contradicts itself or carries a signature that is not its
+  // signer's. A refusal that is not objective depends on the chain that is asked (a validator that
+  // it does not know, that has left already, an exit that is not due, a proof without the keys that
+  // it is signed with where the chain knows other keys or none).
+  bool check_key_announcement(const state &s, const key_announcement &a, const config &c, bool verify, std::string &err, bool *objective = NULL);
   bool check_proposer_slashing(const state &s, const proposer_slashing &ps, const config &c, bool verify, std::string &err, bool *objective = NULL);
   bool check_attester_slashing(const state &s, const attester_slashing &as, const config &c, bool verify, std::string &err, bool *objective = NULL);
   bool check_voluntary_exit(const state &s, const signed_voluntary_exit &e, const config &c, bool verify, std::string &err, bool *objective = NULL);

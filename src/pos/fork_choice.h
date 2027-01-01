@@ -101,16 +101,16 @@ namespace pos
     bool check_block(const crypto::hash &parent_root, uint64_t slot, std::string &err, bool started = false) const;
     // Takes in a block whose state transition succeeded. post_state is the state after it.
     bool on_block(const crypto::hash &root, const crypto::hash &parent_root, uint64_t slot, const std::shared_ptr<const state> &post_state, std::string &err);
-    // Takes in a vote. `including_block` is the block that carries it, or NULL for a vote from the
-    // network. The signature is checked here unless the vote's target is on the chain of that
-    // block, where the block's own check was the same one, or the caller says that it has checked
-    // the signature against the state of the vote's target (a vote from the network is checked
-    // when it arrives, which is before its slot is over and it may count). `attesting_indices`,
-    // if given, receives the validators that voted.
+    // Takes in a vote, or the votes of an attestation. `including_block` is the block that carries
+    // it, or NULL for a vote from the network. The signatures are checked here, with the keys that the
+    // chain of the block that the vote names knows, unless the vote's target is on the chain of the
+    // block that carries it, where the block's own check serves, or the caller says that it has
+    // checked them (a vote from the network is checked when it arrives, which is before its slot is
+    // over and it may count). Votes of an attestation whose signature does not hold are left out.
+    // `attesting_indices`, if given, receives the validators that voted.
     vote_result on_attestation(const attestation &a, const crypto::hash *including_block, std::string &err, std::vector<uint64_t> *attesting_indices = NULL, bool signature_checked = false);
-    // Two contradicting votes: the validators in both no longer count. `verify_signatures` false
-    // is for a proof from a block whose state transition checked it.
-    bool on_attester_slashing(const attester_slashing &as, bool verify_signatures, std::string &err);
+    // Two contradicting votes: the votes of their validator no longer count. The caller has checked the proof.
+    bool on_attester_slashing(const attester_slashing &as, std::string &err);
 
     // null before init()
     crypto::hash get_head() const;
@@ -119,22 +119,17 @@ namespace pos
     std::shared_ptr<const state> get_state(const crypto::hash &root) const;
     // the state of the checkpoint's block moved to the start of the checkpoint's epoch
     std::shared_ptr<const state> get_checkpoint_state(const checkpoint &cp) const;
-    // What a vote for a known block with a target on that block's chain is checked with: the
-    // committees of the target's epoch, and a state that has the keys of their members.
-    struct vote_context
-    {
-      std::shared_ptr<const epoch_committees> committees;
-      std::shared_ptr<const state> keys;
-    };
-    // The specification takes both from the state of the vote's target. The committees of an
-    // epoch and the keys are the same in every state of a chain from the epoch before on
-    // (whatever changes the set of validators takes effect later than that), so where the
-    // target's block or the block that the vote names is of the target's epoch or of the one
-    // before, the state after that block serves, which is there already. Only for a vote that
-    // names a block from before that as the head of its chain the committees have to be worked
-    // out, over all the epochs since. Validators send such votes while no block comes for more
-    // than an epoch. It is done once for each target, and the result is kept.
-    bool get_vote_context(const crypto::hash &block_root, const checkpoint &target, vote_context &context) const;
+    // The committees of the target's epoch, for a vote for a known block with a target on that block's chain. Null if they
+    // cannot be worked out.
+    // The specification takes them from the state of the vote's target. The committees of an
+    // epoch are the same in every state of a chain from the epoch before on (whatever changes the
+    // set of validators takes effect later than that), so where the target's block or the block
+    // that the vote names is of the target's epoch or of the one before, the state after that block
+    // serves, which is there already. Only for a vote that names a block from before that as the
+    // head of its chain the committees have to be worked out, over all the epochs since. Validators
+    // send such votes while no block comes for more than an epoch. It is done once for each
+    // target, and the result is kept.
+    std::shared_ptr<const epoch_committees> get_vote_committees(const crypto::hash &block_root, const checkpoint &target) const;
     // How often committees were worked out for votes that name old blocks, what work that was (in
     // checks of a signature, roughly, and rather too high than too low), and how many are kept.
     uint64_t old_committees_made() const { return m_old_committees_made; }
@@ -203,7 +198,7 @@ namespace pos
     std::unordered_set<uint64_t> m_equivocating_indices;
     std::unordered_map<crypto::hash, node> m_nodes;
     mutable std::map<checkpoint, std::shared_ptr<const state>> m_checkpoint_states;
-    // the committees of targets that are old blocks, see get_vote_context
+    // the committees of targets that are old blocks, see get_vote_committees
     mutable std::map<checkpoint, std::shared_ptr<const epoch_committees>> m_old_committees;
     mutable size_t m_old_committees_size;       // see committees_size()
     mutable uint64_t m_old_committees_made;

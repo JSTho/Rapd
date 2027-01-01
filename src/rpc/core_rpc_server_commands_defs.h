@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 21
+#define CORE_RPC_VERSION_MINOR 22
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -2342,6 +2342,8 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       uint64_t min_stake;               // what a validator needs to become active
       uint64_t max_stake;               // the most that one validator's stake counts
       uint64_t min_genesis_validators;  // proof of stake needs this many validators to start
+      uint64_t seats_per_epoch;         // the most validators that vote in an epoch: where there are more they are drawn for each epoch
+      uint64_t epochs_per_key_period;   // validators sign with one-time keys, which they make anew for every period of this many epochs
       // the network tax of the proof of stake era: the share of an output's amount taken each second, in millionths of a
       // millionth; how many slots after a transaction's tax slot it may go into a block; the address it goes to
       uint64_t tax_rate_per_trillion;
@@ -2396,7 +2398,9 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       uint64_t pooled_votes;
       uint64_t pooled_exits;
       uint64_t pooled_proofs;
+      uint64_t pooled_key_announcements;    // one-time keys that validators have made known and that the chain has not taken in yet
       uint64_t own_validator_keys;      // keys that this node proposes and votes with (0 on a restricted port)
+      uint64_t own_validator_keys_ready;    // those of them whose one-time keys of the current period are made
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(status)
@@ -2413,6 +2417,8 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(min_stake)
         KV_SERIALIZE(max_stake)
         KV_SERIALIZE(min_genesis_validators)
+        KV_SERIALIZE(seats_per_epoch)
+        KV_SERIALIZE(epochs_per_key_period)
         KV_SERIALIZE(tax_rate_per_trillion)
         KV_SERIALIZE(tax_window_slots)
         KV_SERIALIZE(mother_address)
@@ -2450,7 +2456,9 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(pooled_votes)
         KV_SERIALIZE(pooled_exits)
         KV_SERIALIZE(pooled_proofs)
+        KV_SERIALIZE(pooled_key_announcements)
         KV_SERIALIZE(own_validator_keys)
+        KV_SERIALIZE(own_validator_keys_ready)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;
@@ -2493,6 +2501,10 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       uint64_t exit_epoch;
       uint64_t withdrawable_epoch;
       uint64_t pending_deposits;            // deposited and not taken in yet
+      // whether the chain has the validator's one-time keys for the current period and for the next one. Without those of
+      // the current period its votes count for nothing. The node that holds its key makes them known by itself
+      bool keys_known;
+      bool next_keys_known;
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(pubkey)
@@ -2509,6 +2521,8 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(exit_epoch)
         KV_SERIALIZE(withdrawable_epoch)
         KV_SERIALIZE(pending_deposits)
+        KV_SERIALIZE(keys_known)
+        KV_SERIALIZE(next_keys_known)
       END_KV_SERIALIZE_MAP()
     };
 

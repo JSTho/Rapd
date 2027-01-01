@@ -481,7 +481,7 @@ namespace cryptonote
     std::vector<staking_ref> staking_known() const;
     void staking_remember(std::vector<staking_ref> &list);
     std::unique_ptr<tools::wallet2> staking_make_wallet();
-    std::unique_ptr<tools::wallet2> staking_open(const pos::bls_public_key &validator, bool create, uint64_t restore_height, bool &created, std::string &err);
+    std::unique_ptr<tools::wallet2> staking_open(const pos::validator_public_key &validator, bool create, uint64_t restore_height, bool &created, std::string &err);
     bool staking_collect(std::vector<staking_ref> &list, std::vector<std::string> &unknown);
     bool staking_find(const std::string &arg, const std::vector<staking_ref> &list, staking_ref &found);
     bool staking_stopped() const;
@@ -489,7 +489,7 @@ namespace cryptonote
     bool staking_refresh(tools::wallet2 &w);
     bool staking_wait_for(tools::wallet2 &w, uint64_t needed);
     void staking_commit(tools::wallet2 &w, std::vector<tools::wallet2::pending_tx> &ptx_vector);
-    bool stake_from_staking_wallet(const pos::bls_secret_key &key, const pos::bls_public_key &pubkey, uint64_t amount, uint32_t priority, const std::set<uint32_t> &subaddr_indices);
+    bool stake_from_staking_wallet(const pos::long_term_key &key, uint64_t amount, uint32_t priority, const std::set<uint32_t> &subaddr_indices);
     bool staking_add_status(cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &validators, std::map<std::string, std::string> &address_notes);
 
     boost::program_options::variables_map m_staking_vm;   // the program's options, for the wallets that are opened beside the main one

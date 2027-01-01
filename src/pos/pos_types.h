@@ -40,11 +40,80 @@
 #include "serialization/serialization.h"
 #include "serialization/containers.h"
 #include "serialization/crypto.h"
-#include "bls.h"
+#include "serialization/json_archive.h"
+#include "lms.h"
 #include "pos_config.h"
 
-BLOB_SERIALIZER(pos::bls_public_key);
-BLOB_SERIALIZER(pos::bls_signature);
+namespace pos
+{
+  // What a validator is known by: the public half of its long-term key (validator_keys.h), a tree of
+  // hash-based one-time keys, in the standard's form (lms::store_public_key).
+  struct validator_public_key
+  {
+    unsigned char data[lms::PUBLIC_KEY_SIZE];
+    bool operator==(const validator_public_key &o) const { return memcmp(data, o.data, sizeof(data)) == 0; }
+    bool operator!=(const validator_public_key &o) const { return !(*this == o); }
+    bool operator<(const validator_public_key &o) const { return memcmp(data, o.data, sizeof(data)) < 0; }
+  };
+
+  // A hash-based signature in the standard's form (lms.h). Its size depends on the key that made it: with the
+  // rules of the main network 1,620 bytes for a long-term key, 900 for a vote and 1,020 for a block.
+  struct hash_signature
+  {
+    std::string data;
+    bool operator==(const hash_signature &o) const { return data == o.data; }
+    bool operator!=(const hash_signature &o) const { return !(*this == o); }
+  };
+  // no key that the rules allow makes a longer one (200 chains and 25 levels)
+  const size_t MAX_HASH_SIGNATURE_SIZE = 36 + 225 * lms::HASH_SIZE;
+}
+
+namespace std
+{
+  // With random numbers of this process in it. Keys are the choice of those who deposit, and they stay
+  // in the registry: with a hash that anybody can work out, many keys could be chosen that all meet in
+  // one place of a table, which would be slow from then on.
+  template<> struct hash<pos::validator_public_key>
+  {
+    size_t operator()(const pos::validator_public_key &k) const;
+  };
+}
+
+BLOB_SERIALIZER(pos::validator_public_key);
+BLOB_SERIALIZER(pos::lms::node);
+
+// A signature is stored with its size before it, and shown in JSON as the hex digits of its bytes.
+template <template <bool> class Archive>
+bool do_serialize(Archive<false> &ar, pos::hash_signature &s)
+{
+  size_t size = 0;
+  ar.serialize_varint(size);
+  if (!ar.good() || size > pos::MAX_HASH_SIGNATURE_SIZE || ar.remaining_bytes() < size)
+  {
+    ar.set_fail();
+    return false;
+  }
+  s.data.resize(size);
+  if (size > 0)
+    ar.serialize_blob(&s.data[0], size);
+  return ar.good();
+}
+
+template <template <bool> class Archive>
+bool do_serialize(Archive<true> &ar, pos::hash_signature &s)
+{
+  size_t size = s.data.size();
+  ar.serialize_varint(size);
+  if (size > 0)
+    ar.serialize_blob(&s.data[0], size);
+  return ar.good();
+}
+
+inline bool do_serialize(json_archive<true> &ar, pos::hash_signature &s)
+{
+  ar.serialize_blob(s.data.empty() ? NULL : &s.data[0], s.data.size());
+  return ar.good();
+}
 
 namespace pos
 {
@@ -112,17 +181,20 @@ namespace pos
     END_SERIALIZE()
   };
 
-  // The attestations of members of one slot's committee with the same data, added up.
+  // The attestations of members of one slot's committee with the same data. Hash-based signatures do not add
+  // up as Ethereum's do: there is one for every bit that is set, in the order of the bits.
   struct attestation
   {
     bitlist aggregation_bits;
     attestation_data data;
-    bls_signature signature;
+    std::vector<hash_signature> signatures;
 
     BEGIN_SERIALIZE_OBJECT()
       FIELD(aggregation_bits)
       FIELD(data)
-      FIELD(signature)
+      CONTAINER_FIELD_CAPPED(signatures, MAX_VALIDATORS_PER_SLOT)
+      if (!typename Archive<W>::is_saving() && signatures.size() != aggregation_bits.popcount())
+        return false;
     END_SERIALIZE()
   };
 
@@ -133,7 +205,7 @@ namespace pos
   {
     uint64_t attester_index;
     attestation_data data;
-    bls_signature signature;
+    hash_signature signature;
 
     BEGIN_SERIALIZE_OBJECT()
       VARINT_FIELD(attester_index)
@@ -142,29 +214,95 @@ namespace pos
     END_SERIALIZE()
   };
 
-  // The same with the validators named by their index, the form that proves a slashable vote.
-  struct indexed_attestation
+  // The one-time keys of a validator for one period (validator_keys.h): the roots of the two trees that it signs
+  // its votes and its blocks with, and the signature of the long-term key that makes them the validator's.
+  struct announced_keys
   {
-    std::vector<uint64_t> attesting_indices;
-    attestation_data data;
-    bls_signature signature;
+    lms::node votes;
+    lms::node blocks;
+    hash_signature signature;
+
+    announced_keys() { memset(votes.data, 0, sizeof(votes.data)); memset(blocks.data, 0, sizeof(blocks.data)); }
+    bool operator==(const announced_keys &o) const { return votes == o.votes && blocks == o.blocks && signature == o.signature; }
+    bool operator!=(const announced_keys &o) const { return !(*this == o); }
 
     BEGIN_SERIALIZE_OBJECT()
-      // (a vote names validators of one slot, so the list can be no longer than a slot's committee)
-      CONTAINER_FIELD_CAPPED(attesting_indices, MAX_VALIDATORS_PER_SLOT)
-      FIELD(data)
+      FIELD(votes)
+      FIELD(blocks)
       FIELD(signature)
     END_SERIALIZE()
   };
 
-  struct attester_slashing
+  // How a validator makes them known. A block takes the announcement in, and from then on the state knows whose
+  // signatures these keys make (registered_keys). The signature covers the validator's public key and the period, not
+  // the validator's number and nothing of the chain: the announcement of a period is the same on every chain.
+  struct key_announcement
   {
-    indexed_attestation attestation_1;
-    indexed_attestation attestation_2;
+    uint64_t validator_index;
+    uint64_t period;
+    announced_keys keys;
+
+    key_announcement(): validator_index(0), period(0) {}
+    bool operator==(const key_announcement &o) const { return validator_index == o.validator_index && period == o.period && keys == o.keys; }
 
     BEGIN_SERIALIZE_OBJECT()
-      FIELD(attestation_1)
-      FIELD(attestation_2)
+      VARINT_FIELD(validator_index)
+      VARINT_FIELD(period)
+      FIELD(keys)
+    END_SERIALIZE()
+  };
+
+  // The one-time keys that a chain knows a validator to sign with in a period
+  struct registered_keys
+  {
+    uint64_t validator_index;
+    uint64_t period;
+    uint64_t since;             // the epoch of the block that took the announcement in
+    lms::node votes;
+    lms::node blocks;
+
+    registered_keys(): validator_index(0), period(0), since(0) { memset(votes.data, 0, sizeof(votes.data)); memset(blocks.data, 0, sizeof(blocks.data)); }
+    bool operator==(const registered_keys &o) const { return validator_index == o.validator_index && period == o.period && since == o.since && votes == o.votes && blocks == o.blocks; }
+
+    BEGIN_SERIALIZE_OBJECT()
+      VARINT_FIELD(validator_index)
+      VARINT_FIELD(period)
+      VARINT_FIELD(since)
+      FIELD(votes)
+      FIELD(blocks)
+    END_SERIALIZE()
+  };
+
+  // A vote in a proof. `keys` is empty, or holds the announcement of the keys that the vote is signed with. Without it
+  // the vote is checked with the keys that the state knows for that period. A state knows those of three periods, and
+  // a validator can announce one thing on one chain and something else on another: with the announcement the proof
+  // holds on every chain, and for as long as the validator can be slashed.
+  struct signed_vote
+  {
+    attestation_data data;
+    hash_signature signature;
+    std::vector<announced_keys> keys;
+
+    BEGIN_SERIALIZE_OBJECT()
+      FIELD(data)
+      FIELD(signature)
+      CONTAINER_FIELD_CAPPED(keys, 1)
+    END_SERIALIZE()
+  };
+
+  // Two votes of one validator that contradict each other. (Ethereum's proof names all validators that signed both.)
+  struct attester_slashing
+  {
+    uint64_t validator_index;
+    signed_vote vote_1;
+    signed_vote vote_2;
+
+    attester_slashing(): validator_index(0) {}
+
+    BEGIN_SERIALIZE_OBJECT()
+      VARINT_FIELD(validator_index)
+      FIELD(vote_1)
+      FIELD(vote_2)
     END_SERIALIZE()
   };
 
@@ -185,14 +323,17 @@ namespace pos
     END_SERIALIZE()
   };
 
+  // A proposal in a proof, with the announcement of its keys or without (see signed_vote)
   struct signed_block_proposal
   {
     block_proposal message;
-    bls_signature signature;
+    hash_signature signature;
+    std::vector<announced_keys> keys;
 
     BEGIN_SERIALIZE_OBJECT()
       FIELD(message)
       FIELD(signature)
+      CONTAINER_FIELD_CAPPED(keys, 1)
     END_SERIALIZE()
   };
 
@@ -224,7 +365,7 @@ namespace pos
   struct signed_voluntary_exit
   {
     voluntary_exit message;
-    bls_signature signature;
+    hash_signature signature;
 
     BEGIN_SERIALIZE_OBJECT()
       FIELD(message)
@@ -247,11 +388,10 @@ namespace pos
     END_SERIALIZE()
   };
 
-  // What the owner of a validator key signs to prove that the key exists and that the stake is
-  // to be paid out to this address.
+  // What the owner of a validator key signs: that the stake is to be paid out to this address.
   struct deposit_message
   {
-    bls_public_key pubkey;
+    validator_public_key pubkey;
     withdrawal_address withdrawal;
 
     BEGIN_SERIALIZE_OBJECT()
@@ -263,12 +403,12 @@ namespace pos
   // Coins sent to the stake address by a transaction of the block.
   struct deposit
   {
-    bls_public_key pubkey;
+    validator_public_key pubkey;
     withdrawal_address withdrawal;
     uint64_t amount;
-    bls_signature signature;
+    hash_signature signature;
 
-    deposit(): amount(0) {}
+    deposit(): pubkey(), withdrawal(), amount(0) {}
     bool operator==(const deposit &o) const { return pubkey == o.pubkey && withdrawal == o.withdrawal && amount == o.amount && signature == o.signature; }
     bool operator!=(const deposit &o) const { return !(*this == o); }
 
@@ -282,19 +422,21 @@ namespace pos
 
   struct pending_deposit
   {
-    bls_public_key pubkey;
+    validator_public_key pubkey;
     withdrawal_address withdrawal;
     uint64_t amount;
-    bls_signature signature;
+    // Whether the signature is the key's (1) or not (0). Nothing that happens while the deposit waits changes that, and
+    // the signature itself would be most of what a state holds of a deposit.
+    uint8_t signature_valid;
     uint64_t slot;
 
-    pending_deposit(): amount(0), slot(0) {}
+    pending_deposit(): amount(0), signature_valid(0), slot(0) {}
 
     BEGIN_SERIALIZE_OBJECT()
       FIELD(pubkey)
       FIELD(withdrawal)
       VARINT_FIELD(amount)
-      FIELD(signature)
+      FIELD(signature_valid)
       VARINT_FIELD(slot)
     END_SERIALIZE()
   };
@@ -339,7 +481,7 @@ namespace pos
 
   struct validator
   {
-    bls_public_key pubkey;
+    validator_public_key pubkey;
     withdrawal_address withdrawal;
     // The staked amount: the sum of the validator's deposits, capped at the largest stake that one
     // validator can have. The effective balance never rises above it and what the balance holds
@@ -378,7 +520,10 @@ namespace pos
   // The proof of stake part of a block (Ethereum: the beacon block body).
   struct block_body
   {
-    bls_signature randao_reveal;
+    // The public half of the one-time key that the block is signed with. Nobody but the proposer knows it before, and
+    // the root that the proposer has announced leaves it no choice: the random numbers of the chain are made from it.
+    lms::node randao_reveal;
+    std::vector<key_announcement> key_announcements;
     std::vector<proposer_slashing> proposer_slashings;
     std::vector<attester_slashing> attester_slashings;
     std::vector<attestation> attestations;
@@ -389,6 +534,7 @@ namespace pos
 
     BEGIN_SERIALIZE_OBJECT()
       FIELD(randao_reveal)
+      CONTAINER_FIELD_CAPPED(key_announcements, MAX_OPERATIONS_PER_BLOCK)
       CONTAINER_FIELD_CAPPED(proposer_slashings, MAX_OPERATIONS_PER_BLOCK)
       CONTAINER_FIELD_CAPPED(attester_slashings, MAX_OPERATIONS_PER_BLOCK)
       CONTAINER_FIELD_CAPPED(attestations, MAX_OPERATIONS_PER_BLOCK)
@@ -406,7 +552,7 @@ namespace pos
     crypto::hash root;            // the block id
     crypto::hash state_root;
     const block_body *body;
-    bls_signature signature;
+    hash_signature signature;
 
     block_info(): slot(0), proposer_index(0), parent_root(crypto::null_hash), root(crypto::null_hash), state_root(crypto::null_hash), body(NULL) {}
   };

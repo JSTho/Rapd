@@ -82,6 +82,7 @@ class Serialization_portability_wallet_Test;
 class wallet_accessor_test;
 class wallet_pool_test;
 namespace multisig { class multisig_account; }
+namespace pos { class long_term_key; }
 
 namespace tools
 {
@@ -971,18 +972,18 @@ private:
     // pos_start_height, pos_seconds each from there on.
     static uint64_t seconds_of_blocks(uint64_t from_height, uint64_t to_height, uint64_t pos_start_height, uint64_t pos_seconds);
     // Validators by public key or, with no key, those that pay out to this wallet's main address.
-    bool get_pos_validators(const std::vector<pos::bls_public_key> &pubkeys, cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &res, std::string &err);
+    bool get_pos_validators(const std::vector<pos::validator_public_key> &pubkeys, cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &res, std::string &err);
     // The entry that names a validator of the start of proof of stake, for the list in the program
     // (POS_GENESIS_VALIDATORS) or of a test chain (--regtest-pos-validators): the validator's public
     // key, this wallet's main address as the address that it pays out to, and the key's signature
     // of both. It needs no daemon and moves no coins.
-    bool make_validator_genesis_entry(const pos::bls_secret_key &validator_key, std::string &entry, std::string &err) const;
+    bool make_validator_genesis_entry(const pos::long_term_key &validator_key, std::string &entry, std::string &err) const;
     // The transaction that stakes `amount` for the validator key; 0 is the stake that a validator
     // needs, which on the public networks is the one amount that a deposit may have. The validator
     // pays out to this wallet's main address. Coins that reach the stake address without a valid
     // deposit are lost, so the transaction is only returned after it was read back as the deposit
     // that the nodes will see.
-    bool create_stake_transaction(const pos::bls_secret_key &validator_key, uint64_t amount, size_t fake_outs_count, uint32_t priority, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, pending_tx &ptx, std::string &err);
+    bool create_stake_transaction(const pos::long_term_key &validator_key, uint64_t amount, size_t fake_outs_count, uint32_t priority, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, pending_tx &ptx, std::string &err);
     // ---- the network tax of the proof of stake era (pos/pos_tax.h) ----
     // What the wallet knows of the tax, from the daemon.
     struct pos_tax_state
@@ -1028,7 +1029,7 @@ private:
     // balance itself.
     uint64_t balance_after_tax(uint32_t subaddr_index_major, bool unlocked_only, bool strict) const;
     // Signs the validator's voluntary exit and hands it to the daemon.
-    bool submit_validator_exit(const pos::bls_secret_key &validator_key, uint64_t &validator_index, uint64_t &epoch, std::string &err);
+    bool submit_validator_exit(const pos::long_term_key &validator_key, uint64_t &validator_index, uint64_t &epoch, std::string &err);
 
     std::vector<wallet2::pending_tx> create_transactions_single(const crypto::key_image &ki, const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, const size_t fake_outs_count, const uint64_t unlock_time, uint32_t priority, const std::vector<uint8_t>& extra);
     std::vector<wallet2::pending_tx> create_transactions_from(const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, std::vector<size_t> unused_transfers_indices, std::vector<size_t> unused_dust_indices, const size_t fake_outs_count, const uint64_t unlock_time, uint32_t priority, const std::vector<uint8_t>& extra);

@@ -1065,6 +1065,7 @@ namespace cryptonote
      *
      * @return accepted: it is new and valid and should be passed on to other nodes
      */
+    pos_chain::message_result add_pos_key_announcement(const pos::key_announcement &a, std::string &err);
     pos_chain::message_result add_pos_attestation(const pos::single_attestation &vote, std::string &err);
     pos_chain::message_result add_pos_voluntary_exit(const pos::signed_voluntary_exit &e, std::string &err);
     pos_chain::message_result add_pos_proposer_slashing(const pos::proposer_slashing &ps, std::string &err);
@@ -1091,7 +1092,7 @@ namespace cryptonote
      *
      * @return false if the validator is not the proposer of the slot or the block cannot be made
      */
-    bool create_pos_block(const pos::bls_secret_key &key, uint64_t slot, bool with_transactions, block &b, std::vector<blobdata> &txs, std::string &err);
+    bool create_pos_block(const pos::period_keys &keys, uint64_t slot, bool with_transactions, block &b, std::vector<blobdata> &txs, std::string &err);
 
     /**
      * @brief gets the hardfork voting state object

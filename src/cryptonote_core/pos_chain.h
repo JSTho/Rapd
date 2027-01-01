@@ -45,6 +45,7 @@
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "pos/pos_state.h"
 #include "pos/fork_choice.h"
+#include "pos/validator_keys.h"
 
 // The validator proof of stake as the block chain sees it.
 //
@@ -52,8 +53,8 @@
 // no database. It keeps
 //  - before the start: the deposits made so far, to tell when enough validators have deposited;
 //  - after the start: the fork choice (every block that is not final yet, with the validators'
-//    state after it) and the pools of votes, exits and proofs of offences that are passed on to
-//    other nodes and put into blocks.
+//    state after it), the pools of votes, exits and proofs of offences that are passed on to
+//    other nodes and put into blocks, and what validators have announced of their keys.
 //
 // How proof of stake starts. The last block of the old kind is the "anchor": its id is the root
 // that proof of stake starts from (slot 0), and every later block is a proof of stake block
@@ -233,7 +234,9 @@ namespace cryptonote
     // checkpoint's block is on the main chain. Returns the forgotten blocks.
     std::vector<crypto::hash> prune();
 
-    // ---- votes, exits and proofs of offences, from the network and from this node ----
+    // ---- key announcements, votes, exits and proofs of offences, from the network and from this node ----
+    // (Of the announcements of a validator for one period the first one is passed on.)
+    message_result add_key_announcement(const pos::key_announcement &a, uint64_t now_ms, std::string &err);
     message_result add_attestation(const pos::single_attestation &vote, uint64_t now_ms, std::string &err);
     message_result add_voluntary_exit(const pos::signed_voluntary_exit &e, uint64_t now_ms, std::string &err);
     message_result add_proposer_slashing(const pos::proposer_slashing &ps, uint64_t now_ms, std::string &err);
@@ -266,34 +269,45 @@ namespace cryptonote
     // network and name a block that is not known), and the memory they take
     size_t pending_vote_count() const { return m_pending_votes.size() + m_early_votes.size(); }
     size_t early_vote_count() const { return m_early_votes.size(); }
-    size_t pending_vote_bytes() const { return m_pending_bytes + m_early_votes.size() * sizeof(pos::single_attestation) + m_early_voters.size() * sizeof(std::pair<uint64_t, uint64_t>); }
+    size_t pending_vote_bytes() const { return m_pending_bytes + m_early_bytes; }
     // how many of the latter are kept (for tests: it takes thousands of validators to come to the usual number)
     void set_max_early_votes(size_t n) { m_max_early_votes = n; }
     // how many signatures of votes were checked
     uint64_t vote_signature_checks() const { return m_vote_signature_checks; }
     // how often prepare_block() made a copy of the validators' state
     uint64_t block_states_made() const { return m_block_states_made; }
-    // how often the head of the chain was looked for to judge exits and proofs
+    // how often the head of the chain was looked for to judge announcements, exits and proofs
     uint64_t head_states_made() const { return m_head_states_made; }
+    // for how many validators and periods an announcement of keys is known here
+    size_t announcement_count() const { return m_announced.size(); }
 
     // ---- for validators and for questions about the chain ----
     const pos::fork_choice *fork_choice() const { return m_fc.get(); }
     // The state after a block of the fork choice, moved on to a slot at or after the block's.
     std::shared_ptr<const pos::state> get_state_at_slot(const crypto::hash &block, uint64_t slot, std::string &err) const;
     // What the validator drawn for `slot` on top of `parent` puts into its block, apart from the
-    // transactions: its RANDAO part, the votes, exits and proofs of the pools that the state
-    // still takes, and the given deposits (those of the block's transactions). Also gives the
-    // state root that the block has to name and what its miner transaction has to pay.
-    bool make_block_body(const crypto::hash &parent, uint64_t slot, const pos::bls_secret_key &proposer_key, const std::vector<pos::deposit> &deposits,
+    // transactions: its RANDAO part, the announcements of keys that the chain does not have (its
+    // own first, if the chain does not know what it signs the block with), the votes, exits and
+    // proofs of the pools that the state still takes, and the given deposits (those of the block's
+    // transactions). Also gives the state root that the block has to name and what its miner
+    // transaction has to pay. `keys`: those that the validator signs with in the slot's period.
+    bool make_block_body(const crypto::hash &parent, uint64_t slot, const pos::period_keys &keys, const std::vector<pos::deposit> &deposits,
         uint64_t &proposer_index, pos::block_body &body, crypto::hash &state_root, block_meta &meta, std::string &err) const;
     // The vote of a validator for a slot, as the chain looks from the head.
     bool make_attestation_data(uint64_t slot, pos::attestation_data &data, std::string &err) const;
     // The proposer's signature under a block, whose id is `id`. A validator must never sign two
     // different blocks for one slot: the caller has to make sure of that before it calls this.
-    bool sign_block(const block &b, const crypto::hash &id, const pos::bls_secret_key &key, pos::bls_signature &signature) const;
+    bool sign_block(const block &b, const crypto::hash &id, const pos::period_keys &keys, pos::hash_signature &signature) const;
 
   private:
-    typedef std::shared_ptr<const pos::indexed_attestation> evidence_ptr;
+    // one validator's vote that was checked, and the root of its keys that it was checked with
+    struct seen_vote
+    {
+      pos::attestation_data data;
+      pos::hash_signature signature;
+      pos::lms::node keys;
+    };
+    typedef std::shared_ptr<const seen_vote> evidence_ptr;
 
     struct prepared_block
     {
@@ -307,7 +321,7 @@ namespace cryptonote
       crypto::hash id;
       std::shared_ptr<const pos::state> state;
       block_meta meta;
-      pos::bls_signature signature;
+      pos::hash_signature signature;
       std::vector<pos::attestation> attestations;
       std::vector<pos::attester_slashing> attester_slashings;
       std::vector<pos::proposer_slashing> proposer_slashings;
@@ -323,12 +337,13 @@ namespace cryptonote
       crypto::hash block;       // the block that carries it, if from_block
     };
 
-    // the single votes for one text, added up
+    // the votes of a slot's committee for one text
     struct pooled_votes
     {
       pos::attestation_data data;
-      pos::bitlist bits;
-      pos::bls_signature signature;
+      uint64_t committee_size;
+      std::map<uint64_t, pos::hash_signature> signatures;     // by the members' places in the committee
+      pos::attestation to_attestation() const;
     };
 
     // what validators were seen to vote for one target epoch: for each the first vote, and a
@@ -342,14 +357,31 @@ namespace cryptonote
     struct seen_proposal
     {
       crypto::hash id;
-      pos::bls_signature signature;
+      pos::hash_signature signature;
+      pos::lms::node keys;            // as for seen_vote
+    };
+
+    // counts the work of a kind that is done in a slot
+    struct work_limit
+    {
+      uint64_t slot = 0;
+      uint64_t done = 0;
+      bool take(uint64_t current_slot, uint64_t most)
+      {
+        if (slot != current_slot)
+        {
+          slot = current_slot;
+          done = 0;
+        }
+        return done < most && ++done != 0;
+      }
     };
 
     // who joined the chain of a block without another block, up to an epoch
     struct joined_validators
     {
       uint64_t epoch;
-      std::map<uint64_t, pos::bls_public_key> keys;     // by the validators' numbers
+      std::map<uint64_t, pos::validator_public_key> keys;     // by the validators' numbers
     };
 
     void start(const std::vector<pos::deposit> &deposits, uint64_t now_ms);
@@ -359,7 +391,7 @@ namespace cryptonote
     // The key of the validator that a block on top of `parent` names as its proposer, checked
     // before anything else of the block; null if there is no such validator. (Whether the slot is
     // that validator's is another question.)
-    const pos::bls_public_key *get_proposer_key(const crypto::hash &parent, const pos::state &parent_state, uint64_t index, uint64_t epoch);
+    const pos::validator_public_key *get_proposer_key(const crypto::hash &parent, const pos::state &parent_state, uint64_t index, uint64_t epoch);
     void retry_pending_votes();
     void queue_vote(const pos::attestation &a, const crypto::hash *including_block);
     // The whole check of one validator's vote from the network. `later`: it cannot be checked
@@ -371,16 +403,25 @@ namespace cryptonote
     message_result keep_early_vote(const pos::single_attestation &vote, std::string &err);
     message_result take_proposer_slashing(const pos::proposer_slashing &ps, bool is_new_proof, std::string &err);
     message_result take_attester_slashing(const pos::attester_slashing &as, bool is_new_proof, std::string &err);
-    void note_votes(const pos::attestation_data &data, const std::vector<uint64_t> &indices, const pos::bls_signature &signature);
-    void note_proposal(uint64_t slot, uint64_t proposer_index, const crypto::hash &id, const pos::bls_signature &signature);
+    // Puts down votes whose signatures were checked with the keys that the state `s` knows: one of each of these validators.
+    void note_votes(const pos::state &s, const pos::attestation_data &data, const std::vector<uint64_t> &indices, const std::vector<pos::hash_signature> &signatures);
+    void note_votes_of_block(const pos::state &s, const std::vector<pos::attestation> &attestations);
+    void note_proposal(uint64_t slot, uint64_t proposer_index, const crypto::hash &id, const pos::hash_signature &signature, const pos::lms::node &keys);
+    // Puts down an announcement whose signature was checked.
+    void note_announcement(uint64_t validator_index, uint64_t period, const pos::announced_keys &keys);
+    // the announcements for periods before this one are not kept
+    uint64_t first_announced_period() const;
+    // For a proof: the announcement of the keys of this epoch with this root, if it is known here
+    enum class key_kind { votes, blocks };
+    std::vector<pos::announced_keys> find_announcement(uint64_t validator_index, uint64_t epoch, key_kind kind, const pos::lms::node &root) const;
     void pool_vote(const pos::attestation &a);
     void clean_pools();
     // keeps the exits and proofs that a block carries until they are final (see clean_pools())
     void keep_until_final(const std::vector<pos::signed_voluntary_exit> &exits, const std::vector<pos::proposer_slashing> &proposer_slashings, const std::vector<pos::attester_slashing> &attester_slashings);
-    // The state after the head of the chain, moved on to the current slot, by which exits and
-    // proofs are judged. To find the head is work for all validators' votes, while anybody can
-    // send any number of exits and proofs that this state does not allow, and is not blamed for
-    // most of them. So the head is looked for once in a slot, and once more after each block.
+    // The state after the head of the chain, moved on to the current slot, by which announcements,
+    // exits and proofs are judged. To find the head is work for all validators' votes, while anybody
+    // can send any number of messages that this state does not allow, and is not blamed for most of
+    // them. So the head is looked for once in a slot, and once more after each block.
     std::shared_ptr<const pos::state> head_state() const;
 
     pos::config m_config;
@@ -396,8 +437,10 @@ namespace cryptonote
 
     std::unique_ptr<pos::fork_choice> m_fc;
     std::unordered_map<crypto::hash, prepared_block> m_prepared;
-    crypto::hash m_signed_block;                // the last block whose signature was right, and that signature
-    pos::bls_signature m_signed_block_signature;
+    // the last block whose signature was right, that signature and the root of the keys that it was checked with
+    crypto::hash m_signed_block;
+    pos::hash_signature m_signed_block_signature;
+    pos::lms::node m_signed_block_keys;
     std::unordered_map<crypto::hash, joined_validators> m_joined;    // by the block; for this epoch
     std::unordered_map<crypto::hash, block_meta> m_meta;
 
@@ -422,6 +465,7 @@ namespace cryptonote
     std::deque<pending_vote> m_pending_votes;
     size_t m_pending_bytes;
     std::deque<pos::single_attestation> m_early_votes;
+    size_t m_early_bytes;
     std::set<std::pair<uint64_t, uint64_t>> m_early_voters;   // the target epochs and the validators of those
     size_t m_max_early_votes;
     bool m_pending_ready;                       // the last pass over the waiting votes stopped at its limit
@@ -432,10 +476,17 @@ namespace cryptonote
     std::map<uint64_t, epoch_votes> m_votes;                                  // by target epoch
     std::map<uint64_t, std::map<uint64_t, seen_proposal>> m_proposals;       // by slot, then proposer
 
+    // What validators have announced, by the period and the validator, whether a block of the chain has it or not.
+    // Blocks are offered what their chain does not know; proofs get what shows whose keys a signature is made with.
+    // An honest validator announces the same whenever it does so. Of others a few are kept.
+    std::map<std::pair<uint64_t, uint64_t>, std::vector<pos::announced_keys>> m_announced;
+    // the checks of signatures whose failure says nothing about who has sent them
+    work_limit m_doubtful_votes;
+    work_limit m_doubtful_proofs;
     std::unordered_map<crypto::hash, pooled_votes> m_vote_pool;              // by the hash of the vote's text
     std::map<uint64_t, pos::signed_voluntary_exit> m_exit_pool;              // by validator
     std::map<uint64_t, pos::proposer_slashing> m_proposer_slashing_pool;     // by validator
-    std::map<crypto::hash, pos::attester_slashing> m_attester_slashing_pool;
+    std::map<uint64_t, pos::attester_slashing> m_attester_slashing_pool;     // by validator
     std::vector<pos::proposer_slashing> m_new_proposer_slashings;
     std::vector<pos::attester_slashing> m_new_attester_slashings;
 
@@ -450,6 +501,6 @@ namespace cryptonote
     // block of the chain carries them, and that are not final yet: see clean_pools().
     std::map<uint64_t, pos::signed_voluntary_exit> m_exit_kept;              // by validator
     std::map<uint64_t, pos::proposer_slashing> m_proposer_slashing_kept;     // by validator
-    std::map<crypto::hash, pos::attester_slashing> m_attester_slashing_kept;
+    std::map<uint64_t, pos::attester_slashing> m_attester_slashing_kept;     // by validator
   };
 }

@@ -240,7 +240,7 @@ namespace pos
     return result;
   }
 
-  bool fork_choice::get_vote_context(const crypto::hash &block_root, const checkpoint &target, vote_context &context) const
+  std::shared_ptr<const epoch_committees> fork_choice::get_vote_committees(const crypto::hash &block_root, const checkpoint &target) const
   {
     // The state after the target's block, which all votes for the target share, or else the one
     // after the block that the vote names (the target's block is the older of the two). That a
@@ -253,45 +253,33 @@ namespace pos
         continue;
       const uint64_t epoch = m_config.epoch_at_slot(n->second.slot);
       if (epoch <= target.epoch && epoch + 1 >= target.epoch)
-      {
-        context.keys = n->second.post_state;
-        context.committees = context.keys->committees(target.epoch, m_config);
-        return context.committees != nullptr;
-      }
+        return n->second.post_state->committees(target.epoch, m_config);
     }
-    // An old block, which is the target's block as well. Who joined the validators after it is
-    // in no committee as long as no block comes: nothing gets final without one, and nobody
-    // becomes active before the epoch in which they joined is final. So the state after the
-    // block has all the keys. (Only where a chain has lost all its validators do epochs get final
-    // by themselves, so that new ones become active without a block. The votes of one that is
-    // not in the state after the last block count from the next block on.)
+    // an old block, which is the target's block as well
     const auto n = m_nodes.find(target.root);
     if (n == m_nodes.end())
-      return false;
-    context.keys = n->second.post_state;
+      return nullptr;
     const auto kept = m_old_committees.find(target);
     if (kept != m_old_committees.end())
-    {
-      context.committees = kept->second;
-      return true;
-    }
-    // (the shuffle of the validators takes as long as about 35 epochs without a block, and 40000
+      return kept->second;
+    // (the shuffle of the validators takes as long as about 35 epochs without a block, and 6000
     // validators and epochs take as long as the check of a signature)
+    const state &last = *n->second.post_state;
     ++m_old_committees_made;
-    m_old_committees_work += 16 + (uint64_t)context.keys->validators().size() * (target.epoch - m_config.epoch_at_slot(n->second.slot) + 35) / 40000;
-    context.committees = get_committees_without_blocks(*context.keys, target.epoch, m_config);
-    if (!context.committees)
-      return false;
+    m_old_committees_work += 16 + (uint64_t)last.validators().size() * (target.epoch - m_config.epoch_at_slot(n->second.slot) + 35) / 6000;
+    const std::shared_ptr<const epoch_committees> committees = get_committees_without_blocks(last, target.epoch, m_config);
+    if (!committees)
+      return nullptr;
     // make room: the oldest epochs go first
-    const size_t size = committees_size(*context.committees);
+    const size_t size = committees_size(*committees);
     while (!m_old_committees.empty() && m_old_committees_size + size > MAX_OLD_COMMITTEES_SIZE)
     {
       m_old_committees_size -= committees_size(*m_old_committees.begin()->second);
       m_old_committees.erase(m_old_committees.begin());
     }
-    m_old_committees[target] = context.committees;
+    m_old_committees[target] = committees;
     m_old_committees_size += size;
-    return true;
+    return committees;
   }
 
   // Forgets what was worked out from blocks that are gone or for epochs before the final one. To
@@ -580,10 +568,11 @@ namespace pos
     // get_attestation_score
     const uint64_t epoch = justified_state->current_epoch(m_config);
     const std::vector<validator> &validators = justified_state->validators();
-    uint64_t total_balance = 0;
+    uint64_t total_balance = 0, active = 0;
     for (size_t index = 0; index < validators.size(); ++index)
     {
       const validator &v = validators[index];
+      active += v.is_active(epoch);
       if (!v.is_active(epoch) || v.slashed)
         continue;
       total_balance += v.effective_balance;
@@ -602,8 +591,11 @@ namespace pos
       const crypto::hash &boosted = standing(m_proposer_boost_root);
       if (m_nodes.count(boosted))
       {
-        // calculate_committee_fraction
-        const uint64_t committee_weight = std::max(m_config.effective_balance_increment, total_balance) / m_config.slots_per_epoch;
+        // calculate_committee_fraction (not in Ethereum: where not every validator has a seat in an
+        // epoch, a slot's committee has the stake of the seats)
+        uint64_t committee_weight = std::max(m_config.effective_balance_increment, total_balance) / m_config.slots_per_epoch;
+        if (active > m_config.seats_per_epoch)
+          committee_weight = mul_div(committee_weight, m_config.seats_per_epoch, active);
         weights[boosted] += mul_div(committee_weight, m_config.proposer_score_boost, 100);
       }
     }
@@ -731,30 +723,37 @@ namespace pos
     }
 
     // Get state at the `target` to fully validate attestation (or what else says the same of the
-    // vote's committee and its keys, see get_vote_context)
-    vote_context context;
-    if (!get_vote_context(a.data.beacon_block_root, target, context))
+    // vote's committee, see get_vote_committees)
+    const std::shared_ptr<const epoch_committees> committees = get_vote_committees(a.data.beacon_block_root, target);
+    if (!committees)
     {
       err = "no committees for the vote's target";
       return vote_result::invalid;
     }
     std::vector<uint64_t> indices;
-    if (!get_attesting_indices(*context.committees, a, indices))
+    if (!get_attesting_indices(*committees, a, indices))
     {
       err = "the vote's bits do not fit the committee of its slot";
       return vote_result::invalid;
     }
-    // A block that has the target in its own chain was checked with the same committee, the same
-    // public keys and the same signed text
+    // A block that has the target in its own chain was checked with the same committee and the same signed text
     const bool verified_with_block = including_block && get_checkpoint_block(*including_block, target.epoch) == target.root;
-    indexed_attestation indexed;
-    indexed.attesting_indices = indices;
-    indexed.data = a.data;
-    indexed.signature = a.signature;
-    if (!is_valid_indexed_attestation(*context.keys, indexed, m_config, !verified_with_block && !signature_checked))
+    if (!verified_with_block && !signature_checked)
     {
-      err = "the vote's signature is not valid";
-      return vote_result::invalid;
+      // Each vote on its own: signatures do not add up here, and one that does not hold is no reason to drop
+      // the others. The keys are those that the chain of the named block knows.
+      const state &named = *voted->second.post_state;
+      const crypto::hash signing_root = attestation_signing_root(a.data, m_config, named.genesis_root);
+      std::vector<uint64_t> valid;
+      for (size_t i = 0; i < indices.size(); ++i)
+        if (is_valid_vote_signature(named, indices[i], target.epoch, signing_root, a.signatures[i], m_config))
+          valid.push_back(indices[i]);
+      if (valid.empty())
+      {
+        err = "the vote's signature is not valid";
+        return vote_result::invalid;
+      }
+      indices.swap(valid);
     }
 
     // update_latest_messages
@@ -777,20 +776,11 @@ namespace pos
     return vote_result::accepted;
   }
 
-  bool fork_choice::on_attester_slashing(const attester_slashing &as, bool verify_signatures, std::string &err)
+  bool fork_choice::on_attester_slashing(const attester_slashing &as, std::string &err)
   {
-    const indexed_attestation &attestation_1 = as.attestation_1;
-    const indexed_attestation &attestation_2 = as.attestation_2;
-    POS_CHECK(is_slashable_attestation_data(attestation_1.data, attestation_2.data), "the two votes do not contradict each other");
-    const std::shared_ptr<const state> s = get_state(m_justified_checkpoint.root);
-    POS_CHECK(s, "no state for the justified checkpoint");
-    POS_CHECK(is_valid_indexed_attestation(*s, attestation_1, m_config, verify_signatures), "the first vote is not valid");
-    POS_CHECK(is_valid_indexed_attestation(*s, attestation_2, m_config, verify_signatures), "the second vote is not valid");
-    std::vector<uint64_t> indices;
-    std::set_intersection(attestation_1.attesting_indices.begin(), attestation_1.attesting_indices.end(),
-        attestation_2.attesting_indices.begin(), attestation_2.attesting_indices.end(), std::back_inserter(indices));
-    for (uint64_t index: indices)
-      m_equivocating_indices.insert(index);
+    // (the signatures were checked by whoever hands the proof in: with a block or when the proof came)
+    POS_CHECK(is_slashable_attestation_data(as.vote_1.data, as.vote_2.data), "the two votes do not contradict each other");
+    m_equivocating_indices.insert(as.validator_index);
     return true;
   }
 

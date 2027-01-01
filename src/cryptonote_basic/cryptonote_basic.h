@@ -536,7 +536,7 @@ namespace cryptonote
     uint64_t pos_proposer_index;      // the validator that was drawn for the slot
     crypto::hash pos_state_root;      // the root of the validators' state after this block (pos::state_root_for_block)
     uint64_t pos_free_weight;         // the free part of the block after this one, in millionths of a byte (pos::next_free_weight)
-    pos::block_body pos_body;         // the proposer's RANDAO part, votes, proofs of offences, deposits, exits
+    pos::block_body pos_body;         // the proposer's RANDAO part, keys, votes, proofs of offences, deposits, exits
 
     BEGIN_SERIALIZE()
       VARINT_FIELD(major_version)
@@ -562,7 +562,7 @@ namespace cryptonote
     mutable std::atomic<bool> hash_valid;
 
   public:
-    block(): block_header(), hash_valid(false) { memset(pos_signature.data, 0, sizeof(pos_signature.data)); }
+    block(): block_header(), hash_valid(false) {}
 
     block(const block &b):
       block_header(b),
@@ -577,7 +577,7 @@ namespace cryptonote
       hash_valid(b.is_hash_valid()),
       miner_tx(std::move(b.miner_tx)),
       tx_hashes(std::move(b.tx_hashes)),
-      pos_signature(b.pos_signature),
+      pos_signature(std::move(b.pos_signature)),
       hash(std::move(b.hash))
     {
       b.miner_tx.set_null();
@@ -604,7 +604,7 @@ namespace cryptonote
         hash_valid = b.is_hash_valid();
         miner_tx = std::move(b.miner_tx);
         tx_hashes = std::move(b.tx_hashes);
-        pos_signature = b.pos_signature;
+        pos_signature = std::move(b.pos_signature);
         hash = std::move(b.hash);
         b.miner_tx.set_null();
         b.tx_hashes.clear();
@@ -617,9 +617,9 @@ namespace cryptonote
 
     transaction miner_tx;
     std::vector<crypto::hash> tx_hashes;
-    // Proof of stake blocks: the proposer's BLS signature over slot, proposer and block id.
-    // It is the one part of a block that the block id does not cover.
-    pos::bls_signature pos_signature;
+    // Proof of stake blocks: the proposer's signature over slot, proposer and block id, made with its
+    // one-time key of the slot. It is the one part of a block that the block id does not cover.
+    pos::hash_signature pos_signature;
 
     // hash cash
     mutable crypto::hash hash;

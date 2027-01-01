@@ -14179,11 +14179,11 @@ uint64_t wallet2::balance_after_tax(uint32_t index_major, bool unlocked_only, bo
   return amount;
 }
 //----------------------------------------------------------------------------------------------------
-bool wallet2::get_pos_validators(const std::vector<pos::bls_public_key> &pubkeys, cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &res, std::string &err)
+bool wallet2::get_pos_validators(const std::vector<pos::validator_public_key> &pubkeys, cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response &res, std::string &err)
 {
   err.clear();
   cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::request req = AUTO_VAL_INIT(req);
-  for (const pos::bls_public_key &pubkey: pubkeys)
+  for (const pos::validator_public_key &pubkey: pubkeys)
     req.pubkeys.push_back(epee::string_tools::pod_to_hex(pubkey));
   if (pubkeys.empty())
     req.withdrawal_address = cryptonote::get_account_address_as_str(m_nettype, false, m_account.get_keys().m_account_address);
@@ -14201,7 +14201,7 @@ bool wallet2::get_pos_validators(const std::vector<pos::bls_public_key> &pubkeys
   return true;
 }
 //----------------------------------------------------------------------------------------------------
-bool wallet2::make_validator_genesis_entry(const pos::bls_secret_key &validator_key, std::string &entry, std::string &err) const
+bool wallet2::make_validator_genesis_entry(const pos::long_term_key &validator_key, std::string &entry, std::string &err) const
 {
   err.clear();
   // What the validator earns, and its stake when it leaves, is paid to this wallet's address: a wallet
@@ -14213,13 +14213,13 @@ bool wallet2::make_validator_genesis_entry(const pos::bls_secret_key &validator_
   }
   if (!cryptonote::make_pos_genesis_entry(m_nettype, validator_key, m_account.get_keys().m_account_address, cryptonote::get_pos_network_config(m_nettype), entry))
   {
-    err = "The validator key is not valid";
+    err = "Failed to sign the entry";
     return false;
   }
   return true;
 }
 //----------------------------------------------------------------------------------------------------
-bool wallet2::create_stake_transaction(const pos::bls_secret_key &validator_key, uint64_t amount, size_t fake_outs_count, uint32_t priority, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, pending_tx &ptx, std::string &err)
+bool wallet2::create_stake_transaction(const pos::long_term_key &validator_key, uint64_t amount, size_t fake_outs_count, uint32_t priority, uint32_t subaddr_account, const std::set<uint32_t> &subaddr_indices, pending_tx &ptx, std::string &err)
 {
   err.clear();
   if (m_watch_only || m_multisig)
@@ -14227,12 +14227,7 @@ bool wallet2::create_stake_transaction(const pos::bls_secret_key &validator_key,
     err = "Staking needs a wallet that signs its transactions alone: this one is watch-only or multisig";
     return false;
   }
-  pos::bls_public_key pubkey;
-  if (!pos::bls::secret_key_to_public_key(validator_key, pubkey))
-  {
-    err = "The validator key is not valid";
-    return false;
-  }
+  const pos::validator_public_key pubkey = validator_key.public_key();
 
   cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
   pos::config c;
@@ -14282,7 +14277,7 @@ bool wallet2::create_stake_transaction(const pos::bls_secret_key &validator_key,
   // A validator pays out to the address of its first deposit, whatever a later deposit names,
   // and one that is leaving pays a new deposit out again.
   cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
-  if (!get_pos_validators(std::vector<pos::bls_public_key>(1, pubkey), validators, err))
+  if (!get_pos_validators(std::vector<pos::validator_public_key>(1, pubkey), validators, err))
     return false;
   if (validators.validators.size() != 1)
   {
@@ -14331,15 +14326,10 @@ bool wallet2::create_stake_transaction(const pos::bls_secret_key &validator_key,
   return true;
 }
 //----------------------------------------------------------------------------------------------------
-bool wallet2::submit_validator_exit(const pos::bls_secret_key &validator_key, uint64_t &validator_index, uint64_t &epoch, std::string &err)
+bool wallet2::submit_validator_exit(const pos::long_term_key &validator_key, uint64_t &validator_index, uint64_t &epoch, std::string &err)
 {
   err.clear();
-  pos::bls_public_key pubkey;
-  if (!pos::bls::secret_key_to_public_key(validator_key, pubkey))
-  {
-    err = "The validator key is not valid";
-    return false;
-  }
+  const pos::validator_public_key pubkey = validator_key.public_key();
   cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
   pos::config c;
   if (!get_pos_info(info, err) || !get_pos_rules(info, c, err))
@@ -14351,7 +14341,7 @@ bool wallet2::submit_validator_exit(const pos::bls_secret_key &validator_key, ui
     return false;
   }
   cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
-  if (!get_pos_validators(std::vector<pos::bls_public_key>(1, pubkey), validators, err))
+  if (!get_pos_validators(std::vector<pos::validator_public_key>(1, pubkey), validators, err))
     return false;
   if (validators.validators.size() != 1 || !validators.validators[0].known)
   {
@@ -14369,7 +14359,7 @@ bool wallet2::submit_validator_exit(const pos::bls_secret_key &validator_key, ui
   pos::signed_voluntary_exit exit;
   exit.message.validator_index = validators.validators[0].index;
   exit.message.epoch = info.current_epoch;
-  if (!pos::bls::sign(validator_key, pos::voluntary_exit_signing_root(exit.message, c, anchor_id), exit.signature))
+  if (!validator_key.sign_exit(pos::voluntary_exit_signing_root(exit.message, c, anchor_id), exit.signature))
   {
     err = "Failed to sign the exit";
     return false;
@@ -14379,7 +14369,7 @@ bool wallet2::submit_validator_exit(const pos::bls_secret_key &validator_key, ui
   cryptonote::COMMAND_RPC_SUBMIT_POS_EXIT::response res = AUTO_VAL_INIT(res);
   req.validator_index = exit.message.validator_index;
   req.epoch = exit.message.epoch;
-  req.signature = epee::string_tools::pod_to_hex(exit.signature);
+  req.signature = epee::string_tools::buff_to_hex_nodelimer(exit.signature.data);
   std::string rpc_error;
   const bool r = invoke_http_json_rpc_with_error("submit_pos_exit", req, res, rpc_error, rpc_timeout);
   if (!r && !rpc_error.empty())

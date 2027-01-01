@@ -198,7 +198,7 @@ namespace cryptonote
   };
   static const command_line::arg_descriptor<std::string> arg_pos_validator_keys = {
     "pos-validator-keys"
-  , "File with the secret keys of the validators that this node proposes blocks and votes for, one key per line. A key must never be used by two nodes at once"
+  , "File with the keys of the validators that this node proposes blocks and votes for, one validator per line. A key must never be used by two nodes at once"
   , ""
   };
   static const command_line::arg_descriptor<std::string> arg_block_notify = {
@@ -688,6 +688,9 @@ namespace cryptonote
       {
         pos::config test_config = pos::test_config();
         memcpy(test_config.network_id, pos_config.network_id, sizeof(test_config.network_id));
+        // (the keys that a wallet makes for a test chain are those of the main network: a wallet does not ask for the rules then)
+        test_config.long_term_tree_height = pos_config.long_term_tree_height;
+        test_config.long_term_winternitz = pos_config.long_term_winternitz;
         pos_config = test_config;
         pos_config.start_height = 0;
         pos_config.genesis_time = 0;
@@ -1912,13 +1915,31 @@ namespace cryptonote
   //-----------------------------------------------------------------------------------------------
   bool core::handle_incoming_pos_messages(const NOTIFY_POS_MESSAGES::request &arg, NOTIFY_POS_MESSAGES::request &relay)
   {
-    // What no node can take is its sender's fault: a message that cannot be read, a vote, an
-    // exit or a proof that contradicts itself or carries a wrong signature. The first one ends
+    // What no node can take is its sender's fault: a message that cannot be read, an announcement, a vote,
+    // an exit or a proof that contradicts itself or carries a wrong signature. The first one ends
     // the work on the notification: a peer must not get this node to check signature after
     // signature for nothing. What depends on how this node sees the chain (a validator that it
     // does not know, an exit that is not due, a proof against a validator that has left) is
     // only not passed on.
     std::string err;
+    // (first: the other messages are signed with these keys)
+    for (const blobdata &blob: arg.key_announcements)
+    {
+      pos::key_announcement a;
+      if (blob.size() > P2P_POS_MESSAGE_MAX_SIZE || !::serialization::parse_binary(blob, a))
+      {
+        MDEBUG("Invalid key announcement: it cannot be read");
+        return false;
+      }
+      const pos_chain::message_result r = m_blockchain_storage.add_pos_key_announcement(a, err);
+      if (r == pos_chain::message_result::accepted)
+        relay.key_announcements.push_back(blob);
+      else if (r == pos_chain::message_result::invalid)
+      {
+        MDEBUG("Invalid key announcement: " << err);
+        return false;
+      }
+    }
     for (const blobdata &blob: arg.attestations)
     {
       pos::single_attestation vote;
@@ -2023,6 +2044,7 @@ namespace cryptonote
       }
       blobs.clear();
     };
+    add(&NOTIFY_POS_MESSAGES::request::key_announcements, arg.key_announcements, P2P_POS_NOTIFICATION_MAX_KEYS);
     add(&NOTIFY_POS_MESSAGES::request::attestations, arg.attestations, P2P_POS_NOTIFICATION_MAX_VOTES);
     add(&NOTIFY_POS_MESSAGES::request::voluntary_exits, arg.voluntary_exits, P2P_POS_NOTIFICATION_MAX_EXITS);
     add(&NOTIFY_POS_MESSAGES::request::proposer_slashings, arg.proposer_slashings, P2P_POS_NOTIFICATION_MAX_PROOFS);

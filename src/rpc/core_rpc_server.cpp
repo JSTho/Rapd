@@ -2457,7 +2457,10 @@ namespace cryptonote
     res = {};
     // (not for everyone to know: whoever finds the nodes that validate can try to keep them from it)
     if (!(m_restricted && ctx))
+    {
       res.own_validator_keys = m_core.get_pos_validator().key_count();
+      res.own_validator_keys_ready = m_core.get_pos_validator().ready_key_count();
+    }
     // (first, without the state's lock: the pool takes its own and then the chain's)
     uint8_t advice = 0;
     const uint64_t block_txs_weight = bc.get_current_cumulative_block_weight_limit() > CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE ? bc.get_current_cumulative_block_weight_limit() - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE : 0;
@@ -2478,6 +2481,8 @@ namespace cryptonote
       res.min_stake = c.min_activation_balance;
       res.max_stake = c.max_effective_balance;
       res.min_genesis_validators = c.min_genesis_active_validator_count;
+      res.seats_per_epoch = c.seats_per_epoch;
+      res.epochs_per_key_period = c.epochs_per_key_period();
       res.tax_rate_per_trillion = c.tax_rate_per_trillion;
       res.tax_window_slots = c.tax_window_slots;
       res.claim_free_weight = bc.get_pos_free_weight() / pos::FREE_WEIGHT_UNITS;
@@ -2529,6 +2534,7 @@ namespace cryptonote
       res.pooled_votes = votes;
       res.pooled_exits = exits;
       res.pooled_proofs = proofs;
+      res.pooled_key_announcements = p.announcement_count();
       return true;
     });
     if (res.started)
@@ -2559,10 +2565,10 @@ namespace cryptonote
       error_resp.message = "Too many validators asked for";
       return false;
     }
-    std::vector<pos::bls_public_key> pubkeys;
+    std::vector<pos::validator_public_key> pubkeys;
     for (const std::string &hex: req.pubkeys)
     {
-      pos::bls_public_key pk;
+      pos::validator_public_key pk;
       if (hex.size() != 2 * sizeof(pk.data) || !epee::string_tools::hex_to_pod(hex, pk))
       {
         error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
@@ -2597,16 +2603,21 @@ namespace cryptonote
       a.m_view_public_key = w.view;
       return get_account_address_as_str(nettype, false, a);
     };
-    const std::set<pos::bls_public_key> asked(pubkeys.begin(), pubkeys.end());
+    const std::set<pos::validator_public_key> asked(pubkeys.begin(), pubkeys.end());
 
     // Under the chain's lock: the validators that are listed, and the deposits of the keys that
     // are no validators yet, in the order in which they count. Which of these deposits hold is
-    // seen from their signatures, and checking one takes longer than reading thousands of
-    // entries. There are as many as somebody has paid for, so that comes afterwards, without
-    // the lock.
+    // seen from their signatures. Before the start these have to be checked. There are as many
+    // as somebody has paid for, so that comes afterwards, without the lock.
+    struct listed_deposit
+    {
+      pos::deposit deposit;
+      bool checked;             // its signature is known to be good or bad
+      bool good;
+    };
     pos::config c;
-    std::map<pos::bls_public_key, entry> asked_validators;
-    std::vector<pos::deposit> deposits;
+    std::map<pos::validator_public_key, entry> asked_validators;
+    std::vector<listed_deposit> deposits;
     const bool state_known = m_core.get_blockchain_storage().with_pos([&](const pos_chain &p) {
       c = p.config();
       if (!p.started())
@@ -2619,14 +2630,14 @@ namespace cryptonote
         else
           for (const auto &d: p.old_deposits())
             before_start.push_back(d.second);
-        std::set<pos::bls_public_key> named;      // keys of which a deposit names the address asked for
+        std::set<pos::validator_public_key> named;      // keys of which a deposit names the address asked for
         if (by_address)
           for (const pos::deposit &d: before_start)
             if (d.withdrawal == address)
               named.insert(d.pubkey);
         for (const pos::deposit &d: before_start)
           if (by_address ? named.count(d.pubkey) != 0 : asked.empty() || asked.count(d.pubkey))
-            deposits.push_back(d);
+            deposits.push_back({d, false, false});
         return true;
       }
 
@@ -2636,12 +2647,13 @@ namespace cryptonote
         return false;
       const pos::state &s = *sp;
       const uint64_t epoch = s.current_epoch(c);
+      const uint64_t key_period = pos::key_period(s.genesis_time, epoch, c);
       res.current_epoch = epoch;
       res.total = s.validators().size();
       // the deposits that wait, added up for each key: one pass over them, however many validators are listed
-      std::map<pos::bls_public_key, uint64_t> pending_amounts;
+      std::map<pos::validator_public_key, uint64_t> pending_amounts;
       bool pending_added_up = false;
-      const auto pending_of = [&](const pos::bls_public_key &pk) -> uint64_t {
+      const auto pending_of = [&](const pos::validator_public_key &pk) -> uint64_t {
         if (!pending_added_up)
         {
           for (const auto &pd: s.pending_deposits)
@@ -2666,6 +2678,8 @@ namespace cryptonote
         e.activation_epoch = v.activation_epoch;
         e.exit_epoch = v.exit_epoch;
         e.withdrawable_epoch = v.withdrawable_epoch;
+        e.keys_known = s.keys().find(index, key_period) != NULL;
+        e.next_keys_known = s.keys().find(index, key_period + 1) != NULL;
         if (epoch < v.activation_epoch)
           e.state = "pending";
         else if (epoch < v.exit_epoch)
@@ -2679,14 +2693,14 @@ namespace cryptonote
         e.pending_deposits = pending_of(v.pubkey);
         return e;
       };
-      std::set<pos::bls_public_key> wanted;       // keys that are no validators and whose deposits are looked at
+      std::set<pos::validator_public_key> wanted;       // keys that are no validators and whose deposits are looked at
       if (!pubkeys.empty())
       {
         // one pass over the validators and one over the deposits that wait, however many keys are asked for
         for (uint64_t i = 0; i < s.validators().size(); ++i)
           if (asked.count(s.validators()[i].pubkey))
             asked_validators.insert(std::make_pair(s.validators()[i].pubkey, fill(i)));
-        for (const pos::bls_public_key &pk: asked)
+        for (const pos::validator_public_key &pk: asked)
           if (!asked_validators.count(pk))
             wanted.insert(pk);
       }
@@ -2719,8 +2733,7 @@ namespace cryptonote
           d.pubkey = pd.pubkey;
           d.withdrawal = pd.withdrawal;
           d.amount = pd.amount;
-          d.signature = pd.signature;
-          deposits.push_back(d);
+          deposits.push_back({d, true, pd.signature_valid != 0});
         }
       }
       return true;
@@ -2736,13 +2749,14 @@ namespace cryptonote
     // for good. One before it is lost, and the ones after it add to the stake.
     std::vector<entry> waiting;
     std::vector<pos::withdrawal_address> addresses;
-    std::map<pos::bls_public_key, size_t> waiting_index;
-    for (const pos::deposit &d: deposits)
+    std::map<pos::validator_public_key, size_t> waiting_index;
+    for (const listed_deposit &l: deposits)
     {
+      const pos::deposit &d = l.deposit;
       auto it = waiting_index.find(d.pubkey);
       if (it == waiting_index.end())
       {
-        if (!pos::is_valid_deposit_signature(d, c))
+        if (!(l.checked ? l.good : pos::is_valid_deposit_signature(d, c)))
           continue;
         it = waiting_index.insert(std::make_pair(d.pubkey, waiting.size())).first;
         entry e = AUTO_VAL_INIT(e);
@@ -2758,7 +2772,7 @@ namespace cryptonote
     if (!pubkeys.empty())
     {
       // one entry for each key, in the order of the question
-      for (const pos::bls_public_key &pk: pubkeys)
+      for (const pos::validator_public_key &pk: pubkeys)
       {
         const auto v = asked_validators.find(pk);
         const auto w = waiting_index.find(pk);
@@ -2801,10 +2815,11 @@ namespace cryptonote
     pos::signed_voluntary_exit e;
     e.message.validator_index = req.validator_index;
     e.message.epoch = req.epoch;
-    if (req.signature.size() != 2 * sizeof(e.signature.data) || !epee::string_tools::hex_to_pod(req.signature, e.signature))
+    const size_t signature_size = m_core.get_blockchain_storage().with_pos([](const pos_chain &p) { return pos::long_term_parameters(p.config()).signature_size(); });
+    if (req.signature.size() != 2 * signature_size || !epee::string_tools::parse_hexstr_to_binbuff(req.signature, e.signature.data))
     {
       error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
-      error_resp.message = "The signature is 192 hexadecimal digits";
+      error_resp.message = "The signature is " + std::to_string(2 * signature_size) + " hexadecimal digits";
       return false;
     }
     std::string err;

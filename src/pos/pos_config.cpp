@@ -110,6 +110,21 @@ namespace pos
     c.whistleblower_reward_quotient = 4096;
     c.proportional_slashing_multiplier = 3;
 
+    // 512 votes in an epoch are 16 a slot, each with a signature of 900 bytes: 14 kB for a block a second.
+    // Checking them takes 4 ms. With twice as many the chain would grow by 2.5 GB a day.
+    c.seats_per_epoch = 512;
+
+    // The long-term key: 32,768 one-time keys with signatures of 1,620 bytes. Most of them are for the
+    // announcements of the keys of a period, of which it has enough for 31 years. It is made in two
+    // seconds, and whoever checks a signature needs 0.03 ms.
+    c.long_term_tree_height = 15;
+    c.long_term_winternitz = 4;
+    // A period has 1,024 epochs, 9 hours and 6 minutes. Its keys are 1,024 for votes (half a second of work)
+    // and 32,768 for blocks (16 seconds), and the signatures have 900 and 1,020 bytes. Longer periods would mean
+    // more work at the start of a node, shorter ones more announcements on the chain.
+    c.vote_tree_height = 10;
+    c.one_time_winternitz = 8;
+
     // Ethereum: MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA 128 ETH, MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT
     // 256 ETH, CHURN_LIMIT_QUOTIENT 65536, MAX_PENDING_DEPOSITS_PER_EPOCH 16. Rapd: one validator
     // may join or leave in an epoch, and as the total stake grows (above 65536 stakes) up to two.
@@ -119,9 +134,12 @@ namespace pos
     c.max_pending_deposits_per_epoch = 16;
 
     // Ethereum: MAX_PROPOSER_SLASHINGS 16, MAX_ATTESTER_SLASHINGS_ELECTRA 1, MAX_ATTESTATIONS_ELECTRA 8,
-    // MAX_VOLUNTARY_EXITS 16, MAX_WITHDRAWALS_PER_PAYLOAD 16, MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP 16384
+    // MAX_VOLUNTARY_EXITS 16, MAX_WITHDRAWALS_PER_PAYLOAD 16, MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP 16384.
+    // A proof of contradicting votes is for one validator here, where Ethereum's can name a whole committee:
+    // as many as proofs of contradicting blocks.
+    c.max_key_announcements = 16;
     c.max_proposer_slashings = 16;
-    c.max_attester_slashings = 1;
+    c.max_attester_slashings = 16;
     c.max_attestations = 8;
     c.max_voluntary_exits = 16;
     c.max_withdrawals_per_payload = 16;
@@ -169,6 +187,10 @@ namespace pos
     c.epochs_per_slashings_vector = 16;
     c.slots_per_historical_root = 4 * c.slots_per_epoch;
     c.min_genesis_active_validator_count = 4;
+    // keys that are made in a moment, and a new period every 8 epochs
+    c.long_term_tree_height = 10;
+    c.vote_tree_height = 3;
+    c.one_time_winternitz = 4;
     // A test chain runs for minutes: its validators lose a share of their balances to
     // inactivity in minutes, and get payouts of a fourth of an epoch's reward.
     c.inactivity_penalty_quotient = 26844;
@@ -223,10 +245,16 @@ namespace pos
       {"min_slashing_penalty_quotient", &config::min_slashing_penalty_quotient},
       {"whistleblower_reward_quotient", &config::whistleblower_reward_quotient},
       {"proportional_slashing_multiplier", &config::proportional_slashing_multiplier},
+      {"seats_per_epoch", &config::seats_per_epoch},
+      {"long_term_tree_height", &config::long_term_tree_height},
+      {"long_term_winternitz", &config::long_term_winternitz},
+      {"vote_tree_height", &config::vote_tree_height},
+      {"one_time_winternitz", &config::one_time_winternitz},
       {"min_per_epoch_churn_limit", &config::min_per_epoch_churn_limit},
       {"max_per_epoch_activation_exit_churn_limit", &config::max_per_epoch_activation_exit_churn_limit},
       {"churn_limit_quotient", &config::churn_limit_quotient},
       {"max_pending_deposits_per_epoch", &config::max_pending_deposits_per_epoch},
+      {"max_key_announcements", &config::max_key_announcements},
       {"max_proposer_slashings", &config::max_proposer_slashings},
       {"max_attester_slashings", &config::max_attester_slashings},
       {"max_attestations", &config::max_attestations},
@@ -346,12 +374,24 @@ namespace pos
     POS_CONFIG_CHECK(c.min_slashing_penalty_quotient >= 1);
     POS_CONFIG_CHECK(c.whistleblower_reward_quotient >= 1);
     POS_CONFIG_CHECK(c.proportional_slashing_multiplier >= 1 && c.proportional_slashing_multiplier <= 1024);
+    POS_CONFIG_CHECK(c.seats_per_epoch >= 1 && c.seats_per_epoch <= MAX_VALIDATORS_PER_SLOT);
+    const auto winternitz_valid = [](uint64_t w) { return w == 1 || w == 2 || w == 4 || w == 8; };
+    POS_CONFIG_CHECK(winternitz_valid(c.long_term_winternitz) && winternitz_valid(c.one_time_winternitz));
+    // (the long-term key: two parts in 32 of it are for deposits and exits, and its signature has to fit into the
+    // extra of a deposit's transaction. The keys for blocks: as many as a period has slots. More than 2^20 of
+    // them take too long to make)
+    POS_CONFIG_CHECK(c.long_term_winternitz >= 2);
+    POS_CONFIG_CHECK(c.long_term_tree_height >= 6 && c.long_term_tree_height <= 20);
+    POS_CONFIG_CHECK(c.vote_tree_height >= 2 && c.vote_tree_height <= 16);
+    POS_CONFIG_CHECK(c.slots_per_epoch <= (UINT64_C(1) << 20) >> c.vote_tree_height);
     POS_CONFIG_CHECK(c.min_per_epoch_churn_limit >= c.effective_balance_increment);
     POS_CONFIG_CHECK(c.max_per_epoch_activation_exit_churn_limit >= c.effective_balance_increment);
     POS_CONFIG_CHECK(c.churn_limit_quotient >= 1);
     POS_CONFIG_CHECK(c.max_pending_deposits_per_epoch >= 1);
     // (a block with more of a kind than MAX_OPERATIONS_PER_BLOCK is not read)
     POS_CONFIG_CHECK(c.max_proposer_slashings <= MAX_OPERATIONS_PER_BLOCK && c.max_attester_slashings <= MAX_OPERATIONS_PER_BLOCK && c.max_voluntary_exits <= MAX_OPERATIONS_PER_BLOCK);
+    // (a validator whose keys the chain does not know brings them with its own block)
+    POS_CONFIG_CHECK(c.max_key_announcements >= 1 && c.max_key_announcements <= MAX_OPERATIONS_PER_BLOCK);
     POS_CONFIG_CHECK(c.max_attestations >= 1 && c.max_attestations <= MAX_OPERATIONS_PER_BLOCK);
     POS_CONFIG_CHECK(c.max_withdrawals_per_payload >= 1 && c.max_withdrawals_per_payload <= 1024);
     POS_CONFIG_CHECK(c.max_validators_per_withdrawals_sweep >= 1);

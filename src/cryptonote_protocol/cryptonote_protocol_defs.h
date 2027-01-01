@@ -324,14 +324,16 @@ namespace cryptonote
 
     struct request_t
     {
+      std::vector<blobdata> key_announcements;    // pos::key_announcement, what a validator will sign with (before the votes: they need it)
       std::vector<blobdata> attestations;         // pos::single_attestation, each the vote of one validator
       std::vector<blobdata> voluntary_exits;      // pos::signed_voluntary_exit
       std::vector<blobdata> proposer_slashings;   // pos::proposer_slashing
       std::vector<blobdata> attester_slashings;   // pos::attester_slashing
 
-      bool empty() const { return attestations.empty() && voluntary_exits.empty() && proposer_slashings.empty() && attester_slashings.empty(); }
+      bool empty() const { return key_announcements.empty() && attestations.empty() && voluntary_exits.empty() && proposer_slashings.empty() && attester_slashings.empty(); }
 
       BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(key_announcements)
         KV_SERIALIZE_N(attestations, "single_attestations")
         KV_SERIALIZE(voluntary_exits)
         KV_SERIALIZE(proposer_slashings)

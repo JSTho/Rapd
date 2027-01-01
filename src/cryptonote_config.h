@@ -194,12 +194,13 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 #define P2P_IP_FAILS_BEFORE_BLOCK                       10
 // how many hosts a list of those that have failed or are blocked for it holds: somebody with a network of IPv6 addresses never runs out of new ones
 #define MAX_LISTED_HOSTS                                10000
-// votes, exits and proofs of offences of the validator proof of stake, between nodes
-#define P2P_POS_MESSAGE_MAX_SIZE                        (2 * 1024 * 1024)   // one vote, exit or proof
-#define P2P_POS_NOTIFICATION_RELAY_SIZE                 (1024 * 1024)       // what a node puts into one notification, unless one message alone is larger
+// key announcements, votes, exits and proofs of offences of the validator proof of stake, between nodes
+#define P2P_POS_MESSAGE_MAX_SIZE                        (32 * 1024)         // one of them (the largest, a proof, has four signatures)
+#define P2P_POS_NOTIFICATION_RELAY_SIZE                 (1024 * 1024)       // what a node puts into one notification
 #define P2P_POS_NOTIFICATION_MAX_SIZE                   (4 * 1024 * 1024)   // what a node takes in one notification
 // how many of each kind a node puts into one notification; one with more is not taken
-#define P2P_POS_NOTIFICATION_MAX_VOTES                  16384
+#define P2P_POS_NOTIFICATION_MAX_KEYS                   4096
+#define P2P_POS_NOTIFICATION_MAX_VOTES                  4096
 #define P2P_POS_NOTIFICATION_MAX_EXITS                  4096
 #define P2P_POS_NOTIFICATION_MAX_PROOFS                 256                 // of each of the two kinds
 #define P2P_IDLE_CONNECTION_KILL_INTERVAL               (5*60) //5 minutes

@@ -34,6 +34,7 @@
 
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "pos/pos_types.h"
+#include "pos/validator_keys.h"
 
 // The two kinds of transactions that tie the coins to the proof of stake: the deposit, with which
 // coins become stake of a validator, and the miner transaction of a proof of stake block, which
@@ -57,9 +58,10 @@ namespace cryptonote
   bool get_pos_network_start(network_type nettype, const pos::config &c, crypto::hash &parent_id, std::vector<pos::deposit> &validators, std::string &err);
   // One of the first validators as a text: "<validator key>:<payout address>:<signature>", the key as 96
   // hex characters, the address a standard address of the network (a regtest chain reads as the main
-  // network) and the signature, 192 hex characters, the key's signature for that address on this network,
+  // network) and the signature, 3,240 hex characters, the key's signature for that address on this network,
   // which is the one that a deposit carries. The wallet prints it (validator_genesis_entry).
-  bool make_pos_genesis_entry(network_type nettype, const pos::bls_secret_key &validator_key, const account_public_address &payout, const pos::config &c, std::string &entry);
+  // (`validator_key` has to be made: pos::long_term_key::tree)
+  bool make_pos_genesis_entry(network_type nettype, const pos::long_term_key &validator_key, const account_public_address &payout, const pos::config &c, std::string &entry);
   // Reads one; the deposit is one stake (c.min_activation_balance). The signature is checked by pos_chain::set_start.
   bool parse_pos_genesis_entry(network_type nettype, const std::string &entry, const pos::config &c, pos::deposit &d, std::string &err);
 
@@ -76,30 +78,32 @@ namespace cryptonote
 
   // A deposit is a transaction (not a miner transaction) whose extra field starts with
   //
-  //   02 d1 01 53 <BLS public key, 48> <withdrawal spend key, 32> <withdrawal view key, 32> <signature, 96>
+  //   02 <size> 53 <validator's public key, 48> <withdrawal spend key, 32> <withdrawal view key, 32> <signature>
   //   01 <transaction public key, 32>
   //
-  // which is an extra nonce of 209 bytes that starts with TX_EXTRA_NONCE_STAKE_DEPOSIT, followed
-  // by the transaction public key. Whatever follows is not looked at. The position is fixed so
-  // that reading a deposit does not depend on which other extra fields a version of the software
-  // knows. Wallets and programs that know nothing of deposits read the field as a nonce.
+  // which is an extra nonce that starts with TX_EXTRA_NONCE_STAKE_DEPOSIT, followed by the
+  // transaction public key. Its size (a varint) is 113 bytes and the signature's: with the long-term
+  // keys of the main network 1,620, so 1,733 in all (c5 0d). Whatever follows is not looked at. The
+  // position is fixed so that reading a deposit does not depend on which other extra fields a version
+  // of the software knows. Wallets and programs that know nothing of deposits read the field as a nonce.
   //
   // The amount of the deposit is the sum of the outputs that the transaction public key and the
-  // stake address's view key find for the stake address. The signature is the BLS key's over the
-  // key and the withdrawal address (pos::deposit_signing_root): it is checked when the deposit is
-  // applied to the validators' state, where a deposit for a new key with a wrong signature is
-  // dropped, as on Ethereum.
-  const size_t POS_DEPOSIT_NONCE_SIZE = 1 + sizeof(pos::bls_public_key) + 2 * sizeof(crypto::public_key) + sizeof(pos::bls_signature);
-  const size_t POS_DEPOSIT_EXTRA_SIZE = 3 + POS_DEPOSIT_NONCE_SIZE + 1 + sizeof(crypto::public_key);
+  // stake address's view key find for the stake address. The signature is the validator's long-term
+  // key's over the key and the withdrawal address (pos::deposit_signing_root). A deposit for a new key
+  // with a wrong signature makes no validator, as on Ethereum.
+
+  // the size of the field after its tag and size, and where the transaction public key's tag follows it in the extra
+  size_t get_pos_deposit_nonce_size(const pos::config &c);
+  size_t get_pos_deposit_tx_key_offset(const pos::config &c);
 
   // The extra to build a deposit transaction with (the transaction public key is added by the
   // code that builds the transaction, right behind it).
-  void make_pos_deposit_extra(const pos::bls_public_key &pubkey, const pos::withdrawal_address &withdrawal, const pos::bls_signature &signature, std::vector<uint8_t> &extra);
-  // The same, signing with the validator's secret key.
-  bool make_pos_deposit_extra(const pos::bls_secret_key &validator_key, const pos::withdrawal_address &withdrawal, const pos::config &c, std::vector<uint8_t> &extra);
+  void make_pos_deposit_extra(const pos::validator_public_key &pubkey, const pos::withdrawal_address &withdrawal, const pos::hash_signature &signature, std::vector<uint8_t> &extra);
+  // The same, signing with the validator's long-term key (which has to be made: pos::long_term_key::tree).
+  bool make_pos_deposit_extra(const pos::long_term_key &validator_key, const pos::withdrawal_address &withdrawal, const pos::config &c, std::vector<uint8_t> &extra);
 
   // Reads the deposit that a transaction makes. Returns false when the transaction is no deposit,
-  // which includes: no deposit field at the start of the extra, a withdrawal key that is no point
+  // which includes: no deposit field of the network's size at the start of the extra, a withdrawal key that is no point
   // of the curve, less than min_deposit_amount or more than max_deposit_amount paid to the stake
   // address (on the public networks the two are one amount: every validator has the same stake).
   bool get_pos_deposit_from_tx(const transaction &tx, const pos::config &c, pos::deposit &d);

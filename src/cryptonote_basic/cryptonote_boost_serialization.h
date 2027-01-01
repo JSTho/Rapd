@@ -202,7 +202,7 @@ namespace boost
       a & body;
       if (!typename Archive::is_saving() && !::serialization::parse_binary(body, b.pos_body))
         throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "block: bad proof of stake body");
-      a & reinterpret_cast<char (&)[sizeof(pos::bls_signature)]>(b.pos_signature);
+      a & b.pos_signature.data;
     }
   }
 

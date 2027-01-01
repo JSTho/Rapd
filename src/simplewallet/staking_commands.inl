@@ -50,11 +50,11 @@ namespace
   // the tax that a deposit may pay on the coins it spends: for this long at rest in the staking wallet
   const uint64_t STAKING_TAX_ALLOWANCE_SECONDS = 86400;
   // the fee that a deposit may pay: that of a transaction with this many inputs and this much in its extra field
-  // (a deposit names the validator's key, the payout address and a signature: under 300 bytes)
+  // (a deposit names the validator's key, the payout address and a signature: under 2000 bytes)
   const int STAKING_FEE_ALLOWANCE_INPUTS = 2;
-  const size_t STAKING_FEE_ALLOWANCE_EXTRA = 300;
+  const size_t STAKING_FEE_ALLOWANCE_EXTRA = 2000;
 
-  bool staking_parse_validator(const std::string &hex, pos::bls_public_key &validator)
+  bool staking_parse_validator(const std::string &hex, pos::validator_public_key &validator)
   {
     std::string bin;
     if (hex.size() != 2 * sizeof(validator.data) || !epee::string_tools::parse_hexstr_to_binbuff(hex, bin) || bin.size() != sizeof(validator.data))
@@ -82,9 +82,13 @@ namespace
     }
   };
 
+  // The public keys of all validators start with the same digits, which say what kind of key it is. Those after them tell
+  // the validators apart.
+  const size_t STAKING_SAME_DIGITS = 16;
+
   std::string staking_short(const std::string &validator_hex)
   {
-    return validator_hex.substr(0, 12) + "...";
+    return validator_hex.size() < STAKING_SAME_DIGITS + 12 ? validator_hex : "..." + validator_hex.substr(STAKING_SAME_DIGITS, 12) + "...";
   }
 
   // What is on its way to a staking wallet: payments to it that are in the daemon's pool and in no block yet.
@@ -138,7 +142,7 @@ namespace
 
 struct simple_wallet::staking_ref
 {
-  pos::bls_public_key validator;
+  pos::validator_public_key validator;
   std::string validator_hex;
   std::string address;
 };
@@ -251,7 +255,7 @@ std::unique_ptr<tools::wallet2> simple_wallet::staking_make_wallet()
 //----------------------------------------------------------------------------------------------------
 // The staking wallet of a validator. The main wallet's keys must be unlocked. Without the file, and without
 // `create`, there is no wallet and no error.
-std::unique_ptr<tools::wallet2> simple_wallet::staking_open(const pos::bls_public_key &validator, bool create, uint64_t restore_height, bool &created, std::string &err)
+std::unique_ptr<tools::wallet2> simple_wallet::staking_open(const pos::validator_public_key &validator, bool create, uint64_t restore_height, bool &created, std::string &err)
 {
   created = false;
   err.clear();
@@ -386,17 +390,20 @@ bool simple_wallet::staking_collect(std::vector<staking_ref> &list, std::vector<
   return true;
 }
 //----------------------------------------------------------------------------------------------------
-// The staking wallet that a command names: by its validator's public key, or by the start of the key.
+// The staking wallet that a command names: by its validator's public key, by the start of the key, or by the digits of it
+// that messages show (staking_short).
 bool simple_wallet::staking_find(const std::string &arg, const std::vector<staking_ref> &list, staking_ref &found)
 {
   std::string wanted = arg;
   boost::algorithm::to_lower(wanted);
+  boost::algorithm::trim_if(wanted, [](char c) { return c == '.'; });
   size_t matches = 0;
   if (wanted.size() >= 6 && wanted.find_first_not_of("0123456789abcdef") == std::string::npos)
   {
     for (const staking_ref &r: list)
     {
-      if (r.validator_hex.compare(0, wanted.size(), wanted) == 0)
+      if (r.validator_hex.compare(0, wanted.size(), wanted) == 0
+          || (r.validator_hex.size() > STAKING_SAME_DIGITS && r.validator_hex.compare(STAKING_SAME_DIGITS, wanted.size(), wanted) == 0))
       {
         found = r;
         ++matches;
@@ -406,9 +413,9 @@ bool simple_wallet::staking_find(const std::string &arg, const std::vector<staki
   if (matches == 1)
     return true;
   if (matches > 1)
-    fail_msg_writer() << tr("More than one staking wallet's validator starts like that: give more of the public key");
+    fail_msg_writer() << tr("That fits the validators of more than one staking wallet. Give the whole public key, or its digits from the 17th on: those before are the same for all validators");
   else
-    fail_msg_writer() << tr("No staking wallet of this wallet is of that validator (give the validator's public key, or its first six characters or more): ") << arg;
+    fail_msg_writer() << tr("No staking wallet of this wallet is of that validator (give the validator's public key, or six or more of its digits from the 17th on: those before are the same for all validators): ") << arg;
   return false;
 }
 //----------------------------------------------------------------------------------------------------
@@ -525,8 +532,9 @@ void simple_wallet::staking_commit(tools::wallet2 &w, std::vector<tools::wallet2
 // `stake` through the validator's staking wallet. The main wallet's keys are unlocked. Returns true when the
 // command is done here (staked, refused or called off), and false when the wallet itself has to make the
 // deposit: it cannot have staking wallets, or the validator already pays out to the wallet's own address.
-bool simple_wallet::stake_from_staking_wallet(const pos::bls_secret_key &key, const pos::bls_public_key &pubkey, uint64_t amount, uint32_t priority, const std::set<uint32_t> &subaddr_indices)
+bool simple_wallet::stake_from_staking_wallet(const pos::long_term_key &key, uint64_t amount, uint32_t priority, const std::set<uint32_t> &subaddr_indices)
 {
+  const pos::validator_public_key pubkey = key.public_key();
   const std::string validator_hex = epee::string_tools::pod_to_hex(pubkey);
   const std::string main_address = m_wallet->get_account().get_public_address_str(m_wallet->nettype());
   if (!staking_possible(true))
@@ -544,7 +552,7 @@ bool simple_wallet::stake_from_staking_wallet(const pos::bls_secret_key &key, co
     cryptonote::COMMAND_RPC_GET_POS_INFO::response info;
     cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
     std::string err;
-    if (!m_wallet->get_pos_info(info, err) || !m_wallet->get_pos_validators(std::vector<pos::bls_public_key>(1, pubkey), validators, err) || validators.validators.size() != 1)
+    if (!m_wallet->get_pos_info(info, err) || !m_wallet->get_pos_validators(std::vector<pos::validator_public_key>(1, pubkey), validators, err) || validators.validators.size() != 1)
     {
       fail_msg_writer() << (err.empty() ? std::string(tr("The daemon's answer about the validator is not understood")) : err);
       return true;
@@ -803,7 +811,7 @@ bool simple_wallet::staking_add_status(cryptonote::COMMAND_RPC_GET_POS_VALIDATOR
   const std::vector<staking_ref> known = staking_known();
   if (known.empty())
     return true;
-  std::vector<pos::bls_public_key> pubkeys;
+  std::vector<pos::validator_public_key> pubkeys;
   for (const staking_ref &r: known)
   {
     address_notes[r.address] = tr(" (its staking wallet)");
@@ -871,10 +879,10 @@ bool simple_wallet::staking_cmd(const std::vector<std::string> &args)
       PRINT_USAGE(USAGE_STAKING);
       return true;
     }
-    pos::bls_secret_key key;
-    pos::bls_public_key pubkey;
-    if (!get_validator_key(args, 1, key, pubkey))
+    const std::shared_ptr<const pos::long_term_key> key = get_validator_key(args, 1, m_wallet->nettype());
+    if (!key)
       return true;
+    const pos::validator_public_key pubkey = key->public_key();
     if (!try_connect_to_daemon())
       return true;
     SCOPED_WALLET_UNLOCK();
@@ -889,7 +897,7 @@ bool simple_wallet::staking_cmd(const std::vector<std::string> &args)
       return true;
     }
     cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response validators;
-    if (!m_wallet->get_pos_validators(std::vector<pos::bls_public_key>(1, pubkey), validators, err) || validators.validators.size() != 1)
+    if (!m_wallet->get_pos_validators(std::vector<pos::validator_public_key>(1, pubkey), validators, err) || validators.validators.size() != 1)
     {
       fail_msg_writer() << (err.empty() ? std::string(tr("The daemon's answer about the validator is not understood")) : err);
       return true;
@@ -945,27 +953,14 @@ bool simple_wallet::staking_cmd(const std::vector<std::string> &args)
       PRINT_USAGE(USAGE_STAKING);
       return true;
     }
-    std::vector<pos::bls_public_key> candidates;
+    std::vector<pos::validator_public_key> candidates;
     if (local_args.size() == 1)
     {
-      std::vector<pos::bls_secret_key> keys;
-      std::string err;
-      if (!cryptonote::pos_validator::read_key_file(local_args[0], keys, err))
-      {
-        fail_msg_writer() << tr("Validator keys: ") << err;
+      std::vector<cryptonote::pos_validator::file_key> keys;
+      if (!get_validator_keys(local_args[0], m_wallet->nettype(), keys))
         return true;
-      }
-      for (const pos::bls_secret_key &k: keys)
-      {
-        pos::bls_public_key pubkey;
-        if (pos::bls::secret_key_to_public_key(k, pubkey))
-          candidates.push_back(pubkey);
-      }
-      if (candidates.empty())
-      {
-        fail_msg_writer() << tr("The file holds no validator key");
-        return true;
-      }
+      for (const cryptonote::pos_validator::file_key &k: keys)
+        candidates.push_back(k.pubkey);
     }
     if (!try_connect_to_daemon())
       return true;
@@ -977,14 +972,14 @@ bool simple_wallet::staking_cmd(const std::vector<std::string> &args)
     {
       // The validators that pay out to a staking wallet of this wallet (`mine`), and those that the chain does
       // not know yet (`unstaked`): coins can wait in the staking wallet of such a one, which only a key file names.
-      std::vector<pos::bls_public_key> mine, unstaked;
+      std::vector<pos::validator_public_key> mine, unstaked;
       std::string err;
       size_t asked = 0;
       const auto take = [&](const std::vector<cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::entry> &entries)
       {
         for (const cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::entry &v: entries)
         {
-          pos::bls_public_key pubkey;
+          pos::validator_public_key pubkey;
           ++asked;
           if (!staking_parse_validator(v.pubkey, pubkey))
             continue;
@@ -1006,7 +1001,7 @@ bool simple_wallet::staking_cmd(const std::vector<std::string> &args)
         take(res.validators);
         on_chain = mine.size();
         // a validator that pays out elsewhere: its staking wallet counts when its file is there
-        for (const pos::bls_public_key &pubkey: candidates)
+        for (const pos::validator_public_key &pubkey: candidates)
         {
           bool keys_exist = false, cache_exists = false;
           tools::wallet2::wallet_exists(staking_file(staking::file_tag(spend, pubkey.data)), keys_exist, cache_exists);
@@ -1039,11 +1034,11 @@ bool simple_wallet::staking_cmd(const std::vector<std::string> &args)
       }
 
       size_t made = 0, read_again = 0;
-      std::vector<pos::bls_public_key> wanted = mine;
+      std::vector<pos::validator_public_key> wanted = mine;
       wanted.insert(wanted.end(), unstaked.begin(), unstaked.end());
       for (size_t i = 0; i < wanted.size(); ++i)
       {
-        const pos::bls_public_key &pubkey = wanted[i];
+        const pos::validator_public_key &pubkey = wanted[i];
         const std::string validator_hex = epee::string_tools::pod_to_hex(pubkey);
         bool created = false;
         std::unique_ptr<tools::wallet2> w = staking_open(pubkey, true, restore_height, created, err);
@@ -1116,7 +1111,7 @@ bool simple_wallet::staking_cmd(const std::vector<std::string> &args)
   {
     try
     {
-      std::vector<pos::bls_public_key> pubkeys;
+      std::vector<pos::validator_public_key> pubkeys;
       for (const staking_ref &r: list)
         pubkeys.push_back(r.validator);
       cryptonote::COMMAND_RPC_GET_POS_VALIDATORS::response res;

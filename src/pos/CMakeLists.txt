@@ -26,16 +26,13 @@
 # STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 # THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-# bls.cpp is the only user of the BLS library's header
-include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/external/blst/bindings")
-
 set(pos_sources
-  bls.cpp
   fork_choice.cpp
   lms.cpp
   pos_config.cpp
   pos_state.cpp
-  pos_tax.cpp)
+  pos_tax.cpp
+  validator_keys.cpp)
 
 set(pos_headers)
 
@@ -50,7 +47,6 @@ target_link_libraries(pos
   PUBLIC
     cncrypto
     epee
-    blst
     ${OPENSSL_CRYPTO_LIBRARIES}
   PRIVATE
     ${EXTRA_LIBRARIES})

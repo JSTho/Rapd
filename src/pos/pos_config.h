@@ -57,6 +57,19 @@
 //    that way (deposit_start_height);
 //  - one committee per slot. Ethereum splits the validators of a slot into up to 64 committees to
 //    spread the load of its gossip network, which Rapd does not have;
+//  - the signatures. Validators sign with hash-based one-time keys (validator_keys.h) where Ethereum
+//    uses BLS signatures over the curve BLS12-381. Those add up: one signature in a block stands for a
+//    whole committee. These do not, so a block holds a signature for every vote, and a vote is only
+//    taken into a block if it still earns its validator something there. For the same reason no more
+//    than seats_per_epoch validators vote in an epoch. Where there are more, they are drawn for each
+//    epoch, and what a vote or its absence is worth counts as many times as there are validators for a
+//    seat: over time everybody earns the same as if all voted. An epoch is justified by two thirds of
+//    the stake of those who had a seat;
+//  - the random numbers that proposers and committees are drawn with. Ethereum mixes in a hash of the
+//    proposer's signature of the epoch, which is fixed as a BLS key has one signature of a text. Here
+//    it is a hash of the public half of the one-time key that the block is signed with. It is fixed
+//    too: the validator has announced the root of all its keys hours before (state::keys), and it is
+//    mixed in only if that was two epochs before the block or more;
 //  - the network tax (pos_tax.h). Coins at stake pay it as coins in wallets do: at the end of
 //    every epoch each balance loses what an output loses in the seconds of an epoch, and a deposit
 //    loses, when it is credited, what an output loses in the time that the deposit has waited. The
@@ -100,15 +113,16 @@ namespace pos
   // signature domains
   const uint32_t DOMAIN_BEACON_PROPOSER = 0;
   const uint32_t DOMAIN_BEACON_ATTESTER = 1;
-  const uint32_t DOMAIN_RANDAO = 2;
   const uint32_t DOMAIN_DEPOSIT = 3;
   const uint32_t DOMAIN_VOLUNTARY_EXIT = 4;
+  const uint32_t DOMAIN_KEY_ANNOUNCEMENT = 5;       // not in Ethereum
 
   // limits that keep a hostile block or message from making a node allocate without bound;
   // none of them can be reached by a valid block
   const uint64_t MAX_VALIDATORS_PER_SLOT = 1 << 22;
   const uint64_t MAX_DEPOSITS_PER_BLOCK = 4096;
-  // proofs, votes and exits of one block, each kind: the rules of a network allow no more than this
+  // proofs, votes, exits and key announcements of one block, each kind: the rules of a network allow no
+  // more than this
   const uint64_t MAX_OPERATIONS_PER_BLOCK = 1024;
 
   struct config
@@ -165,6 +179,15 @@ namespace pos
     uint64_t whistleblower_reward_quotient;
     uint64_t proportional_slashing_multiplier;
 
+    // votes (not in Ethereum): at most so many validators vote in an epoch, drawn for each epoch if there are more
+    uint64_t seats_per_epoch;
+
+    // the keys that validators sign with (not in Ethereum, see validator_keys.h)
+    uint64_t long_term_tree_height;                 // a validator's long-term key has 2^this one-time keys
+    uint64_t long_term_winternitz;
+    uint64_t vote_tree_height;                      // the keys for blocks and votes are announced for 2^this epochs at once
+    uint64_t one_time_winternitz;
+
     // validator set changes
     uint64_t min_per_epoch_churn_limit;                   // amount
     uint64_t max_per_epoch_activation_exit_churn_limit;   // amount
@@ -172,6 +195,7 @@ namespace pos
     uint64_t max_pending_deposits_per_epoch;
 
     // block contents
+    uint64_t max_key_announcements;
     uint64_t max_proposer_slashings;
     uint64_t max_attester_slashings;
     uint64_t max_attestations;
@@ -204,6 +228,7 @@ namespace pos
     uint64_t free_weight_fall_blocks;
 
     uint64_t seconds_per_epoch() const { return seconds_per_slot * slots_per_epoch; }
+    uint64_t epochs_per_key_period() const { return UINT64_C(1) << vote_tree_height; }
     // The unit of state::balance_fractions: the base reward of an epoch is a whole number of these,
     // and so is each share of it (WEIGHT_DENOMINATOR) and each share of the proposer's part of it.
     uint64_t fraction_denominator() const { return reward_denominator * seconds_per_year * WEIGHT_DENOMINATOR * (WEIGHT_DENOMINATOR - PROPOSER_WEIGHT); }

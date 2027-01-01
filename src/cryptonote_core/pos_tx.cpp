@@ -59,10 +59,17 @@ namespace cryptonote
     const char mother_output_text[] = "Rapd mother output";
     const char test_mother_text[] = "Rapd test mother wallet";
 
-    // the first bytes of a deposit's extra: nonce tag, length 209 as a varint, deposit tag
-    const uint8_t deposit_prefix[4] = {TX_EXTRA_NONCE, 0xd1, 0x01, TX_EXTRA_NONCE_STAKE_DEPOSIT};
-    const size_t deposit_data_offset = sizeof(deposit_prefix);
-    const size_t deposit_tx_key_offset = 3 + POS_DEPOSIT_NONCE_SIZE;
+    // what a deposit's field holds before the signature: the deposit tag, the key, the address
+    const size_t deposit_head_size = 1 + sizeof(pos::validator_public_key) + 2 * sizeof(crypto::public_key);
+
+    // the first bytes of a deposit's extra for a field of this size: nonce tag, the size, deposit tag
+    std::vector<uint8_t> get_deposit_prefix(size_t nonce_size)
+    {
+      std::vector<uint8_t> prefix(1, TX_EXTRA_NONCE);
+      tools::write_varint(std::back_inserter(prefix), nonce_size);
+      prefix.push_back(TX_EXTRA_NONCE_STAKE_DEPOSIT);
+      return prefix;
+    }
 
     struct stake_address_keys
     {
@@ -193,16 +200,15 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------
-  bool make_pos_genesis_entry(network_type nettype, const pos::bls_secret_key &validator_key, const account_public_address &payout, const pos::config &c, std::string &entry)
+  bool make_pos_genesis_entry(network_type nettype, const pos::long_term_key &validator_key, const account_public_address &payout, const pos::config &c, std::string &entry)
   {
     pos::deposit d;
-    if (!pos::bls::secret_key_to_public_key(validator_key, d.pubkey))
-      return false;
+    d.pubkey = validator_key.public_key();
     d.withdrawal.spend = payout.m_spend_public_key;
     d.withdrawal.view = payout.m_view_public_key;
-    if (!pos::bls::sign(validator_key, pos::deposit_signing_root(d.pubkey, d.withdrawal, c), d.signature))
+    if (!validator_key.sign_deposit(pos::deposit_signing_root(d.pubkey, d.withdrawal, c), d.signature))
       return false;
-    entry = epee::string_tools::pod_to_hex(d.pubkey) + ":" + get_account_address_as_str(nettype == FAKECHAIN ? MAINNET : nettype, false, payout) + ":" + epee::string_tools::pod_to_hex(d.signature);
+    entry = epee::string_tools::pod_to_hex(d.pubkey) + ":" + get_account_address_as_str(nettype == FAKECHAIN ? MAINNET : nettype, false, payout) + ":" + epee::string_tools::buff_to_hex_nodelimer(d.signature.data);
     return true;
   }
   //---------------------------------------------------------------
@@ -226,9 +232,10 @@ namespace cryptonote
       err = "the payout address is not a standard address of this network";
       return false;
     }
-    if (signature.size() != 2 * sizeof(d.signature) || !epee::string_tools::hex_to_pod(signature, d.signature))
+    const size_t signature_size = pos::long_term_parameters(c).signature_size();
+    if (signature.size() != 2 * signature_size || !epee::string_tools::parse_hexstr_to_binbuff(signature, d.signature.data))
     {
-      err = "the signature is not 192 hex characters";
+      err = "the signature is not " + std::to_string(2 * signature_size) + " hex characters";
       return false;
     }
     d.withdrawal.spend = info.address.m_spend_public_key;
@@ -242,24 +249,33 @@ namespace cryptonote
     return stake_keys().view_secret_key;
   }
   //---------------------------------------------------------------
-  void make_pos_deposit_extra(const pos::bls_public_key &pubkey, const pos::withdrawal_address &withdrawal, const pos::bls_signature &signature, std::vector<uint8_t> &extra)
+  size_t get_pos_deposit_nonce_size(const pos::config &c)
   {
-    extra.assign(deposit_prefix, deposit_prefix + sizeof(deposit_prefix));
+    return deposit_head_size + pos::long_term_parameters(c).signature_size();
+  }
+  //---------------------------------------------------------------
+  size_t get_pos_deposit_tx_key_offset(const pos::config &c)
+  {
+    const size_t nonce_size = get_pos_deposit_nonce_size(c);
+    return get_deposit_prefix(nonce_size).size() - 1 + nonce_size;
+  }
+  //---------------------------------------------------------------
+  void make_pos_deposit_extra(const pos::validator_public_key &pubkey, const pos::withdrawal_address &withdrawal, const pos::hash_signature &signature, std::vector<uint8_t> &extra)
+  {
+    extra = get_deposit_prefix(deposit_head_size + signature.data.size());
     extra.insert(extra.end(), pubkey.data, pubkey.data + sizeof(pubkey.data));
     const uint8_t *spend = reinterpret_cast<const uint8_t*>(&withdrawal.spend);
     extra.insert(extra.end(), spend, spend + sizeof(crypto::public_key));
     const uint8_t *view = reinterpret_cast<const uint8_t*>(&withdrawal.view);
     extra.insert(extra.end(), view, view + sizeof(crypto::public_key));
-    extra.insert(extra.end(), signature.data, signature.data + sizeof(signature.data));
+    extra.insert(extra.end(), signature.data.begin(), signature.data.end());
   }
   //---------------------------------------------------------------
-  bool make_pos_deposit_extra(const pos::bls_secret_key &validator_key, const pos::withdrawal_address &withdrawal, const pos::config &c, std::vector<uint8_t> &extra)
+  bool make_pos_deposit_extra(const pos::long_term_key &validator_key, const pos::withdrawal_address &withdrawal, const pos::config &c, std::vector<uint8_t> &extra)
   {
-    pos::bls_public_key pubkey;
-    if (!pos::bls::secret_key_to_public_key(validator_key, pubkey))
-      return false;
-    pos::bls_signature signature;
-    if (!pos::bls::sign(validator_key, pos::deposit_signing_root(pubkey, withdrawal, c), signature))
+    const pos::validator_public_key pubkey = validator_key.public_key();
+    pos::hash_signature signature;
+    if (!validator_key.sign_deposit(pos::deposit_signing_root(pubkey, withdrawal, c), signature))
       return false;
     make_pos_deposit_extra(pubkey, withdrawal, signature, extra);
     return true;
@@ -268,26 +284,29 @@ namespace cryptonote
   bool get_pos_deposit_from_tx(const transaction &tx, const pos::config &c, pos::deposit &d)
   {
     const std::vector<uint8_t> &extra = tx.extra;
-    if (extra.size() < POS_DEPOSIT_EXTRA_SIZE)
+    const size_t nonce_size = get_pos_deposit_nonce_size(c);
+    const std::vector<uint8_t> prefix = get_deposit_prefix(nonce_size);
+    const size_t tx_key_offset = prefix.size() - 1 + nonce_size;
+    if (extra.size() < tx_key_offset + 1 + sizeof(crypto::public_key))
       return false;
-    if (memcmp(extra.data(), deposit_prefix, sizeof(deposit_prefix)) != 0)
+    if (memcmp(extra.data(), prefix.data(), prefix.size()) != 0)
       return false;
-    if (extra[deposit_tx_key_offset] != TX_EXTRA_TAG_PUBKEY)
+    if (extra[tx_key_offset] != TX_EXTRA_TAG_PUBKEY)
       return false;
     // a miner transaction cannot deposit
     if (tx.vin.empty() || tx.vin[0].type() != typeid(txin_to_key))
       return false;
 
-    const uint8_t *p = extra.data() + deposit_data_offset;
+    const uint8_t *p = extra.data() + prefix.size();
     memcpy(d.pubkey.data, p, sizeof(d.pubkey.data));
     p += sizeof(d.pubkey.data);
     memcpy(&d.withdrawal.spend, p, sizeof(crypto::public_key));
     p += sizeof(crypto::public_key);
     memcpy(&d.withdrawal.view, p, sizeof(crypto::public_key));
     p += sizeof(crypto::public_key);
-    memcpy(d.signature.data, p, sizeof(d.signature.data));
+    d.signature.data.assign(reinterpret_cast<const char*>(p), nonce_size - deposit_head_size);
     crypto::public_key tx_pub_key;
-    memcpy(&tx_pub_key, extra.data() + deposit_tx_key_offset + 1, sizeof(crypto::public_key));
+    memcpy(&tx_pub_key, extra.data() + tx_key_offset + 1, sizeof(crypto::public_key));
 
     // payouts are made by deriving output keys from the withdrawal address: both keys have to be
     // points of the curve, or no miner transaction could be built once this validator is paid
@@ -320,7 +339,11 @@ namespace cryptonote
   bool is_pos_deposit_extra(const std::vector<uint8_t> &extra)
   {
     // (the deposit field alone: the wallet passes it before the transaction's public key is put behind it)
-    return extra.size() >= deposit_tx_key_offset && memcmp(extra.data(), deposit_prefix, sizeof(deposit_prefix)) == 0;
+    if (extra.empty() || extra[0] != TX_EXTRA_NONCE)
+      return false;
+    size_t nonce_size = 0;
+    const int read = tools::read_varint(extra.begin() + 1, extra.end(), nonce_size);
+    return read > 0 && nonce_size >= deposit_head_size && extra.size() - 1 - read >= nonce_size && extra[1 + read] == TX_EXTRA_NONCE_STAKE_DEPOSIT;
   }
   //---------------------------------------------------------------
   bool check_pos_stake_payment(const transaction &tx, const pos::config &c, std::string &why)

@@ -73,8 +73,8 @@ namespace
   // stored_pos_state, and a hash of both. A file of another version is not read: the version
   // changes with the fields of the state and with what a block does to them (pos_state.h).
   const char POS_STATE_FILE_MARK[8] = {'R', 'a', 'p', 'd', 'P', 'o', 'S', '\n'};
-  // (2: the tax on the coins at stake)
-  const uint32_t POS_STATE_FILE_VERSION = 2;
+  // (2: the tax on the coins at stake; 3: hash-based one-time keys)
+  const uint32_t POS_STATE_FILE_VERSION = 3;
   // A restart takes in the blocks after the stored state; those of this many seconds cost it
   // well under a second. So the state is not stored more often.
   const uint64_t POS_STATE_STORE_SECONDS = 300;
@@ -1327,6 +1327,17 @@ bool Blockchain::update_pos_head_in_batch()
   return changed;
 }
 //------------------------------------------------------------------
+pos_chain::message_result Blockchain::add_pos_key_announcement(const pos::key_announcement &a, std::string &err)
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (!m_pos.started())
+  {
+    err = "proof of stake has not started";
+    return pos_chain::message_result::later;
+  }
+  return m_pos.add_key_announcement(a, pos_now_ms(), err);
+}
+//------------------------------------------------------------------
 pos_chain::message_result Blockchain::add_pos_attestation(const pos::single_attestation &vote, std::string &err)
 {
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
@@ -1383,7 +1394,7 @@ void Blockchain::take_late_pos_votes(std::vector<pos::single_attestation> &votes
   m_pos.take_late_votes(votes);
 }
 //------------------------------------------------------------------
-bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot, bool with_transactions, block &b, std::vector<blobdata> &txs, std::string &err)
+bool Blockchain::create_pos_block(const pos::period_keys &keys, uint64_t slot, bool with_transactions, block &b, std::vector<blobdata> &txs, std::string &err)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   m_tx_pool.lock();
@@ -1528,7 +1539,7 @@ bool Blockchain::create_pos_block(const pos::bls_secret_key &key, uint64_t slot,
     uint64_t proposer_index = 0;
     crypto::hash state_root = crypto::null_hash;
     pos_chain::block_meta meta;
-    if (!m_pos.make_block_body(parent, slot, key, deposits, proposer_index, b.pos_body, state_root, meta, err))
+    if (!m_pos.make_block_body(parent, slot, keys, deposits, proposer_index, b.pos_body, state_root, meta, err))
       return false;
     b.pos_proposer_index = proposer_index;
     b.pos_state_root = state_root;

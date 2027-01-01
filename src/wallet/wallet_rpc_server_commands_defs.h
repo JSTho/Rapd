@@ -48,7 +48,7 @@
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define WALLET_RPC_VERSION_MAJOR 1
-#define WALLET_RPC_VERSION_MINOR 43
+#define WALLET_RPC_VERSION_MINOR 44
 #define MAKE_WALLET_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define WALLET_RPC_VERSION MAKE_WALLET_RPC_VERSION(WALLET_RPC_VERSION_MAJOR, WALLET_RPC_VERSION_MINOR)
 namespace tools
@@ -2653,7 +2653,7 @@ namespace wallet_rpc
   {
     struct request_t
     {
-      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits
+      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits, or a line of a validator key file
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(validator_key)
@@ -2681,7 +2681,7 @@ namespace wallet_rpc
     struct request_t
     {
       uint64_t amount;                  // 0 or left out: the stake that a validator needs, the one amount of the public networks
-      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits
+      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits, or a line of a validator key file
       uint32_t account_index;
       std::set<uint32_t> subaddr_indices;
       uint32_t priority;
@@ -2735,7 +2735,7 @@ namespace wallet_rpc
   {
     struct request_t
     {
-      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits
+      std::string validator_key;        // the validator's secret key, 64 hexadecimal digits, or a line of a validator key file
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(validator_key)

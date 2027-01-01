@@ -48,6 +48,7 @@ using boost::asio::ip::tcp;
 
 #include "version.h"
 #include "wallet_rpc_server.h"
+#include "cryptonote_core/pos_tx.h"
 #include "cryptonote_core/pos_validator.h"
 #include "wallet/wallet_args.h"
 #include "common/command_line.h"
@@ -5208,18 +5209,30 @@ namespace tools
       er.message = "Command unavailable in restricted mode.";
       return false;
     }
-    pos::bls_secret_key key;
-    pos::bls_public_key pubkey;
-    pos::bls::generate_secret_key(key);
-    if (!pos::bls::secret_key_to_public_key(key, pubkey))
-    {
-      er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
-      er.message = "Failed to make a key";
-      return false;
-    }
+    // (a secret key has another public key on every network)
+    const cryptonote::network_type nettype = m_wallet ? m_wallet->nettype() : tools::wallet2::has_testnet_option(*m_vm) ? cryptonote::TESTNET
+        : tools::wallet2::has_stagenet_option(*m_vm) ? cryptonote::STAGENET : cryptonote::MAINNET;
+    pos::validator_secret_key key;
+    pos::generate_secret_key(key);
     res.validator_key = cryptonote::pos_validator::key_to_hex(key);
-    res.validator_pubkey = epee::string_tools::pod_to_hex(pubkey);
+    res.validator_pubkey = epee::string_tools::pod_to_hex(cryptonote::pos_validator::make_long_term_key(key, cryptonote::get_pos_network_config(nettype))->public_key());
     return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  // The validator key of a request: a line of a key file. (The secret key alone is one.)
+  static std::shared_ptr<const pos::long_term_key> get_validator_key(const std::string &text, cryptonote::network_type nettype, epee::json_rpc::error &er)
+  {
+    std::shared_ptr<const pos::long_term_key> key;
+    std::string err = "The validator key is 64 hexadecimal digits, or a line of a validator key file";
+    cryptonote::pos_validator::file_key line;
+    if (cryptonote::pos_validator::parse_key_line(text, line))
+      key = cryptonote::pos_validator::make_long_term_key(line, cryptonote::get_pos_network_config(nettype), err);
+    if (!key)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_WRONG_KEY;
+      er.message = err;
+    }
+    return key;
   }
   //------------------------------------------------------------------------------------------------------------------------------
   bool wallet_rpc_server::on_stake(const wallet_rpc::COMMAND_RPC_STAKE::request& req, wallet_rpc::COMMAND_RPC_STAKE::response& res, epee::json_rpc::error& er, const connection_context *ctx)
@@ -5234,14 +5247,9 @@ namespace tools
 
     CHECK_IF_BACKGROUND_SYNCING();
 
-    pos::bls_secret_key key;
-    pos::bls_public_key pubkey;
-    if (!cryptonote::pos_validator::key_from_hex(req.validator_key, key) || !pos::bls::secret_key_to_public_key(key, pubkey))
-    {
-      er.code = WALLET_RPC_ERROR_CODE_WRONG_KEY;
-      er.message = "The validator key is 64 hexadecimal digits";
+    const std::shared_ptr<const pos::long_term_key> key = get_validator_key(req.validator_key, m_wallet->nettype(), er);
+    if (!key)
       return false;
-    }
 
     try
     {
@@ -5249,13 +5257,13 @@ namespace tools
       const uint32_t priority = m_wallet->adjust_priority(req.priority);
       std::vector<wallet2::pending_tx> ptx_vector(1);
       std::string err;
-      if (!m_wallet->create_stake_transaction(key, req.amount, mixin, priority, req.account_index, req.subaddr_indices, ptx_vector[0], err))
+      if (!m_wallet->create_stake_transaction(*key, req.amount, mixin, priority, req.account_index, req.subaddr_indices, ptx_vector[0], err))
       {
         er.code = WALLET_RPC_ERROR_CODE_TX_NOT_POSSIBLE;
         er.message = err;
         return false;
       }
-      res.validator_pubkey = epee::string_tools::pod_to_hex(pubkey);
+      res.validator_pubkey = epee::string_tools::pod_to_hex(key->public_key());
       wallet_rpc::amounts_list amounts_by_dest;
       wallet_rpc::key_image_list spent_key_images;
       std::string multisig_txset, unsigned_txset;
@@ -5279,22 +5287,17 @@ namespace tools
       er.message = "Command unavailable in restricted mode.";
       return false;
     }
-    pos::bls_secret_key key;
-    pos::bls_public_key pubkey;
-    if (!cryptonote::pos_validator::key_from_hex(req.validator_key, key) || !pos::bls::secret_key_to_public_key(key, pubkey))
-    {
-      er.code = WALLET_RPC_ERROR_CODE_WRONG_KEY;
-      er.message = "The validator key is 64 hexadecimal digits";
+    const std::shared_ptr<const pos::long_term_key> key = get_validator_key(req.validator_key, m_wallet->nettype(), er);
+    if (!key)
       return false;
-    }
     std::string err;
-    if (!m_wallet->make_validator_genesis_entry(key, res.entry, err))
+    if (!m_wallet->make_validator_genesis_entry(*key, res.entry, err))
     {
       er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
       er.message = err;
       return false;
     }
-    res.validator_pubkey = epee::string_tools::pod_to_hex(pubkey);
+    res.validator_pubkey = epee::string_tools::pod_to_hex(key->public_key());
     res.address = m_wallet->get_account().get_public_address_str(m_wallet->nettype());
     return true;
   }
@@ -5308,24 +5311,19 @@ namespace tools
       er.message = "Command unavailable in restricted mode.";
       return false;
     }
-    pos::bls_secret_key key;
-    pos::bls_public_key pubkey;
-    if (!cryptonote::pos_validator::key_from_hex(req.validator_key, key) || !pos::bls::secret_key_to_public_key(key, pubkey))
-    {
-      er.code = WALLET_RPC_ERROR_CODE_WRONG_KEY;
-      er.message = "The validator key is 64 hexadecimal digits";
+    const std::shared_ptr<const pos::long_term_key> key = get_validator_key(req.validator_key, m_wallet->nettype(), er);
+    if (!key)
       return false;
-    }
     try
     {
       std::string err;
-      if (!m_wallet->submit_validator_exit(key, res.validator_index, res.epoch, err))
+      if (!m_wallet->submit_validator_exit(*key, res.validator_index, res.epoch, err))
       {
         er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
         er.message = err;
         return false;
       }
-      res.validator_pubkey = epee::string_tools::pod_to_hex(pubkey);
+      res.validator_pubkey = epee::string_tools::pod_to_hex(key->public_key());
     }
     catch (const std::exception& e)
     {
@@ -5338,10 +5336,10 @@ namespace tools
   bool wallet_rpc_server::on_get_validators(const wallet_rpc::COMMAND_RPC_GET_VALIDATORS::request& req, wallet_rpc::COMMAND_RPC_GET_VALIDATORS::response& res, epee::json_rpc::error& er, const connection_context *ctx)
   {
     if (!m_wallet) return not_open(er);
-    std::vector<pos::bls_public_key> pubkeys;
+    std::vector<pos::validator_public_key> pubkeys;
     for (const std::string &hex: req.validator_pubkeys)
     {
-      pos::bls_public_key pubkey;
+      pos::validator_public_key pubkey;
       if (hex.size() != 2 * sizeof(pubkey.data) || !epee::string_tools::hex_to_pod(hex, pubkey))
       {
         er.code = WALLET_RPC_ERROR_CODE_WRONG_KEY;

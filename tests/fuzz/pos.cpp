@@ -31,8 +31,9 @@
 // An input is a list of messages. Each is four bytes and a body:
 //
 //   kind      the low four bits say what the body is (the KIND_ values below), the next two
-//             what becomes of a block (the BLOCK_ values), and the bit after them makes a block
-//             of this program a second block beside the chain's head, on the head's parent
+//             what becomes of a block (the BLOCK_ values), the bit after them makes a block
+//             of this program a second block beside the chain's head, on the head's parent, and
+//             with the last one the validators do not announce their keys before such a block
 //   step      how far the clock moves before the message: eighths of a slot, from 250 on
 //             (step - 249) epochs
 //   length    of the body, two bytes, the low one first
@@ -40,8 +41,9 @@
 // The node starts fresh for every input, with VALIDATORS validators whose keys are the same in
 // every run. So an input can hold blocks, votes, exits and proofs with valid signatures. Bytes
 // that were changed are signed by nobody, though, and would never get past the first check:
-// for the kinds from KIND_SIGNED_VOTE on this program puts the signatures of the validators
-// that the body names under it before the node gets it. The chain is asked for blocks of its
+// for the kinds with SIGNED in their names this program puts the signatures of the validators
+// that the body names under it before the node gets it (an input can leave them empty). The
+// validators' keys are the smallest that the rules allow. The chain is asked for blocks of its
 // own too, which carry what the messages left in its pools, and for the votes that honest
 // validators cast: four bytes each, so that long chains fit into short inputs.
 //
@@ -65,6 +67,7 @@
 #include "pos/pos_state.h"
 #include "pos/fork_choice.h"
 #include "serialization/binary_utils.h"
+#include "../unit_tests/pos_test_keys.h"
 #include "fuzzer.h"
 
 namespace
@@ -103,6 +106,9 @@ namespace
     // the votes of the current slot's committee for the head of the chain, as honest validators
     // cast them; the body, if there is one, has a bit for each member that votes
     KIND_VOTES = 13,
+    // what a validator announces of its keys
+    KIND_KEYS = 14,
+    KIND_SIGNED_KEYS = 15,
 
     BLOCK_ACCEPT = 0,
     BLOCK_DISCARD = 1,    // the block's transactions are found not to be valid before it is taken in
@@ -113,8 +119,8 @@ namespace
     NOT_DONE = -2,        // there was nothing to do (a block that is known, no place for a block)
   };
 
-  std::vector<pos::bls_secret_key> secret_keys;
-  std::vector<pos::bls_public_key> public_keys;
+  std::vector<pos::validator_secret_key> secret_keys;
+  std::vector<pos::validator_public_key> public_keys;
   std::vector<pos::deposit> first_deposits;
   crypto::hash anchor;
 
@@ -136,14 +142,14 @@ namespace
     memcpy(&d.withdrawal.spend, tag_hash("spend", key).data, sizeof(d.withdrawal.spend));
     memcpy(&d.withdrawal.view, tag_hash("view", key).data, sizeof(d.withdrawal.view));
     d.amount = amount;
-    if (!pos::bls::sign(secret_keys[key], pos::deposit_signing_root(d.pubkey, d.withdrawal, c), d.signature))
+    if (!pos_test::long_term_key(secret_keys[key], c)->sign_deposit(pos::deposit_signing_root(d.pubkey, d.withdrawal, c), d.signature))
       broken("signing failed");
     return d;
   }
 
   pos::config rules()
   {
-    pos::config c = pos::test_config();
+    pos::config c = pos_test::small_keys(pos::test_config());
     c.deposit_start_height = 1;
     return c;
   }
@@ -151,13 +157,12 @@ namespace
   void make_validators()
   {
     const pos::config c = rules();
-    secret_keys.resize(VALIDATORS + SPARE_KEYS);
-    public_keys.resize(secret_keys.size());
-    for (size_t i = 0; i < secret_keys.size(); ++i)
+    secret_keys.clear();
+    public_keys.clear();
+    for (size_t i = 0; i < VALIDATORS + SPARE_KEYS; ++i)
     {
-      const crypto::hash seed = tag_hash("rapd fuzz validator", i);
-      if (!pos::bls::derive_secret_key((const unsigned char*)seed.data, sizeof(seed.data), secret_keys[i]) || !pos::bls::secret_key_to_public_key(secret_keys[i], public_keys[i]))
-        broken("key derivation failed");
+      secret_keys.push_back(pos_test::secret_key(i, "rapd fuzz validator"));
+      public_keys.push_back(pos_test::long_term_key(secret_keys.back(), c)->public_key());
     }
     first_deposits.clear();
     for (size_t i = 0; i < VALIDATORS; ++i)
@@ -165,7 +170,7 @@ namespace
     anchor = tag_hash("anchor");
   }
 
-  const pos::bls_secret_key *key_of(const pos::bls_public_key &pubkey)
+  const pos::validator_secret_key *key_of(const pos::validator_public_key &pubkey)
   {
     for (size_t i = 0; i < public_keys.size(); ++i)
       if (public_keys[i] == pubkey)
@@ -175,9 +180,9 @@ namespace
 
   // Reads an object. The bytes that an object is written as are the only ones that are read as it.
   template<typename T>
-  bool parse(const std::string &blob, T &object)
+  bool parse(const std::string &blob, T &object, size_t max_size = P2P_POS_MESSAGE_MAX_SIZE)
   {
-    if (blob.size() > P2P_POS_MESSAGE_MAX_SIZE || !::serialization::parse_binary(blob, object))
+    if (blob.size() > max_size || !::serialization::parse_binary(blob, object))
       return false;
     std::string again;
     if (!::serialization::dump_binary(object, again) || again != blob)
@@ -242,33 +247,28 @@ namespace
       return chain.get_state_at_slot(head, std::max(n->slot, current_slot()), err);
     }
 
-    bool sign_as(const pos::state &s, uint64_t validator, const crypto::hash &signing_root, pos::bls_signature &signature) const
+    const pos::validator_secret_key *secret_of(const pos::state &s, uint64_t validator) const
     {
-      if (validator >= s.validators().size())
-        return false;
-      const pos::bls_secret_key *key = key_of(s.validators()[validator].pubkey);
-      return key && pos::bls::sign(*key, signing_root, signature);
+      return validator < s.validators().size() ? key_of(s.validators()[validator].pubkey) : NULL;
     }
 
-    bool sign_as(const pos::state &s, const std::vector<uint64_t> &validators, const crypto::hash &signing_root, pos::bls_signature &signature) const
+    // the one-time keys of a validator. (Each period of each validator is some work, once: an input gets to few of them.)
+    const pos::period_keys *keys_of(const pos::state &s, uint64_t validator, uint64_t epoch) const
     {
-      if (validators.empty() || validators.size() > MAX_SIGNERS)
-        return false;
-      std::vector<pos::bls_signature> signatures(validators.size());
-      for (size_t i = 0; i < validators.size(); ++i)
-        if (!sign_as(s, validators[i], signing_root, signatures[i]))
-          return false;
-      pos::bls_signature sum;
-      if (!pos::bls::aggregate_signatures(signatures, sum))
-        return false;
-      signature = sum;
-      return true;
+      const pos::validator_secret_key *secret = epoch <= MAX_EPOCHS ? secret_of(s, validator) : NULL;
+      return secret ? pos_test::keys_of_epoch(*secret, START_TIME, epoch, c).get() : NULL;
+    }
+
+    bool sign_vote(const pos::state &s, uint64_t validator, const pos::attestation_data &data, pos::hash_signature &signature) const
+    {
+      const pos::period_keys *keys = keys_of(s, validator, data.target.epoch);
+      return keys && keys->sign_vote(START_TIME, data.target.epoch, pos::attestation_signing_root(data, c, anchor), signature);
     }
 
     // (each says whether the object is signed now)
     bool sign(const pos::state &s, pos::single_attestation &vote) const
     {
-      return sign_as(s, vote.attester_index, pos::attestation_signing_root(vote.data, c, anchor), vote.signature);
+      return sign_vote(s, vote.attester_index, vote.data, vote.signature);
     }
 
     bool sign(const pos::state &s, pos::attestation &a) const
@@ -279,22 +279,32 @@ namespace
       for (size_t i = 0; i < committee.size(); ++i)
         if (a.aggregation_bits.get(i))
           voters.push_back(committee[i]);
-      return sign_as(s, voters, pos::attestation_signing_root(a.data, c, anchor), a.signature);
-    }
-
-    bool sign(const pos::state &s, pos::indexed_attestation &a) const
-    {
-      return sign_as(s, a.attesting_indices, pos::attestation_signing_root(a.data, c, anchor), a.signature);
+      if (voters.size() > MAX_SIGNERS)
+        return false;
+      std::vector<pos::hash_signature> signatures(voters.size());
+      for (size_t i = 0; i < voters.size(); ++i)
+        if (!sign_vote(s, voters[i], a.data, signatures[i]))
+          return false;
+      a.signatures = signatures;
+      return true;
     }
 
     bool sign(const pos::state &s, pos::signed_voluntary_exit &e) const
     {
-      return sign_as(s, e.message.validator_index, pos::voluntary_exit_signing_root(e.message, c, anchor), e.signature);
+      const pos::validator_secret_key *secret = secret_of(s, e.message.validator_index);
+      return secret && pos_test::long_term_key(*secret, c)->sign_exit(pos::voluntary_exit_signing_root(e.message, c, anchor), e.signature);
     }
 
+    // (an announcement that a proof brings becomes the validator's)
     bool sign(const pos::state &s, pos::signed_block_proposal &p) const
     {
-      return sign_as(s, p.message.proposer_index, pos::block_signing_root(p.message, c, anchor), p.signature);
+      const uint64_t epoch = c.epoch_at_slot(p.message.slot);
+      const pos::period_keys *keys = keys_of(s, p.message.proposer_index, epoch);
+      if (!keys || !keys->sign_block(START_TIME, p.message.slot, pos::block_signing_root(p.message, c, anchor), p.signature))
+        return false;
+      if (!p.keys.empty())
+        p.keys[0] = keys->announced();
+      return true;
     }
 
     bool sign(const pos::state &s, pos::proposer_slashing &ps) const
@@ -303,10 +313,44 @@ namespace
       return first && second;
     }
 
+    bool sign(const pos::state &s, uint64_t validator, pos::signed_vote &v) const
+    {
+      if (!sign_vote(s, validator, v.data, v.signature))
+        return false;
+      if (!v.keys.empty())
+        v.keys[0] = keys_of(s, validator, v.data.target.epoch)->announced();
+      return true;
+    }
+
     bool sign(const pos::state &s, pos::attester_slashing &as) const
     {
-      const bool first = sign(s, as.attestation_1), second = sign(s, as.attestation_2);
+      const bool first = sign(s, as.validator_index, as.vote_1), second = sign(s, as.validator_index, as.vote_2);
       return first && second;
+    }
+
+    // (whatever the roots are: a validator can announce what it likes)
+    bool sign(const pos::state &s, pos::key_announcement &a) const
+    {
+      const pos::validator_secret_key *secret = secret_of(s, a.validator_index);
+      return secret && pos_test::long_term_key(*secret, c)->sign_announcement(a.period, a.keys);
+    }
+
+    // What honest validators announce: their keys of this period and of the next one.
+    void announce()
+    {
+      const std::shared_ptr<const pos::state> s = head_state();
+      if (!s)
+        return;
+      const uint64_t epoch = chain.fork_choice()->current_epoch();
+      for (uint64_t validator = 0; validator < s->validators().size(); ++validator)
+      {
+        for (const uint64_t of_epoch: {epoch, epoch + (UINT64_C(1) << c.vote_tree_height)})
+        {
+          const pos::period_keys *keys = keys_of(*s, validator, of_epoch);
+          if (keys && chain.add_key_announcement(pos_test::announcement(validator, *keys), now_ms, err) == message_result::invalid)
+            broken("the node calls what an honest validator announces invalid");
+        }
+      }
     }
 
     // ---- blocks ----
@@ -354,8 +398,8 @@ namespace
 
     // Where a block of this program goes: the current slot, on the head of the chain or, as a
     // second block beside the head, on the head's parent. Gives the state that the block starts
-    // from and the key of the validator drawn for it.
-    bool place_block(bool beside_head, crypto::hash &parent, uint64_t &slot, std::shared_ptr<const pos::state> &s, const pos::bls_secret_key *&key)
+    // from and the keys of the validator drawn for it.
+    bool place_block(bool beside_head, crypto::hash &parent, uint64_t &slot, std::shared_ptr<const pos::state> &s, const pos::period_keys *&keys)
     {
       parent = chain.get_head();
       const pos::fork_choice::node *n = chain.fork_choice()->get_node(parent);
@@ -370,15 +414,12 @@ namespace
       s = chain.get_state_at_slot(parent, slot, err);
       if (!s)
         return false;
-      const uint64_t proposer = pos::get_beacon_proposer_index(*s, c);
-      if (proposer >= s->validators().size())
-        return false;
-      key = key_of(s->validators()[proposer].pubkey);
-      return key != NULL;
+      keys = keys_of(*s, pos::get_beacon_proposer_index(*s, c), c.epoch_at_slot(slot));
+      return keys != NULL;
     }
 
     // the block around a proof of stake part, with the proposer's signature
-    crypto::hash finish_block(cryptonote::block &b, const crypto::hash &parent, uint64_t slot, const pos::bls_secret_key &key)
+    crypto::hash finish_block(cryptonote::block &b, const crypto::hash &parent, uint64_t slot, const pos::period_keys &keys)
     {
       b.major_version = HF_VERSION_ETH_POS;
       b.minor_version = HF_VERSION_ETH_POS;
@@ -394,20 +435,22 @@ namespace
       b.miner_tx.vin.push_back(in);
       b.invalidate_hashes();
       const crypto::hash id = cryptonote::get_block_hash(b);
-      if (!chain.sign_block(b, id, key, b.pos_signature))
+      if (!chain.sign_block(b, id, keys, b.pos_signature))
         broken("the proposer could not sign");
       return id;
     }
 
     // The block that the validator drawn for the current slot makes, with what waits in the
     // pools and with the deposit that the body is, if it is one.
-    int propose(const std::string &blob, bool beside_head, cryptonote::block *made = NULL)
+    int propose(const std::string &blob, bool beside_head, bool announced = true, cryptonote::block *made = NULL)
     {
       crypto::hash parent;
       uint64_t slot;
       std::shared_ptr<const pos::state> s;
-      const pos::bls_secret_key *key;
-      if (!place_block(beside_head, parent, slot, s, key))
+      const pos::period_keys *keys;
+      if (announced)
+        announce();
+      if (!place_block(beside_head, parent, slot, s, keys))
         return NOT_DONE;
       std::vector<pos::deposit> deposits;
       pos::deposit d;
@@ -417,9 +460,9 @@ namespace
         return NOT_DONE;
       cryptonote::block b;
       cryptonote::pos_chain::block_meta meta;
-      if (!chain.make_block_body(parent, slot, *key, deposits, b.pos_proposer_index, b.pos_body, b.pos_state_root, meta, err))
+      if (!chain.make_block_body(parent, slot, *keys, deposits, b.pos_proposer_index, b.pos_body, b.pos_state_root, meta, err))
         return NOT_DONE;
-      const crypto::hash id = finish_block(b, parent, slot, *key);
+      const crypto::hash id = finish_block(b, parent, slot, *keys);
       if (made)
         *made = b;
       // what a node makes from its own pools is a block that it takes
@@ -437,16 +480,18 @@ namespace
     {
       cryptonote::block b;
       pos::block_body &body = b.pos_body;
-      if (!parse(blob, body))
+      if (!parse(blob, body, blob.size()))
         return NOT_READ;
       crypto::hash parent;
       uint64_t slot;
       std::shared_ptr<const pos::state> s;
-      const pos::bls_secret_key *key;
-      if (!place_block(beside_head, parent, slot, s, key) || !can_deposit(body.deposits, false))
+      const pos::period_keys *keys;
+      if (!place_block(beside_head, parent, slot, s, keys) || !can_deposit(body.deposits, false))
         return NOT_DONE;
-      if (!pos::bls::sign(*key, pos::randao_signing_root(s->current_epoch(c), c, anchor), body.randao_reveal))
-        broken("signing failed");
+      if (!keys->get_block_key(START_TIME, slot, body.randao_reveal))
+        broken("the proposer has no key for the slot");
+      for (pos::key_announcement &a: body.key_announcements)
+        sign(*s, a);
       for (pos::proposer_slashing &ps: body.proposer_slashings)
         sign(*s, ps);
       for (pos::attester_slashing &as: body.attester_slashings)
@@ -460,11 +505,20 @@ namespace
       info.proposer_index = pos::get_beacon_proposer_index(*s, c);
       info.parent_root = parent;
       info.body = &body;
+      // a chain that does not know what the block is signed with gets to know it from the block
+      const pos::registered_keys *known = pos::get_registered_keys(*s, info.proposer_index, s->current_epoch(c), c);
+      if (!known && !pos::get_proposers_announcement(info, START_TIME, c))
+        body.key_announcements.insert(body.key_announcements.begin(), pos_test::announcement(info.proposer_index, *keys));
       pos::state after = *s;
-      const bool holds = pos::process_block(after, info, c, true, NULL, err);
+      bool holds = pos::process_block(after, info, c, true, NULL, err);
       b.pos_proposer_index = info.proposer_index;
       b.pos_state_root = holds ? pos::state_root_for_block(after) : crypto::null_hash;
-      const crypto::hash id = finish_block(b, parent, slot, *key);
+      const crypto::hash id = finish_block(b, parent, slot, *keys);
+      // (the keys that the block or the chain has may be others than the proposer's)
+      info.root = id;
+      info.state_root = b.pos_state_root;
+      info.signature = b.pos_signature;
+      holds = holds && pos::verify_block_signature(info, s->validators()[info.proposer_index].pubkey, known, START_TIME, anchor, c, err);
       const int r = take_block(b, id, fate);
       if (r == NOT_DONE)
         return r;
@@ -480,7 +534,7 @@ namespace
     int body(const std::string &blob)
     {
       pos::block_body body;
-      if (!parse(blob, body))
+      if (!parse(blob, body, blob.size()))
         return NOT_READ;
       const crypto::hash head = chain.get_head();
       const pos::fork_choice::node *n = chain.fork_choice()->get_node(head);
@@ -519,6 +573,9 @@ namespace
       std::vector<uint64_t> committee;
       if (!s || !chain.make_attestation_data(slot, data, err) || !pos::get_beacon_committee(*s, slot, c, committee))
         return NOT_DONE;
+      const pos::fork_choice::node *voted = chain.fork_choice()->get_node(data.beacon_block_root);
+      if (!voted)
+        broken("a vote is for a block that is not known");
       int news = 0;
       for (size_t i = 0; i < committee.size(); ++i)
       {
@@ -527,7 +584,9 @@ namespace
         pos::single_attestation vote;
         vote.attester_index = committee[i];
         vote.data = data;
-        if (!sign(*s, vote))
+        // (who has not announced its keys on the chain yet, or something else than it signs with, does not vote)
+        const pos::registered_keys *known = pos::get_registered_keys(*voted->post_state, committee[i], data.target.epoch, c);
+        if (!known || !sign(*s, vote) || known->votes != keys_of(*s, committee[i], data.target.epoch)->announced().votes)
           continue;
         const message_result r = chain.add_attestation(vote, now_ms, err);
         // what a validator says of the chain as this node sees it is nothing that no node can take
@@ -557,8 +616,8 @@ namespace
     {
       move_clock(step);
       const int what = kind & 15, fate = (kind >> 4) & 3;
-      const bool beside_head = (kind & 0x40) != 0;
-      const bool signed_here = what >= KIND_SIGNED_VOTE && what <= KIND_SIGNED_ATTESTER_SLASHING;
+      const bool beside_head = (kind & 0x40) != 0, announced = (kind & 0x80) == 0;
+      const bool signed_here = (what >= KIND_SIGNED_VOTE && what <= KIND_SIGNED_ATTESTER_SLASHING) || what == KIND_SIGNED_KEYS;
       const std::shared_ptr<const pos::state> s = signed_here ? head_state() : std::shared_ptr<const pos::state>();
       switch (what)
       {
@@ -609,11 +668,23 @@ namespace
         case KIND_STATE:
           return stored_state(blob);
         case KIND_PROPOSE:
-          return propose(blob, beside_head);
+          return propose(blob, beside_head, announced);
         case KIND_SIGNED_BLOCK:
+          if (announced)
+            announce();
           return signed_block(blob, fate, beside_head);
         case KIND_VOTES:
           return honest_votes(blob);
+        case KIND_KEYS:
+        case KIND_SIGNED_KEYS:
+        {
+          pos::key_announcement a;
+          if (!parse(blob, a))
+            return NOT_READ;
+          if (s)
+            sign(*s, a);
+          return (int)chain.add_key_announcement(a, now_ms, err);
+        }
         default:
           return NOT_DONE;
       }

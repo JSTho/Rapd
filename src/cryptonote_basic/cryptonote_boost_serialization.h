@@ -347,7 +347,7 @@ namespace boost
     {
       a & x.taxSlot;
       // (version 1: the coin-age claim)
-      if (ver >= 1)
+      if (ver >= 1u)
         a & x.taxClaim;
       else if (!typename Archive::is_saving())
         x.taxClaim = 0;
@@ -394,7 +394,7 @@ namespace boost
     {
       a & x.taxSlot;
       // (version 1: the coin-age claim and the parts of a tax signature since it is a CLSAG with a Bulletproof+)
-      if (ver >= 1)
+      if (ver >= 1u)
         a & x.taxClaim;
       else if (!typename Archive::is_saving())
         x.taxClaim = 0;
@@ -410,7 +410,7 @@ namespace boost
     {
       a & x.p.scaledOuts;
       a & x.p.taxRemainder;
-      if (ver >= 1)
+      if (ver >= 1u)
       {
         a & x.p.bulletproofs_plus;
         a & x.p.taxSigs;

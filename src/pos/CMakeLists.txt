@@ -32,6 +32,7 @@ include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/external/blst/bindings")
 set(pos_sources
   bls.cpp
   fork_choice.cpp
+  lms.cpp
   pos_config.cpp
   pos_state.cpp
   pos_tax.cpp)

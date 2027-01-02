@@ -391,13 +391,15 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
   few, at the cost of the tax on them; a payment of a few coins that have just arrived waits
   until they have rested (the wallet says how long). The free part of a block can be filled by
   anyone for free, 20 kB or, after weeks of heavy use, up to 300 kB.
-- Much use asks more of every node. At 300 kB in every block the chain grows by 26 GB a day,
-  checking the payments keeps about two cores of a 2.1 GHz server processor busy, and each
-  connection to another node carries up to 0.3 MB a second in each direction. A node sends 8 MB a
-  second at most, enough for about 25 connections then, unless `--limit-rate-up` allows more.
-  More nodes do not share this work: every node checks every payment and stores every block.
-- The votes and blocks of the validators take disk space too: about 0.1 GB a day with five
-  validators, 1.35 GB (490 GB a year) with 512 or more.
+- Much use asks more of every node. At 300 kB in every block a node's database grows by 33 to
+  41 GB a day, and a node keeps all of it: Monero's pruning is newer than the code that Rapidly
+  started from. Checking the payments keeps about two cores of a 2.1 GHz server processor busy,
+  and each connection to another node carries up to 0.3 MB a second in each direction. A node
+  sends 8 MB a second at most, enough for about 25 connections then, unless `--limit-rate-up`
+  allows more. More nodes do not share this work: every node checks every payment and stores
+  every block.
+- The votes and blocks of the validators take disk space too: about 0.16 GB a day with five
+  validators, 1.4 GB (about 500 GB a year) with 512 or more.
 - A coin-age claim is public: it tells that the payment's tax is at least that amount, and so
   something of its coins' amount and age. The wallet claims what its node advises, so a node
   that is not your own can make it claim more than it needs.

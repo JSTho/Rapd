@@ -322,8 +322,8 @@ All of them are made from the one secret of 32 bytes in its key file.
   another network, or on a chain that was started anew, uses no one-time key a second time.
 - BLS signatures can be added up to one for many votes. These cannot, so a block holds one for
   every vote, and a vote gets into a block only if it still earns its validator something there.
-  Blocks and votes of five validators are about 0.1 GB a day, those of 512 validators or more
-  1.35 GB.
+  Blocks and votes of five validators take about 0.16 GB a day in a node's database, those of 512
+  validators or more 1.4 GB.
 - A node checks the signature of a vote or a block in 0.2 milliseconds.
 
 ## Who votes, and who makes the next block
@@ -557,8 +557,8 @@ when it is spent, to the mother wallet:
     One from coins that have rested raises it slowly, and the faster it is to rise, the more they
     have to claim.
   - 300 kB is about 125 payments a second that spend one output each (2.4 kB), or about 90 that
-    spend two (3.2 kB), and 26 GB a day. It is the size up to which Monero's blocks (one every two
-    minutes) are free of a penalty.
+    spend two (3.2 kB). A node's database then grows by 33 to 41 GB a day. It is the size up to
+    which Monero's blocks (one every two minutes) are free of a penalty.
   - A proposer goes through its pool, the most claim per byte first, and puts each transaction
     before those taken so far if they all still keep the rule; the block has the least claim per
     byte first. A pool orders its transactions by claim per byte, and refuses one that no block
@@ -721,7 +721,8 @@ which has no such option. `rapidly-blockchain-import` takes `--regtest-pos` like
   7 kB plus 26 bytes per validator: with 5 validators 0.6 GB a day, with 1,000 about 3 GB a day.
   After an inactivity leak of many days a node can run out of memory.
 - A chain cannot be reorganised to before the block that proof of stake started with.
-- The signatures of old votes and blocks stay in the blocks. With 512 validators or more they
-  are about 490 GB a year, and a pruned node holds them as well.
+- A node keeps every block whole. The signatures of old votes and blocks stay in it, about 500 GB
+  a year with 512 validators or more. Old payments stay as well: Monero's pruning is newer than the
+  code that Rapidly started from.
 - An offence in blocks that branch off before a node's final checkpoint is not looked for,
   because such blocks are never taken.

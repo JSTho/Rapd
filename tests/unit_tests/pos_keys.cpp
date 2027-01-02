@@ -428,11 +428,11 @@ TEST(pos_keys, the_long_term_key_has_its_one_time_keys_for_each_use)
     ASSERT_EQ(deposits.size(), others);
     ASSERT_EQ(exits.size(), others);
   }
-  // on the main network: 30,720 periods of 32,768 seconds are 31 years, and 1,024 keys for each of the other two
+  // on the main network: 30,720 periods of 98,304 seconds are 95 years, and 1,024 keys for each of the other two
   const pos::config c = pos::mainnet_config();
   ASSERT_EQ(pos::announcement_keys(c), 30720u);
-  ASSERT_EQ(c.epochs_per_key_period() * c.seconds_per_epoch(), 32768u);
-  ASSERT_EQ(pos::announcement_keys(c) * 32768 / c.seconds_per_year, 31u);
+  ASSERT_EQ(c.epochs_per_key_period() * c.seconds_per_epoch(), 98304u);
+  ASSERT_EQ(pos::announcement_keys(c) * 98304 / c.seconds_per_year, 95u);
   ASSERT_EQ(pos::long_term_parameters(c).signature_size(), 1620u);
   ASSERT_EQ(pos::vote_key_parameters(c).signature_size(), 900u);
   ASSERT_EQ(pos::block_key_parameters(c).signature_size(), 1020u);

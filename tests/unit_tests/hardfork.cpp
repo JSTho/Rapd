@@ -54,6 +54,7 @@ public:
                         , const uint64_t& coins_generated
                         , uint64_t num_rct_outs
                         , const crypto::hash& blk_hash
+                        , const pos::block_signers *signers = NULL
                         ) override {
     blocks.push_back(blk);
   }

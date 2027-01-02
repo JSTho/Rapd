@@ -351,8 +351,10 @@ TEST(select_outputs, gamma_with_more_than_a_year_of_proof_of_stake_blocks)
     offsets[i] = i + 1;
   const double median = median_age(offsets, 1000, 10);
   MDEBUG("median age: " << median / 86400. << " days");
-  ASSERT_GE(median, 1.3 * 86400);
-  ASSERT_LE(median, 1.48 * 86400);
+  // (nothing is picked that is older than the chain, 405 days. The median of the rest is 1.33 days, and the one of 100,000
+  // picks is off by 0.013 on average.)
+  ASSERT_GE(median, 1.27 * 86400);
+  ASSERT_LE(median, 1.4 * 86400);
   // a range of proof of stake blocks that does not fit is refused
   ASSERT_THROW(tools::gamma_picker(offsets, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, offsets.size() + 1, 10), std::exception);
   ASSERT_THROW(tools::gamma_picker(offsets, TEST_GAMMA_SHAPE, TEST_GAMMA_SCALE, 1000, 0), std::exception);

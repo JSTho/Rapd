@@ -35,6 +35,7 @@
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
 #include "cryptonote_protocol/cryptonote_protocol_handler.inl"
 #include "net/i2p_address.h"
+#include "common/pruning.h"
 #include "net/tor_address.h"
 #include "storages/portable_storage_template_helper.h"
 #include "unit_tests_utils.h"
@@ -105,7 +106,21 @@ public:
   cryptonote::blockchain_storage &get_blockchain_storage() { throw std::runtime_error("Called invalid member function: please never call get_blockchain_storage on the TESTING class test_core."); }
   bool get_test_drop_download() const {return true;}
   bool get_test_drop_download_height() const {return true;}
-  bool prepare_handle_incoming_blocks(const std::vector<cryptonote::block_complete_entry>  &blocks) { return true; }
+  bool prepare_handle_incoming_blocks(const std::vector<cryptonote::block_complete_entry>  &blocks, bool vouched = false) { return true; }
+  bool handle_vouched_block(const cryptonote::block_complete_entry &entry, cryptonote::block_verification_context &bvc) { return true; }
+  void get_kept_data(cryptonote::CORE_SYNC_DATA &data) const {}
+  uint32_t get_pruning_seed() const { return 0; }
+  uint64_t get_vouched_height() const { return 0; }
+  bool vouches_for(const cryptonote::block &b, const crypto::hash &id) const { return false; }
+  crypto::hash get_trusted_block() const { return crypto::null_hash; }
+  bool is_before_trusted_block() const { return false; }
+  bool wants_history_proof() const { return false; }
+  bool take_history_proof(const cryptonote::history_proof &p, std::string &err) { return false; }
+  bool get_history_proof(const crypto::hash &id, cryptonote::history_proof &p) { return false; }
+  size_t settle_block_ids(uint64_t first, const std::vector<crypto::hash> &ids, bool &other_chain) { other_chain = false; return ids.size(); }
+  const pos::known_paths &get_known_vote_paths() const { static const pos::known_paths none; return none; }
+  bool fill_in_pos_votes(cryptonote::block &b, std::vector<uint64_t> &not_here) const { return true; }
+  std::vector<crypto::hash> find_transactions(uint64_t name) const { return {}; }
   bool cleanup_handle_incoming_blocks(bool force_sync = false) { return true; }
   uint64_t get_target_blockchain_height() const { return 1; }
   size_t get_block_sync_size(uint64_t height, const uint64_t max_average_of_blocksize_in_queue = 0) const { return BLOCKS_SYNCHRONIZING_DEFAULT_COUNT; }
@@ -132,7 +147,7 @@ public:
   bool pos_may_have_started() const { return false; }
   bool pos_may_be_ahead(uint64_t height) const { return false; }
   bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const { return false; }
-  bool pos_top_is_recent() const { return false; }
+  bool pos_top_is_recent(uint64_t = 2) const { return false; }
   bool state_is_lost() const { return false; }
   uint64_t pos_seconds_per_slot() const { return 0; }
   crypto::hash get_pos_anchor_id() const { return crypto::null_hash; }
@@ -964,6 +979,13 @@ namespace
   {
   public:
     bool have_block(const crypto::hash& id, int *where = NULL) const { return false; }
+    void get_kept_data(cryptonote::CORE_SYNC_DATA &data) const
+    {
+      data.pos_height = 2;
+      data.signatures_height = 3;
+      data.proofs_height = 4;
+      data.pruning_seed = 5;
+    }
   };
   typedef nodetool::node_server<cryptonote::t_cryptonote_protocol_handler<no_block_test_core>> NoBlockServer;
 
@@ -1029,7 +1051,8 @@ TEST(node_server, anonymous_outbound_timed_sync_reply_omits_sync_data)
   using context_t = nodetool::p2p_connection_context_t<cryptonote::cryptonote_connection_context>;
   using timed_sync = nodetool::COMMAND_TIMED_SYNC_T<cryptonote::CORE_SYNC_DATA>;
   epee::levin::levin_commands_handler<context_t>& handler = server;
-  const auto reply_height = [&handler](const epee::net_utils::network_address& address, bool inbound) {
+  // the height, and what it has kept of the old blocks
+  const auto reply = [&handler](const epee::net_utils::network_address& address, bool inbound) {
     context_t context;
     static_cast<epee::net_utils::connection_context_base&>(context) =
       epee::net_utils::connection_context_base{boost::uuids::uuid{}, address, inbound, false};
@@ -1040,13 +1063,18 @@ TEST(node_server, anonymous_outbound_timed_sync_reply_omits_sync_data)
     EXPECT_EQ(handler.invoke(timed_sync::ID, {in.data(), in.size()}, out, context), 1);
     timed_sync::response response{};
     EXPECT_TRUE(epee::serialization::load_t_from_binary(response, {out.data(), out.size()}));
-    return response.payload_data.current_height;
+    const cryptonote::CORE_SYNC_DATA &d = response.payload_data;
+    return std::vector<uint64_t>{d.current_height, d.pos_height, d.signatures_height, d.proofs_height, d.pruning_seed};
   };
 
-  EXPECT_EQ(reply_height(MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080), false), 1u);
-  EXPECT_EQ(reply_height(net::tor_address::unknown(), true), 1u);
-  EXPECT_EQ(reply_height(net::tor_address::unknown(), false), 0u);
-  EXPECT_EQ(reply_height(net::i2p_address::unknown(), false), 0u);
+  const std::vector<uint64_t> everything{1, 2, 3, 4, 5}, height_only{1, 0, 0, 0, 0}, nothing{0, 0, 0, 0, 0};
+  EXPECT_EQ(reply(MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080), false), everything);
+  EXPECT_EQ(reply(MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080), true), everything);
+  // (that would tell the node apart from others, as a hidden service too)
+  EXPECT_EQ(reply(net::tor_address::unknown(), true), height_only);
+  EXPECT_EQ(reply(net::i2p_address::unknown(), true), height_only);
+  EXPECT_EQ(reply(net::tor_address::unknown(), false), nothing);
+  EXPECT_EQ(reply(net::i2p_address::unknown(), false), nothing);
 }
 
 namespace
@@ -1903,6 +1931,36 @@ TEST(regtest, isolates_p2p_state_from_mainnet_data_dir)
   EXPECT_TRUE(regtest_public.gray.empty());
 }
 
+TEST(node_server, stored_peers_keep_their_stripe)
+{
+  const path_t dir = create_temp_dir("peers-%%%%%%%%%%%%%%%%");
+  ASSERT_TRUE(!dir.empty());
+  const epee::scope_guard cleanup([&dir]{
+    remove_tree(dir);
+  });
+
+  nodetool::peerlist_types peers{};
+  for (const uint32_t stripe : {0u, 1u, 8u})
+  {
+    peers.white.push_back(make_peer(MAKE_IPV4_ADDRESS_PORT(11, 22, 33, (uint8_t)(1 + stripe), 18080), 1 + stripe, 100));
+    peers.white.back().pruning_seed = stripe ? tools::make_pruning_seed(stripe, CRYPTONOTE_PRUNING_LOG_STRIPES) : 0;
+    peers.white.back().rpc_port = 18081;
+  }
+  const path_t file = dir / P2P_NET_DATA_FILENAME;
+  ASSERT_TRUE(nodetool::peerlist_storage{}.store(file.string(), peers));
+
+  auto storage = nodetool::peerlist_storage::open(file.string());
+  ASSERT_TRUE(bool(storage));
+  const nodetool::peerlist_types read = storage->take_zone(epee::net_utils::zone::public_);
+  ASSERT_EQ(read.white.size(), peers.white.size());
+  for (size_t i = 0; i < peers.white.size(); ++i)
+  {
+    EXPECT_EQ(read.white[i].adr, peers.white[i].adr);
+    EXPECT_EQ(read.white[i].pruning_seed, peers.white[i].pruning_seed);
+    EXPECT_EQ(read.white[i].rpc_port, 18081);
+  }
+}
+
 namespace
 {
   class target_test_core : public test_core
@@ -2113,12 +2171,12 @@ namespace
     size_t transactions_looked_at = 0;
     bool transactions_hold_elsewhere = false, that_took_work = false;
     bool can_write = true;
-    crypto::hash known{};           // the one block that the node has,
+    crypto::hash known{};           // the one block that the node has (but for the one that announced blocks build on, 0),
     bool remembers = false;         // and also those that were taken
     size_t blocks_in_a_span = BLOCKS_SYNCHRONIZING_DEFAULT_COUNT;
     crypto::hash cannot_take{};     // this block does not build on the final checkpoint
-    bool top_is_recent = false;
-    bool state_lost = false;        // the node does not know the state of its chain's end
+    bool top_is_recent = false, top_is_old = false;
+    std::atomic<bool> state_lost{false};    // the node does not know the state of its chain's end
     bool forgets_late = false;      // (that proof of stake has started it still knows for a moment then)
     bool loses_state = false;       // and it finds that out when the blocks are written
     bool restores_state = false;    // it knew it not before, and does when the blocks are written
@@ -2135,7 +2193,7 @@ namespace
     mutable std::function<void(const crypto::hash&)> looks_for;   // called each time a block is looked for
     std::function<void()> in_between;   // called once, while a block is looked at
     std::function<void()> each_time;    // and this one for every block
-    size_t pos_messages = 0;
+    size_t pos_messages = 0;        // votes, or what else validators say
     bool started = true;            // proof of stake
     crypto::hash anchor{};          // the block that it started with
     cryptonote::blobdata side_block;                              // a block that is not on the main chain
@@ -2145,15 +2203,21 @@ namespace
     crypto::hash secret{};                                        // and this one is in the pool, but nobody else is to know that
     uint64_t target = 1;            // the greatest height that a peer has named,
     bool keeps_target = false;      // if that is of interest
+    std::map<uint64_t, std::string> votes_here;     // the signatures of the votes in a block that the node has got before
+    cryptonote::blobdata last_block;                // the last one that was looked at
+    bool wants_history = false;     // nobody has shown yet what the trusted block stands on,
+    bool history_holds = true;      // what is shown of it does,
+    bool shows_history = false;     // and the node can show that to others
 
     bool can_judge_blocks(cryptonote::block_verification_context& bvc) const
     {
       bvc.m_node_failed = bvc.m_state_lost = state_lost;
       return !state_lost;
     }
-    bool prepare_handle_incoming_blocks(const std::vector<cryptonote::block_complete_entry>&)
+    bool prepare_handle_incoming_blocks(const std::vector<cryptonote::block_complete_entry>&, bool = false)
     {
-      state_lost |= std::exchange(loses_state_before, false);
+      if (std::exchange(loses_state_before, false))
+        state_lost = true;
       return true;
     }
     bool handle_incoming_block(const cryptonote::blobdata& blob, cryptonote::block_verification_context& bvc, bool = true)
@@ -2167,6 +2231,7 @@ namespace
         bvc.m_verifivation_failed = true;
         return false;
       }
+      last_block = blob;
       if (in_between)
         std::exchange(in_between, nullptr)();
       if (each_time)
@@ -2249,8 +2314,10 @@ namespace
     }
     bool cleanup_handle_incoming_blocks(bool = false)
     {
-      state_lost |= std::exchange(loses_state, false);
-      state_lost &= !std::exchange(restores_state, false);
+      if (std::exchange(loses_state, false))
+        state_lost = true;
+      if (std::exchange(restores_state, false))
+        state_lost = false;
       return can_write;
     }
     void read(unreadable what) const
@@ -2263,7 +2330,7 @@ namespace
       read(unreadable::everything);
       if (looks_for)
         looks_for(id);
-      if (id != known && !(remembers && has.count(id)))
+      if (id != known && id != crypto::null_hash && !(remembers && has.count(id)))
         return false;
       if (where)
         *where = beside.count(id) ? cryptonote::HAVE_BLOCK_ALT_CHAIN : cryptonote::HAVE_BLOCK_MAIN_CHAIN;
@@ -2281,14 +2348,14 @@ namespace
     }
     size_t get_block_sync_size(uint64_t, uint64_t = 0) const { return blocks_in_a_span; }
     bool pos_cannot_take(const crypto::hash& id, const crypto::hash&) const { return id == cannot_take; }
-    bool pos_top_is_recent() const { return top_is_recent; }
+    bool pos_top_is_recent(uint64_t slots = 2) const { return slots == 2 ? top_is_recent : !top_is_old; }
     bool state_is_lost() const { return state_lost; }
     uint64_t pos_seconds_per_slot() const { return slot_seconds; }
     void get_blockchain_top(uint64_t& height, crypto::hash& id) const { height = 7; id = top_id; }
     void on_synchronized() { synchronized = true; }
-    bool handle_incoming_pos_messages(const cryptonote::NOTIFY_POS_MESSAGES::request&, cryptonote::NOTIFY_POS_MESSAGES::request&)
+    bool handle_incoming_pos_messages(const cryptonote::NOTIFY_POS_MESSAGES::request& m, cryptonote::NOTIFY_POS_MESSAGES::request&)
     {
-      ++pos_messages;
+      pos_messages += m.key_announcements.size() + m.attestations.size() + m.voluntary_exits.size() + m.proposer_slashings.size() + m.attester_slashings.size();
       return true;
     }
     bool get_short_chain_history(std::list<crypto::hash>& ids, uint64_t& current_height, const crypto::hash& also = crypto::null_hash) const
@@ -2372,6 +2439,42 @@ namespace
     crypto::hash get_pos_anchor_id() const { return anchor; }
     uint64_t get_target_blockchain_height() const { return target; }
     void set_target_blockchain_height(uint64_t height) { if (keeps_target) target = height; }
+    bool fill_in_pos_votes(cryptonote::block& b, std::vector<uint64_t>& not_here) const
+    {
+      uint64_t number = 0;
+      not_here.clear();
+      for (pos::attestation& a : b.pos_body.attestations)
+        for (pos::hash_signature& s : a.signatures)
+        {
+          const auto here = votes_here.find(number);
+          if (here == votes_here.end())
+            not_here.push_back(number);
+          else if (s.data.empty())
+            s.data = here->second;
+          ++number;
+        }
+      return true;
+    }
+    std::vector<crypto::hash> find_transactions(uint64_t name) const
+    {
+      std::vector<crypto::hash> ids;
+      for (const auto* txs : {&in_chain, &in_pool})
+        for (const auto& tx : *txs)
+        {
+          const crypto::hash id = cryptonote::get_transaction_hash(tx);
+          if (cryptonote::get_tx_name(id) == name && id != secret)
+            ids.push_back(id);
+        }
+      return ids;
+    }
+    bool wants_history_proof() const { return wants_history; }
+    bool take_history_proof(const cryptonote::history_proof&, std::string&) { wants_history &= !history_holds; return history_holds; }
+    bool get_history_proof(const crypto::hash& id, cryptonote::history_proof& p)
+    {
+      if (shows_history)
+        p.blocks.push_back("what " + epee::string_tools::pod_to_hex(id) + " stands on");
+      return shows_history;
+    }
   };
 
   struct surplus_blocks_test_p2p : nodetool::p2p_endpoint_stub<cryptonote::cryptonote_connection_context>
@@ -2405,6 +2508,9 @@ namespace
     }
     bool relay_notify_to_list(int command, epee::levin::message_writer writer, std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> to) override
     {
+      // (that a peer is to send its next blocks at once is no block)
+      if (command == cryptonote::NOTIFY_BLOCKS_AT_ONCE::ID)
+        return true;
       passed_on += to.size();
       if (!to.empty())
         last_passed_on = writer.finalize_notify(command);
@@ -2457,8 +2563,22 @@ namespace
     b.tx_hashes = tx_hashes;
     b.pos_slot = slot;
     b.pos_proposer_index = proposer;
+    if (version >= HF_VERSION_ETH_POS)
+      b.pos_signature.data = "signature";
     id = cryptonote::get_block_hash(b);
     return cryptonote::block_to_blob(b);
+  }
+
+  // every vote is another one
+  cryptonote::blobdata make_test_vote()
+  {
+    static uint64_t slot = 0;
+    pos::single_attestation vote{};
+    vote.data.slot = ++slot;
+    vote.signature.data = "signature";
+    cryptonote::blobdata blob;
+    EXPECT_TRUE(cryptonote::t_serializable_object_to_blob(vote, blob));
+    return blob;
   }
 
   std::vector<cryptonote::transaction> make_test_transactions(size_t count)
@@ -2824,14 +2944,19 @@ TEST(cryptonote_protocol_handler, a_host_is_excused_for_some_payments_that_hold_
   set_test_peer(c2, 5, ipv6_address("2001:db8:abcd:1234:ffff:eeee:dddd:cccc"));
   set_test_peer(d, 6, net::tor_address::unknown());
   p2p.connections = {&a1, &a2, &b, &c1, &c2, &d};
+  // each has 1024 bytes
   uint32_t number = 0;
+  cryptonote::transaction tx = make_test_transactions(1)[0];
+  tx.extra.resize(1000);
+  tx.extra.resize(1000 + 1024 - cryptonote::tx_to_blob(tx).size());
+  ASSERT_EQ(cryptonote::tx_to_blob(tx).size(), 1024u);
   const auto pass_on = [&](cryptonote::cryptonote_connection_context& peer, size_t count)
   {
     cryptonote::NOTIFY_NEW_TRANSACTIONS::request request{};
     for (size_t i = 0; i < count; ++i)
     {
-      request.txs.emplace_back(1024, ' ');
-      std::memcpy(&request.txs.back()[0], &++number, sizeof(number));
+      std::memcpy(&tx.extra[0], &++number, sizeof(number));
+      request.txs.push_back(cryptonote::tx_to_blob(tx));
     }
     core.transactions_looked_at = 0;
     p2p.dropped.clear();
@@ -2876,6 +3001,13 @@ TEST(cryptonote_protocol_handler, a_host_is_excused_for_some_payments_that_hold_
   EXPECT_EQ(core.transactions_looked_at, 10u);
   EXPECT_EQ(p2p.dropped, nobody);
   EXPECT_EQ(p2p.fail_score, 0u);
+  // (what is no payment at all is not looked at)
+  core.transactions_looked_at = 0;
+  cryptonote::NOTIFY_NEW_TRANSACTIONS::request request{};
+  request.txs = {cryptonote::tx_to_blob(tx), cryptonote::blobdata(1024, ' ')};
+  EXPECT_TRUE(send_to<cryptonote::NOTIFY_NEW_TRANSACTIONS>(handler, a1, request));
+  EXPECT_EQ(core.transactions_looked_at, 0u);
+  EXPECT_EQ(p2p.dropped, (std::vector<boost::uuids::uuid>{a1.m_connection_id}));
 }
 
 TEST(cryptonote_protocol_handler, a_host_is_excused_again_after_a_while)
@@ -3109,7 +3241,7 @@ TEST(cryptonote_protocol_handler, nothing_is_answered_before_the_handshake)
     new_txs.txs.push_back(cryptonote::tx_to_blob(txs[0]));
     EXPECT_TRUE(send_to<cryptonote::NOTIFY_NEW_TRANSACTIONS>(handler, peer, new_txs));
     cryptonote::NOTIFY_POS_MESSAGES::request votes{};
-    votes.attestations = {"vote"};
+    votes.attestations = {make_test_vote()};
     EXPECT_TRUE(send_to<cryptonote::NOTIFY_POS_MESSAGES>(handler, peer, votes));
     EXPECT_EQ(core.looked_at, before ? 0u : 2u);
     EXPECT_EQ(core.transactions_looked_at, before ? 0u : 1u);
@@ -4621,7 +4753,8 @@ TEST(cryptonote_protocol_handler, blocks_in_the_queue_are_added_by_connections_t
 }
 
 // The node asks a peer for the next part of its chain, from the last block that it has got from it. That one waits in the queue,
-// and leaves it before the answer is here, because its parent does not come any more. That is not the fault of this peer.
+// and leaves it before the answer is here, because its parent does not come any more: the peer that was asked for it has left, and
+// this one does not have its signatures, by what it has said so far. That is not the fault of this peer.
 TEST(cryptonote_protocol_handler, a_peer_is_not_blamed_for_a_block_that_has_left_the_queue)
 {
   using state = cryptonote::cryptonote_connection_context::state;
@@ -4665,8 +4798,16 @@ TEST(cryptonote_protocol_handler, a_peer_is_not_blamed_for_a_block_that_has_left
     p2p.connections = {&other, &second};
     handler.on_connection_close(first);
     std::vector<boost::uuids::uuid> called;
+    // (if it had them the block would wait for the one below it)
+    ASSERT_NO_FATAL_FAILURE(regular_work(handler, p2p, called));
+    EXPECT_TRUE(called.empty());
+    EXPECT_TRUE(handler.get_block_queue().requested(ids[1]));
+    second.m_pos_height = 8;
+    second.m_signatures_height = 9;
     ASSERT_NO_FATAL_FAILURE(regular_work(handler, p2p, called));
     EXPECT_EQ(called, std::vector<boost::uuids::uuid>{other.m_connection_id});
+    EXPECT_FALSE(handler.get_block_queue().requested(ids[1]));
+    second.m_signatures_height = 0;
     p2p.asked.clear();
     ASSERT_TRUE(send_to<cryptonote::NOTIFY_RESPONSE_CHAIN_ENTRY>(handler, second, answer));
     if (!honest)
@@ -4902,7 +5043,7 @@ TEST(cryptonote_protocol_handler, an_announced_block_that_could_not_be_written_i
       EXPECT_EQ(peer.m_state, state::state_normal);
       const size_t before = core.pos_messages;
       cryptonote::NOTIFY_POS_MESSAGES::request votes{};
-      votes.attestations = {"vote"};
+      votes.attestations = {make_test_vote()};
       EXPECT_TRUE(send_to<cryptonote::NOTIFY_POS_MESSAGES>(handler, peer, votes));
       EXPECT_EQ(core.pos_messages, before + 1);
     }
@@ -5214,7 +5355,7 @@ TEST(cryptonote_protocol_handler, an_error_while_a_message_is_handled_does_not_l
       request.b = blocks[2];
       request.current_blockchain_height = 11;
       ASSERT_TRUE(send_to<cryptonote::NOTIFY_NEW_FLUFFY_BLOCK>(handler, peer, request));
-      EXPECT_EQ(core.makers_looked_at, 1u);
+      EXPECT_EQ(core.makers_looked_at, 0u);
     }
     else
     {
@@ -5866,7 +6007,7 @@ TEST(cryptonote_protocol_handler, messages_of_another_chains_validators_are_pass
   {
     const size_t before = core.pos_messages;
     cryptonote::NOTIFY_POS_MESSAGES::request votes{};
-    votes.attestations = {"vote"};
+    votes.attestations = {make_test_vote()};
     EXPECT_TRUE(send_to<cryptonote::NOTIFY_POS_MESSAGES>(handler, peer, votes));
     return core.pos_messages != before;
   };
@@ -6064,12 +6205,14 @@ TEST(cryptonote_protocol_handler, the_pool_does_not_get_a_part_of_a_block)
   p2p.connections = {&sender};
   core.in_pool = {test.txs[1]};
   crypto::hash block_id;
-  const cryptonote::blobdata block = make_test_block(7, crypto::null_hash, 1, block_id, test.hashes);
+  cryptonote::blobdata block;
+  uint64_t slot = 0;
   for (const bool fluffy : {false, true})
     for (const std::vector<cryptonote::blobdata>& come : {std::vector<cryptonote::blobdata>{}, {test.blobs[0]}, {test.blobs[2]}, {test.blobs[1], test.blobs[2]}})
     {
       SCOPED_TRACE(testing::Message() << "fluffy: " << fluffy << ", " << come.size() << " transactions");
       p2p.asked.clear();
+      block = make_test_block(7, crypto::null_hash, ++slot, block_id, test.hashes);
       ASSERT_TRUE(test.announce(handler, sender, fluffy, block, come));
       EXPECT_EQ(core.transactions_looked_at, 0u);
       EXPECT_EQ(core.looked_at, 0u);
@@ -6094,6 +6237,13 @@ TEST(cryptonote_protocol_handler, the_pool_does_not_get_a_part_of_a_block)
   EXPECT_EQ(core.looked_at, 1u);
   EXPECT_TRUE(core.in_pool.empty());
   EXPECT_TRUE(p2p.asked.empty());
+
+  // a peer that never sends what is missing is not asked for it without end
+  block = make_test_block(7, crypto::null_hash, ++slot, block_id, test.hashes);
+  for (size_t i = 0; i < 20; ++i)
+    ASSERT_TRUE(test.announce(handler, sender, true, block, {}));
+  EXPECT_GE(p2p.asked.size(), 2u);
+  EXPECT_LT(p2p.asked.size(), 10u);
   EXPECT_TRUE(p2p.dropped.empty());
   EXPECT_EQ(p2p.fail_score, 0u);
 }
@@ -6315,3 +6465,528 @@ TEST(cryptonote_protocol_handler, transactions_of_a_block_beside_the_main_chain_
 
 namespace nodetool { template class node_server<cryptonote::t_cryptonote_protocol_handler<test_core>>; }
 namespace cryptonote { template class t_cryptonote_protocol_handler<test_core>; }
+
+namespace
+{
+  // keeps all messages that the node sends, and to whom
+  struct names_test_p2p : surplus_blocks_test_p2p
+  {
+    struct sent_message
+    {
+      uint8_t to;
+      int command;
+      epee::byte_slice message;
+    };
+    std::vector<sent_message> sent;
+
+    bool relay_notify_to_list(int command, epee::levin::message_writer writer, std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> to) override
+    {
+      const epee::byte_slice message = writer.finalize_notify(command);
+      for (const auto& connection : to)
+        sent.push_back({connection.second.data[0], command, message.clone()});
+      return true;
+    }
+    bool invoke_notify_to_peer(int command, epee::levin::message_writer writer, const epee::net_utils::connection_context_base& context) override
+    {
+      sent.push_back({context.m_connection_id.data[0], command, writer.finalize_notify(command)});
+      return true;
+    }
+  };
+
+  // A node that is up to date, and its peers: 1, 2 and so on
+  struct names_test
+  {
+    surplus_blocks_test_core core;
+    names_test_p2p p2p;
+    surplus_blocks_test_handler handler{core, &p2p, true};
+    std::deque<cryptonote::cryptonote_connection_context> peers;
+
+    explicit names_test(size_t count)
+    {
+      core.remembers = core.top = true;
+      core.known = crypto::rand<crypto::hash>();
+      p2p.support_flags = P2P_SUPPORT_FLAG_FLUFFY_BLOCKS;
+      for (size_t i = 1; i <= count; ++i)
+      {
+        peers.emplace_back();
+        set_test_peer(peers.back(), i, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, (uint8_t)i, 18080));
+        p2p.connections.push_back(&peers.back());
+      }
+    }
+    cryptonote::cryptonote_connection_context& peer(size_t number) { return peers.at(number - 1); }
+
+    // "1 2057" is that message to peer 1
+    std::multiset<std::string> sent() const
+    {
+      std::multiset<std::string> res;
+      for (const auto& m : p2p.sent)
+        res.insert(std::to_string(m.to) + " " + std::to_string(m.command));
+      return res;
+    }
+    // what the node sends when it gets to its regular work after so many milliseconds
+    std::multiset<std::string> sends_after(unsigned milliseconds)
+    {
+      p2p.sent.clear();
+      boost::this_thread::sleep_for(boost::chrono::milliseconds(milliseconds));
+      EXPECT_TRUE(handler.on_tick());
+      return sent();
+    }
+    // what it sends when this has come from a peer
+    template<typename t_command>
+    std::multiset<std::string> sends_on(size_t number, typename t_command::request request)
+    {
+      p2p.sent.clear();
+      EXPECT_TRUE(send_to<t_command>(handler, peer(number), request));
+      return sent();
+    }
+    template<typename t_command>
+    typename t_command::request message(size_t number = 0) const
+    {
+      typename t_command::request request{};
+      if (number < p2p.sent.size() && p2p.sent[number].command == t_command::ID)
+      {
+        EXPECT_TRUE(read_sent<t_command>(p2p.sent[number].message.clone(), request));
+      }
+      else
+        ADD_FAILURE() << "there is no such message";
+      return request;
+    }
+    std::multiset<std::string> names_block(size_t number, const crypto::hash& id)
+    {
+      cryptonote::NOTIFY_NEW_BLOCK_NAME::request request{};
+      request.id = id;
+      return sends_on<cryptonote::NOTIFY_NEW_BLOCK_NAME>(number, request);
+    }
+    std::multiset<std::string> wants_blocks_at_once(size_t number, bool at_once)
+    {
+      cryptonote::NOTIFY_BLOCKS_AT_ONCE::request request{};
+      request.at_once = at_once;
+      return sends_on<cryptonote::NOTIFY_BLOCKS_AT_ONCE>(number, request);
+    }
+    std::multiset<std::string> sends_block(size_t number, const cryptonote::blobdata& blob)
+    {
+      cryptonote::NOTIFY_NEW_FLUFFY_BLOCK::request request{};
+      request.b.block = blob;
+      request.current_blockchain_height = 9;
+      return sends_on<cryptonote::NOTIFY_NEW_FLUFFY_BLOCK>(number, request);
+    }
+    std::multiset<std::string> names_payments(size_t number, const std::vector<crypto::hash>& ids)
+    {
+      cryptonote::NOTIFY_TRANSACTION_NAMES::request request{};
+      for (const crypto::hash& id : ids)
+        request.names.push_back(cryptonote::get_tx_name(id));
+      return sends_on<cryptonote::NOTIFY_TRANSACTION_NAMES>(number, request);
+    }
+  };
+  using messages = std::multiset<std::string>;
+
+  // with three votes, in two attestations
+  cryptonote::block make_block_with_votes(const crypto::hash& prev_id, uint64_t slot)
+  {
+    crypto::hash id;
+    cryptonote::block b;
+    EXPECT_TRUE(cryptonote::parse_and_validate_block_from_blob(make_test_block(8, prev_id, slot, id), b));
+    for (const size_t count : {2, 1})
+    {
+      pos::attestation a;
+      a.aggregation_bits = pos::bitlist(5);
+      for (size_t i = 0; i < count; ++i)
+      {
+        a.aggregation_bits.set(2 * i);
+        a.signatures.emplace_back();
+        a.signatures.back().data = "signature " + std::to_string(b.pos_body.attestations.size()) + std::to_string(i);
+      }
+      b.pos_body.attestations.push_back(a);
+    }
+    cryptonote::set_pos_signatures_hash(b);
+    b.invalidate_hashes();
+    return b;
+  }
+
+  std::set<uint64_t> names_of(const std::vector<crypto::hash>& ids)
+  {
+    std::set<uint64_t> names;
+    for (const crypto::hash& id : ids)
+      names.insert(cryptonote::get_tx_name(id));
+    return names;
+  }
+}
+
+// A peer only names a new block. It can come from another one at once, so the node waits for a moment before it asks. It asks one
+// peer after the other.
+TEST(cryptonote_protocol_handler, a_new_block_is_asked_for_by_its_name)
+{
+  names_test node(3);
+  // some peers are to send their blocks at once: here all, because there are few
+  EXPECT_EQ(node.sends_after(0), (messages{"1 2057", "2 2057", "3 2057"}));
+  EXPECT_TRUE(node.message<cryptonote::NOTIFY_BLOCKS_AT_ONCE>().at_once);
+  EXPECT_EQ(node.sends_after(0), messages{});
+
+  crypto::hash id;
+  const cryptonote::blobdata blob = make_test_block(8, node.core.known, 100, id);
+  EXPECT_EQ(node.names_block(1, id), messages{});
+  EXPECT_EQ(node.sends_after(0), messages{});
+  EXPECT_EQ(node.sends_after(230), messages{"1 2009"});
+  const auto request = node.message<cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX>();
+  EXPECT_EQ(request.block_hash, id);
+  EXPECT_TRUE(request.missing_tx_indices.empty() && request.missing_signatures.empty());
+  EXPECT_EQ(node.names_block(2, id), messages{});
+  EXPECT_EQ(node.sends_after(100), messages{});
+  EXPECT_EQ(node.sends_after(450), messages{"2 2009"});
+
+  // those that have named it, or sent it, do not hear of it again
+  EXPECT_EQ(node.sends_block(1, blob), messages{"3 2056"});
+  EXPECT_EQ(node.message<cryptonote::NOTIFY_NEW_BLOCK_NAME>().id, id);
+  EXPECT_TRUE(node.core.has.count(id));
+  EXPECT_EQ(node.names_block(3, id), messages{});
+  EXPECT_EQ(node.sends_after(560), messages{});
+  // one that the node has made itself, for example
+  crypto::hash own;
+  make_test_block(8, node.core.known, 101, own);
+  node.core.has.insert(own);
+  EXPECT_EQ(node.names_block(3, own), messages{});
+  EXPECT_EQ(node.sends_after(230), messages{});
+  EXPECT_TRUE(node.p2p.dropped.empty());
+}
+
+// Most peers hear the name of a new block. Those that have asked for it get the block at once, without the signatures of its votes.
+TEST(cryptonote_protocol_handler, a_new_block_goes_at_once_to_who_wants_it)
+{
+  names_test node(3);
+  const auto make = [&](uint64_t slot)
+  {
+    const cryptonote::block b = make_block_with_votes(node.core.known, slot);
+    cryptonote::NOTIFY_NEW_BLOCK::request request{};
+    request.b.block = cryptonote::block_to_blob(b);
+    cryptonote::cryptonote_connection_context nobody{};
+    node.p2p.sent.clear();
+    EXPECT_TRUE(static_cast<cryptonote::i_cryptonote_protocol&>(node.handler).relay_block(request, nobody));
+    return b;
+  };
+  cryptonote::block b = make(100);
+  EXPECT_EQ(node.sent(), (messages{"1 2056", "2 2056", "3 2056"}));
+  EXPECT_EQ(node.message<cryptonote::NOTIFY_NEW_BLOCK_NAME>().id, cryptonote::get_block_hash(b));
+
+  EXPECT_EQ(node.wants_blocks_at_once(2, true), messages{});
+  b = make(101);
+  EXPECT_EQ(node.sent(), (messages{"1 2056", "2 2008", "3 2056"}));
+  cryptonote::block compact;
+  ASSERT_TRUE(cryptonote::parse_and_validate_block_from_blob(node.message<cryptonote::NOTIFY_NEW_FLUFFY_BLOCK>().b.block, compact));
+  EXPECT_EQ(cryptonote::get_block_hash(compact), cryptonote::get_block_hash(b));
+  EXPECT_EQ(compact.pos_signature.data, b.pos_signature.data);
+  ASSERT_EQ(compact.pos_body.attestations.size(), 2u);
+  for (const pos::attestation& a : compact.pos_body.attestations)
+    for (const pos::hash_signature& s : a.signatures)
+      EXPECT_TRUE(s.data.empty());
+
+  EXPECT_EQ(node.wants_blocks_at_once(2, false), messages{});
+  make(102);
+  EXPECT_EQ(node.sent(), (messages{"1 2056", "2 2056", "3 2056"}));
+}
+
+// The signatures of the votes in a new block are those that have come before, one by one. The node asks for what it lacks.
+TEST(cryptonote_protocol_handler, a_new_block_gets_the_votes_that_are_here)
+{
+  const auto signature = [](const cryptonote::block& b, size_t number) { return b.pos_body.attestations[number / 2].signatures[number % 2].data; };
+  const auto without = [](const cryptonote::block& b, const std::vector<uint64_t>& with)
+  {
+    cryptonote::blobdata blob;
+    EXPECT_TRUE(cryptonote::block_to_blob_without_vote_signatures(b, with, blob));
+    return blob;
+  };
+  names_test node(2);
+  EXPECT_EQ(node.sends_after(0), (messages{"1 2057", "2 2057"}));
+  uint64_t slot = 100;
+  cryptonote::block b = make_block_with_votes(node.core.known, slot);
+  cryptonote::blobdata whole = cryptonote::block_to_blob(b), blob;
+  EXPECT_FALSE(cryptonote::block_to_blob_without_vote_signatures(b, {1, 3}, blob));
+  EXPECT_LT(without(b, {}).size(), without(b, {1}).size());
+  EXPECT_EQ(without(b, {2, 1, 0}), whole);
+
+  // all are here
+  node.core.votes_here = {{0, signature(b, 0)}, {1, signature(b, 1)}, {2, signature(b, 2)}};
+  EXPECT_EQ(node.sends_block(1, without(b, {})), messages{"2 2056"});
+  EXPECT_EQ(node.core.last_block, whole);
+  EXPECT_TRUE(node.core.has.count(cryptonote::get_block_hash(b)));
+
+  // one is missing
+  b = make_block_with_votes(node.core.known, ++slot);
+  whole = cryptonote::block_to_blob(b);
+  node.core.votes_here.erase(1);
+  EXPECT_EQ(node.sends_block(1, without(b, {})), messages{"1 2009"});
+  auto request = node.message<cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX>();
+  EXPECT_EQ(request.block_hash, cryptonote::get_block_hash(b));
+  EXPECT_EQ(request.missing_signatures, std::vector<uint64_t>{1});
+  EXPECT_TRUE(request.missing_tx_indices.empty());
+  EXPECT_NE(node.core.last_block, whole);
+  EXPECT_EQ(node.sends_block(1, without(b, {1})), messages{"2 2056"});
+  EXPECT_EQ(node.core.last_block, whole);
+
+  // all are here, but one of them is not the one in the block (its validator has signed twice)
+  b = make_block_with_votes(node.core.known, ++slot);
+  whole = cryptonote::block_to_blob(b);
+  node.core.votes_here = {{0, signature(b, 0)}, {1, signature(b, 1)}, {2, "another signature"}};
+  EXPECT_EQ(node.sends_block(1, without(b, {})), messages{"1 2009"});
+  request = node.message<cryptonote::NOTIFY_REQUEST_FLUFFY_MISSING_TX>();
+  EXPECT_EQ(request.missing_signatures, (std::vector<uint64_t>{0, 1, 2}));
+  EXPECT_EQ(node.sends_block(1, whole), messages{"2 2056"});
+  EXPECT_EQ(node.core.last_block, whole);
+  EXPECT_TRUE(node.p2p.dropped.empty());
+  EXPECT_EQ(node.p2p.fail_score, 0u);
+
+  // a peer sends all of them, and they are not the block's
+  b = make_block_with_votes(node.core.known, ++slot);
+  b.pos_body.attestations[1].signatures[0].data[3] ^= 1;
+  EXPECT_EQ(node.sends_block(1, cryptonote::block_to_blob(b)), messages{});
+  EXPECT_EQ(node.p2p.dropped.size(), 1u);
+  EXPECT_EQ(node.core.last_block, whole);
+  // or no signature of the block itself
+  b = make_block_with_votes(node.core.known, ++slot);
+  cryptonote::drop_pos_signatures(b);
+  EXPECT_EQ(node.sends_block(2, cryptonote::block_to_blob(b)), messages{});
+  EXPECT_EQ(node.p2p.dropped.size(), 2u);
+  EXPECT_EQ(node.core.last_block, whole);
+}
+
+// Peers name payments. The node asks at once for those that it does not have, each of them one peer.
+TEST(cryptonote_protocol_handler, payments_are_asked_for_by_their_names)
+{
+  names_test node(2);
+  const std::vector<cryptonote::transaction> txs = make_test_transactions(8);
+  std::vector<crypto::hash> ids;
+  for (const auto& tx : txs)
+    ids.push_back(cryptonote::get_transaction_hash(tx));
+  node.sends_after(0);
+  node.core.in_pool = {txs[0], txs[6]};
+  node.core.in_chain = {txs[1]};
+  node.core.secret = ids[6];        // (a payment of the node's own user that the network does not have yet: nobody may see that it is here)
+
+  const auto asked = [&]() { const auto r = node.message<cryptonote::NOTIFY_REQUEST_TRANSACTIONS>(); return std::set<uint64_t>(r.names.begin(), r.names.end()); };
+  EXPECT_EQ(node.names_payments(1, {ids[0], ids[1], ids[2], ids[3], ids[6]}), messages{"1 2059"});
+  EXPECT_EQ(asked(), names_of({ids[2], ids[3], ids[6]}));
+  EXPECT_EQ(node.names_payments(2, {ids[2], ids[4]}), messages{"2 2059"});
+  EXPECT_EQ(asked(), names_of({ids[4]}));
+  EXPECT_EQ(node.names_payments(2, {ids[1], ids[2], ids[4]}), messages{});
+
+  // what the node passes on it only names, and not to who has named it before
+  node.p2p.sent.clear();
+  node.handler.name_transactions({cryptonote::tx_to_blob(txs[5]), cryptonote::tx_to_blob(txs[3])});
+  EXPECT_EQ(node.sends_after(260), (messages{"1 2058", "2 2058"}));
+  for (size_t i = 0; i < 2; ++i)
+  {
+    const auto names = node.message<cryptonote::NOTIFY_TRANSACTION_NAMES>(i).names;
+    EXPECT_EQ(std::set<uint64_t>(names.begin(), names.end()), names_of(node.p2p.sent[i].to == 1 ? std::vector<crypto::hash>{ids[5]} : std::vector<crypto::hash>{ids[3], ids[5]}));
+  }
+  EXPECT_EQ(node.names_payments(1, {ids[5]}), messages{});
+  EXPECT_TRUE(node.p2p.dropped.empty());
+
+  cryptonote::NOTIFY_TRANSACTION_NAMES::request many{};
+  many.names.resize(4097);
+  EXPECT_EQ(node.sends_on<cryptonote::NOTIFY_TRANSACTION_NAMES>(1, many), messages{});
+  EXPECT_EQ(node.p2p.dropped.size(), 1u);
+}
+
+TEST(cryptonote_protocol_handler, payments_go_to_who_asks_for_them)
+{
+  names_test node(2);
+  const std::vector<cryptonote::transaction> txs = make_test_transactions(4);
+  std::vector<crypto::hash> ids;
+  for (const auto& tx : txs)
+    ids.push_back(cryptonote::get_transaction_hash(tx));
+  node.core.in_pool = {txs[0], txs[2]};
+  node.core.in_chain = {txs[1]};
+  node.core.secret = ids[2];
+  const auto ask = [&](size_t peer, const std::vector<crypto::hash>& of)
+  {
+    cryptonote::NOTIFY_REQUEST_TRANSACTIONS::request request{};
+    for (const crypto::hash& id : of)
+      request.names.push_back(cryptonote::get_tx_name(id));
+    return node.sends_on<cryptonote::NOTIFY_REQUEST_TRANSACTIONS>(peer, request);
+  };
+  // (one that is in a block comes with that, and of a secret one nothing is said)
+  EXPECT_EQ(ask(1, {ids[0], ids[1], ids[2], ids[3], ids[0]}), messages{"1 2002"});
+  EXPECT_EQ(node.message<cryptonote::NOTIFY_NEW_TRANSACTIONS>().txs, std::vector<cryptonote::blobdata>{cryptonote::tx_to_blob(txs[0])});
+  EXPECT_EQ(ask(1, {ids[1], ids[2], ids[3]}), messages{});
+  EXPECT_TRUE(node.p2p.dropped.empty());
+  node.peer(2).m_state = cryptonote::cryptonote_connection_context::state_before_handshake;
+  EXPECT_EQ(ask(2, {ids[0]}), messages{});
+  EXPECT_EQ(node.p2p.dropped.size(), 1u);
+}
+
+// A node that trusts a block asks its peers what that stands on, before it asks for their chain.
+TEST(cryptonote_protocol_handler, a_trusted_block_comes_before_the_chain)
+{
+  enum class answer { nothing, wrong, right };
+  for (const answer comes : {answer::nothing, answer::wrong, answer::right})
+  {
+    SCOPED_TRACE((int)comes);
+    names_test node(2);
+    node.core.wants_history = true;
+    cryptonote::CORE_SYNC_DATA data{};
+    data.current_height = 20;
+    data.top_id.data[0] = 1;
+    ASSERT_TRUE(node.handler.process_payload_sync_data(data, node.peer(1), false));
+    node.p2p.sent.clear();
+    ASSERT_TRUE(node.handler.on_callback(node.peer(1)));
+    EXPECT_EQ(node.sent(), messages{"1 2051"});
+
+    cryptonote::NOTIFY_RESPONSE_HISTORY_PROOF::request response{};
+    if (comes != answer::nothing)
+      response.proof.blocks.push_back("a block");
+    node.core.history_holds = comes == answer::right;
+    const messages next = node.sends_on<cryptonote::NOTIFY_RESPONSE_HISTORY_PROOF>(1, response);
+    EXPECT_EQ(next, comes == answer::right ? messages{"1 2006"} : messages{});
+    EXPECT_EQ(node.p2p.dropped.size(), comes == answer::wrong ? 1u : 0u);
+    EXPECT_EQ(node.p2p.fail_score, comes == answer::wrong ? 5u : 0u);
+    EXPECT_EQ(node.core.wants_history, comes != answer::right);
+    if (comes == answer::nothing)
+    {
+      // It is not asked again at once, when it says what it has: it would close the connection. Another one is
+      EXPECT_EQ(node.peer(1).m_state, cryptonote::cryptonote_connection_context::state_normal);
+      for (const size_t number : {1, 2})
+      {
+        ASSERT_TRUE(node.handler.process_payload_sync_data(data, node.peer(number), false));
+        node.p2p.sent.clear();
+        ASSERT_TRUE(node.handler.on_callback(node.peer(number)));
+        EXPECT_EQ(node.sent(), number == 1 ? messages{} : messages{"2 2051"});
+      }
+      // (what nobody has asked for is not taken)
+      node.sends_on<cryptonote::NOTIFY_RESPONSE_HISTORY_PROOF>(1, response);
+      EXPECT_EQ(node.p2p.dropped.size(), 1u);
+    }
+  }
+}
+
+TEST(cryptonote_protocol_handler, what_a_trusted_block_stands_on_is_shown_once_in_a_while)
+{
+  for (const bool here : {false, true})
+  {
+    names_test node(1);
+    node.core.shows_history = here;
+    cryptonote::NOTIFY_REQUEST_HISTORY_PROOF::request request{};
+    request.block = crypto::rand<crypto::hash>();
+    EXPECT_EQ(node.sends_on<cryptonote::NOTIFY_REQUEST_HISTORY_PROOF>(1, request), messages{"1 2052"});
+    const auto response = node.message<cryptonote::NOTIFY_RESPONSE_HISTORY_PROOF>();
+    ASSERT_EQ(response.proof.blocks.size(), here ? 1u : 0u);
+    if (here)
+    {
+      EXPECT_EQ(response.proof.blocks[0], "what " + epee::string_tools::pod_to_hex(request.block) + " stands on");
+    }
+    EXPECT_TRUE(node.p2p.dropped.empty());
+    EXPECT_EQ(node.sends_on<cryptonote::NOTIFY_REQUEST_HISTORY_PROOF>(1, request), messages{});
+    EXPECT_EQ(node.p2p.dropped.size(), 1u);
+  }
+}
+
+// When no peer has a longer chain the validators go on after two slots, however old the top block is. But not if a peer has one
+// that it cannot give any more as this node needs it: then this node is behind.
+TEST(cryptonote_protocol_handler, a_node_whose_next_blocks_are_gone_is_not_up_to_date)
+{
+  struct node
+  {
+    surplus_blocks_test_core core;
+    surplus_blocks_test_p2p p2p;
+    surplus_blocks_test_handler handler{core, &p2p};
+    cryptonote::cryptonote_connection_context peer;
+    bool may_work;
+    node(bool lacks, bool old): may_work(!lacks || !old)
+    {
+      EXPECT_TRUE(handler.init(boost::program_options::variables_map{}));
+      core.slot_seconds = 1;
+      core.top_is_old = old;
+      set_test_peer(peer, 1, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, 1, 18080));
+      peer.m_state = cryptonote::cryptonote_connection_context::state_synchronizing;
+      peer.m_lacks = lacks ? cryptonote::cryptonote_connection_context::lacks_signatures : cryptonote::cryptonote_connection_context::lacks_nothing;
+      p2p.connections = {&peer};
+    }
+  };
+  std::vector<std::unique_ptr<node>> nodes;
+  for (const bool lacks : {false, true})
+    for (const bool old : {false, true})
+      nodes.emplace_back(new node(lacks, old));
+  for (size_t i = 0; i < 23; ++i)
+  {
+    for (const auto& n : nodes)
+    {
+      EXPECT_FALSE(i < 15 && validators_may_work(n->handler));
+      n->handler.on_idle();
+    }
+    boost::this_thread::sleep_for(boost::chrono::milliseconds(100));
+  }
+  for (size_t i = 0; i < nodes.size(); ++i)
+    EXPECT_EQ(validators_may_work(nodes[i]->handler), nodes[i]->may_work) << i;
+  // the peer has gone, or the blocks have come from another one
+  nodes[3]->peer.m_state = cryptonote::cryptonote_connection_context::state_normal;
+  EXPECT_TRUE(validators_may_work(nodes[3]->handler));
+}
+
+TEST(cryptonote_protocol_handler, peers_that_have_the_next_old_blocks_are_looked_for)
+{
+  struct old_blocks_test_core : target_test_core
+  {
+    uint64_t height = 100 * CRYPTONOTE_PRUNING_STRIPE_SIZE + 5;
+    uint32_t pruning_seed = 0;
+    uint64_t vouched_height = 0;
+    uint64_t get_current_blockchain_height() const { return height; }
+    uint32_t get_pruning_seed() const { return pruning_seed; }
+    uint64_t get_vouched_height() const { return vouched_height; }
+  } core;
+  core.target_height = 1000 * CRYPTONOTE_PRUNING_STRIPE_SIZE;
+  target_test_p2p p2p;
+  cryptonote::t_cryptonote_protocol_handler<old_blocks_test_core> handler{core, &p2p};
+  ASSERT_TRUE(handler.init(boost::program_options::variables_map{}));
+  const auto stripe_at = [](uint64_t height) { return tools::get_pruning_stripe(height, CRYPTONOTE_MAX_BLOCK_NUMBER, CRYPTONOTE_PRUNING_LOG_STRIPES); };
+  const uint32_t stripe = stripe_at(core.height), next_stripe = stripe_at(core.height + CRYPTONOTE_PRUNING_STRIPE_SIZE);
+  ASSERT_NE(stripe, next_stripe);
+
+  cryptonote::cryptonote_connection_context peers[2];
+  const auto set_peers = [&](uint32_t stripe, uint64_t height)
+  {
+    p2p.connections.clear();
+    for (size_t i = 0; i < 2; ++i)
+    {
+      boost::uuids::uuid id{};
+      id.data[0] = i + 1;
+      set_test_address(peers[i], id, MAKE_IPV4_ADDRESS_PORT(203, 0, 113, i + 1, 18080));
+      peers[i].m_state = cryptonote::cryptonote_connection_context::state_synchronizing;
+      peers[i].m_remote_blockchain_height = height;
+      peers[i].m_pos_height = 1;
+      peers[i].m_signatures_height = 0;
+      peers[i].m_proofs_height = stripe ? height : 0;
+      peers[i].m_pruning_seed = stripe ? tools::make_pruning_seed(stripe, CRYPTONOTE_PRUNING_LOG_STRIPES) : 0;
+      p2p.connections.push_back(&peers[i]);
+    }
+  };
+
+  // nobody is connected
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), stripe);
+  // two peers have everything
+  set_peers(0, core.target_height);
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), 0u);
+  // one is not enough, nor are peers by way of a hidden network
+  p2p.connections.pop_back();
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), stripe);
+  set_peers(0, core.target_height);
+  set_test_address(peers[1], peers[1].m_connection_id, net::tor_address::unknown());
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), stripe);
+  // two have the next blocks, but not those of the stripe after them; or the other way round
+  set_peers(stripe, core.target_height);
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), next_stripe);
+  set_peers(next_stripe, core.target_height);
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), stripe);
+  // two have kept everything, but their chains do not go as far as the next block; or end with it
+  set_peers(0, core.height);
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), stripe);
+  set_peers(0, core.height + 1);
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), next_stripe);
+
+  // a trusted block vouches for the next blocks: the first proofs that this node needs are those of the stripe that it keeps
+  core.vouched_height = core.target_height - 1;
+  const uint32_t own_stripe = stripe_at(core.height + 3 * CRYPTONOTE_PRUNING_STRIPE_SIZE);
+  core.pruning_seed = tools::make_pruning_seed(own_stripe, CRYPTONOTE_PRUNING_LOG_STRIPES);
+  p2p.connections.clear();
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), own_stripe);
+  // every node has the newest blocks whole
+  core.height = core.target_height - 1;
+  EXPECT_EQ(handler.get_next_needed_pruning_stripe(), 0u);
+}

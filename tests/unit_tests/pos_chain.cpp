@@ -221,7 +221,7 @@ namespace
       b.nonce = nonce;
       b.pos_slot = slot;
       cryptonote::pos_chain::block_meta meta;
-      if (!chain.make_block_body(parent, slot, keys_of(proposer, c.epoch_at_slot(slot)), deposits, b.pos_proposer_index, b.pos_body, b.pos_state_root, meta, err))
+      if (!chain.make_block_body(parent, slot, keys_of(proposer, c.epoch_at_slot(slot)), deposits, b, meta, err))
         return false;
       // (pos_chain does not look at the miner transaction; the block's id covers it)
       b.miner_tx.set_null();
@@ -240,6 +240,7 @@ namespace
         err = "no one-time key for the slot";
         return false;
       }
+      cryptonote::set_pos_signatures_hash(b);
       b.invalidate_hashes();
       id = cryptonote::get_block_hash(b);
       return put_signature(b, id, validator);
@@ -1596,6 +1597,7 @@ TEST(pos_chain, votes_that_cannot_be_judged_yet_cost_a_node_little)
       b.pos_body.key_announcements.clear();
       b.pos_body.key_announcements.push_back(announcement_of(keys));
       ASSERT_TRUE(keys.get_block_key(START_TIME, 1, b.pos_body.randao_reveal));
+      cryptonote::set_pos_signatures_hash(b);
       b.invalidate_hashes();
       id = cryptonote::get_block_hash(b);
       ASSERT_TRUE(many.chain.sign_block(b, id, keys, b.pos_signature));
@@ -2874,6 +2876,7 @@ TEST(pos_chain, a_block_carries_only_what_holds_on_its_own_chain)
     info.slot = bad.pos_slot;
     info.proposer_index = bad.pos_proposer_index;
     info.parent_root = bad.prev_id;
+    info.history = bad.pos_history;
     info.body = &bad.pos_body;
     ASSERT_TRUE(pos::process_block(after, info, c, false, NULL, sim.err)) << sim.err;
     bad.pos_state_root = pos::state_root_for_block(after);

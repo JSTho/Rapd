@@ -82,10 +82,12 @@ set(unit_tests_sources
   pos_chain.cpp
   pos_tx.cpp
   pos_validator.cpp
+  pruning.cpp
   random.cpp
   recursive_shared_mutex.cpp
   serialization.cpp
   sha256.cpp
+  signature_pack.cpp
   slow_memmem.cpp
   subaddress.cpp
   test_tx_utils.cpp
@@ -104,6 +106,8 @@ set(unit_tests_sources
   tax.cpp
   pos_tax.cpp
   pos_claim.cpp
+  trusted_history.cpp
+  vote_relay.cpp
   output_selection.cpp
   vercmp.cpp
   ringdb.cpp

@@ -169,12 +169,12 @@ namespace
     virtual void block_txn_stop() override { m_db.block_txn_stop(); }
     virtual void block_txn_abort() override { m_db.block_txn_abort(); }
 
-    virtual uint64_t add_block(const block &b, size_t weight, const difficulty_type &difficulty, const uint64_t &coins, const std::vector<transaction> &txs) override
+    virtual uint64_t add_block(const block &b, size_t weight, const difficulty_type &difficulty, const uint64_t &coins, const std::vector<transaction> &txs, const pos::block_signers *signers = NULL) override
     {
       // a write that fails breaks the transaction. But a block is also read for, and that breaks nothing
       write("add_block, a write");
       call("add_block, a read");
-      return m_db.add_block(b, weight, difficulty, coins, txs);
+      return m_db.add_block(b, weight, difficulty, coins, txs, signers);
     }
     virtual void pop_block(block &b, std::vector<transaction> *txs) override { write("pop_block, a write"); call("pop_block, a read"); m_db.pop_block(b, txs); }
     virtual void add_txpool_tx(const crypto::hash &id, const blobdata_ref &blob, const txpool_tx_meta_t &meta) override { write("add_txpool_tx"); m_db.add_txpool_tx(id, blob, meta); }
@@ -189,6 +189,12 @@ namespace
     virtual bool block_exists(const crypto::hash &id, uint64_t *height = NULL) const override { call("block_exists"); return m_db.block_exists(id, height); }
     virtual blobdata get_block_blob(const crypto::hash &id) const override { call("get_block_blob"); return m_db.get_block_blob(id); }
     virtual blobdata get_block_blob_from_height(const uint64_t &height) const override { call("get_block_blob_from_height"); return m_db.get_block_blob_from_height(height); }
+    virtual blobdata get_bare_block_blob_from_height(const uint64_t &height) const override { call("get_bare_block_blob_from_height"); return m_db.get_bare_block_blob_from_height(height); }
+    virtual uint64_t get_pos_signatures_height() const override { call("get_pos_signatures_height"); return m_db.get_pos_signatures_height(); }
+    virtual bool remove_pos_signatures(uint64_t height, uint64_t tree, size_t max_count) override { write("remove_pos_signatures"); return m_db.remove_pos_signatures(height, tree, max_count); }
+    virtual void get_pruning_state(uint32_t &seed, uint64_t &height) const override { call("get_pruning_state"); m_db.get_pruning_state(seed, height); }
+    virtual void set_pruning_state(uint32_t seed, uint64_t height) override { write("set_pruning_state"); m_db.set_pruning_state(seed, height); }
+    virtual uint64_t prune_proofs(uint64_t from, uint64_t to, size_t max_count, const std::function<bool(uint64_t)> &keep) override { write("prune_proofs"); return m_db.prune_proofs(from, to, max_count, keep); }
     virtual block get_block_from_height(const uint64_t &height) const override { call("get_block_from_height"); return m_db.get_block_from_height(height); }
     virtual uint64_t get_block_height(const crypto::hash &id) const override { call("get_block_height"); return m_db.get_block_height(id); }
     virtual block_header get_block_header(const crypto::hash &id) const override { call("get_block_header"); return m_db.get_block_header(id); }
@@ -199,6 +205,7 @@ namespace
     virtual difficulty_type get_block_difficulty(const uint64_t &height) const override { call("get_block_difficulty"); return m_db.get_block_difficulty(height); }
     virtual uint64_t get_block_already_generated_coins(const uint64_t &height) const override { call("get_block_already_generated_coins"); return m_db.get_block_already_generated_coins(height); }
     virtual crypto::hash get_block_hash_from_height(const uint64_t &height) const override { call("get_block_hash_from_height"); return m_db.get_block_hash_from_height(height); }
+    virtual std::vector<crypto::hash> get_hashes_range(const uint64_t &h1, const uint64_t &h2) const override { call("get_hashes_range"); return m_db.get_hashes_range(h1, h2); }
     virtual crypto::hash top_block_hash() const override { call("top_block_hash"); return m_db.top_block_hash(); }
     virtual block get_top_block() const override { call("get_top_block"); return m_db.get_top_block(); }
     virtual bool get_blocks_from(uint64_t start_height, size_t min_block_count, size_t max_block_count, size_t max_tx_count, size_t max_size, std::vector<std::pair<std::pair<blobdata, crypto::hash>, std::vector<std::pair<crypto::hash, blobdata>>>> &blocks, bool pruned, bool get_miner_tx_hash) const override
@@ -903,11 +910,14 @@ namespace
       return pay(m_config.min_activation_balance, get_pos_stake_address(), extra);
     }
 
-    // (the validators are not in the order of m_keys: a block's transactions have an order of their own)
+    // (The validators are not in the order of m_keys: a block's transactions have an order of their own. It never changes, but the
+    // first state is forgotten when a later block is final.)
     const pos::validator_secret_key &secret_of(const pos_chain &p, uint64_t validator) const
     {
       std::string err;
-      const std::shared_ptr<const pos::state> state = p.get_state_at_slot(p.anchor().id, 0, err);
+      std::shared_ptr<const pos::state> state = p.get_state_at_slot(p.anchor().id, 0, err);
+      if (!state && p.fork_choice())
+        state = p.fork_choice()->get_state(p.get_head());
       for (const pos::validator_secret_key &key: m_keys)
         if (state && pos_test::long_term_key(key, m_config)->public_key() == state->validators().at(validator).pubkey)
           return key;
@@ -3183,4 +3193,857 @@ TEST_F(answers, the_history_names_one_block_more)
   }
   for (const crypto::hash &id: {id_of(ours[0]), id_of(ours[1]), crypto::cn_fast_hash("", 0)})
     EXPECT_EQ(history(id), as_usual);
+}
+
+namespace
+{
+  // Another node of the same network, with a database of its own. What it gets from its peers the tests give it.
+  class another_node: public node_with_failing_db
+  {
+  public:
+    using node_with_failing_db::m_core;
+    using node_with_failing_db::m_chain;
+    using node_with_failing_db::m_db;
+    using node_with_failing_db::m_dir;
+    using node_with_failing_db::m_height;
+    using node_with_failing_db::m_pos_is_on;
+    using node_with_failing_db::give;
+    using node_with_failing_db::go_back;
+    using node_with_failing_db::nothing_is_left_open;
+    using node_with_failing_db::pool;
+    using node_with_failing_db::with_each_call_failing;
+
+    // `files`: the directory of a database that it goes on with
+    another_node(const fork_table &forks, const pos::config &rules, std::function<uint64_t()> clock, bool prune, uint64_t kept_signatures, const boost::filesystem::path &files):
+      node_with_failing_db({forks.hard_forks.begin(), forks.hard_forks.end() - 1})
+    {
+      m_chain.set_pos_clock(std::move(clock));
+      m_chain.set_pruning(prune);
+      m_chain.set_kept_signatures(kept_signatures);
+      EXPECT_TRUE(m_chain.set_pos_config(rules));
+      if (!files.empty())
+      {
+        boost::filesystem::create_directories(m_dir.path);
+        boost::filesystem::copy_file(files / "data.mdb", m_dir.path / "data.mdb");
+      }
+      start();
+    }
+
+    // Blocks that the trusted block vouches for, as the download adds them (try_add_next_blocks()).
+    std::string give_vouched(const std::vector<block_complete_entry> &blocks)
+    {
+      std::string bad;
+      m_core.prepare_handle_incoming_blocks(blocks, true);
+      for (const block_complete_entry &entry: blocks)
+      {
+        block b;
+        EXPECT_TRUE(parse_and_validate_block_from_blob(entry.block, b));
+        if (!m_core.vouches_for(b, get_block_hash(b)))
+        {
+          bad = "nobody vouches for a block";
+          break;
+        }
+        block_verification_context bvc{};
+        m_core.handle_vouched_block(entry, bvc);
+        if (bvc.m_node_failed)
+          break;
+        if (bvc.m_verifivation_failed || bvc.m_marked_as_orphaned || bvc.m_missing_txs)
+        {
+          bad = "a block does not hold";
+          break;
+        }
+      }
+      return m_core.cleanup_handle_incoming_blocks() ? bad : "";
+    }
+
+  private:
+    virtual void TestBody() override {}
+  };
+
+  // A block with the validators' keys, the votes of the four slots after it, and a block with all of them. Another node has the
+  // same chain up to the votes, and has heard none.
+  class votes_in_blocks: public db_errors_pos
+  {
+  protected:
+    std::vector<blobdata> m_heard;
+    made m_block;
+    std::unique_ptr<another_node> m_other;
+
+    votes_in_blocks(): db_errors_pos(7, 300, 0, false) {}
+    virtual void SetUp() override
+    {
+      ASSERT_NO_FATAL_FAILURE(db_errors_pos::SetUp());
+      ASSERT_EQ(give({entry(make_block(1, {}))}), "");
+      for (uint64_t slot = 2; slot <= 5; ++slot)
+        m_heard.push_back(vote(slot));
+      ASSERT_TRUE(hear(m_heard));
+      m_block = make_block(6, {});
+      ASSERT_EQ(m_block.b.pos_body.attestations.size(), 4u);
+      m_other.reset(new another_node(m_forks, m_config, nullptr, false, 0, m_dir.path));
+    }
+    void other_hears(const std::vector<blobdata> &votes)
+    {
+      NOTIFY_POS_MESSAGES::request message{}, relay{};
+      message.attestations = votes;
+      EXPECT_TRUE(m_other->m_core.handle_incoming_pos_messages(message, relay));
+      EXPECT_EQ(relay.attestations.size(), votes.size());
+    }
+    // the numbers of the votes of these slots in the block
+    std::vector<uint64_t> numbers(const std::set<uint64_t> &slots) const
+    {
+      std::vector<uint64_t> res;
+      for (uint64_t i = 0; i < m_block.b.pos_body.attestations.size(); ++i)
+        if (slots.count(m_block.b.pos_body.attestations[i].data.slot))
+          res.push_back(i);
+      return res;
+    }
+    // the block as it comes with the signatures of these votes only, and with what the other node has of the others
+    block come(const std::vector<uint64_t> &with, std::vector<uint64_t> &not_here)
+    {
+      blobdata blob;
+      block b;
+      EXPECT_TRUE(block_to_blob_without_vote_signatures(m_block.b, with, blob));
+      EXPECT_TRUE(parse_and_validate_block_from_blob(blob, b));
+      EXPECT_EQ(get_block_hash(b), get_block_hash(m_block.b));
+      not_here = {77};
+      EXPECT_TRUE(m_other->m_core.fill_in_pos_votes(b, not_here));
+      return b;
+    }
+  };
+
+  // A chain of seven epochs. Every validator votes in all of them, so the blocks become final one epoch after the other. Some have
+  // payments. The clock of proof of stake goes on as they are made.
+  class old_blocks: public db_errors_pos
+  {
+  protected:
+    static constexpr uint64_t SLOTS = 56;
+    static constexpr uint64_t KEPT_EPOCHS = 2;
+    static constexpr uint64_t STRIPE_SIZE = 4, TIP_BLOCKS = 6;
+    static constexpr uint32_t STRIPE = 3;
+
+    std::vector<made> m_blocks;     // one in every slot, each with the vote of the slot before
+    made m_beside;                  // one for slot 2, right on top of the block that proof of stake starts from
+    entries m_old;                  // the blocks before proof of stake
+    uint64_t m_anchor = 0;
+    uint64_t m_clock = 0;           // milliseconds since 1970
+
+    old_blocks(): db_errors_pos(SLOTS + 1, 300, SLOTS + 8, false) {}
+
+    virtual void change_rules(pos::config &c) override
+    {
+      tools::set_pruning_sizes(STRIPE_SIZE, TIP_BLOCKS, STRIPE);
+      m_chain.set_pruning(true);
+      // (in slot 0)
+      m_clock = 1000 * (time(NULL) - m_slot * c.seconds_per_slot);
+      m_chain.set_pos_clock([this]() { return m_clock; });
+    }
+    virtual void SetUp() override
+    {
+      ASSERT_NO_FATAL_FAILURE(db_errors_pos::SetUp());
+      m_anchor = m_height - 1;
+      for (uint64_t height = 1; height <= m_anchor; ++height)
+        m_old.push_back(whole_entry(height));
+      const uint64_t genesis_time = m_chain.with_pos([](const pos_chain &p) { return p.anchor().genesis_time; });
+      const auto clock_to = [&](uint64_t slot) { m_clock = 1000 * (genesis_time + slot * m_config.seconds_per_slot + m_config.seconds_per_slot / 2); };
+      clock_to(1);
+      m_beside = make_block(2, {});
+      for (uint64_t slot = 1; slot <= SLOTS; ++slot)
+      {
+        clock_to(slot);
+        std::vector<transaction> txs;
+        for (size_t n = slot % 5 != 2 ? 0 : slot == 12 ? 3 : 1; n > 0; --n)
+          txs.push_back(pay(COIN, m_miner.get_keys().m_account_address, {}, false, 10 * COIN, rct::RangeProofPaddedBulletproof, slot));
+        m_blocks.push_back(make_block(slot, txs));
+        ASSERT_EQ(give({entry(m_blocks.back())}), "");
+        ASSERT_TRUE(hear({vote(slot)}));
+      }
+      clock_to(SLOTS + 1);
+      m_chain.pos_tick();
+      ASSERT_EQ(m_chain.get_current_blockchain_height(), m_anchor + 1 + SLOTS);
+      ASSERT_GE(final_epoch(), 4u);
+    }
+    virtual void TearDown() override { tools::set_pruning_sizes(CRYPTONOTE_PRUNING_STRIPE_SIZE, CRYPTONOTE_PRUNING_TIP_BLOCKS); }
+
+    std::unique_ptr<another_node> make_another_node(bool prune = true, uint64_t kept_signatures = 0, const boost::filesystem::path &files = {})
+    {
+      return std::unique_ptr<another_node>(new another_node(m_forks, m_config, [this]() { return m_clock; }, prune, kept_signatures, files));
+    }
+
+    block_complete_entry whole_entry(uint64_t height) const
+    {
+      block_complete_entry e;
+      e.block = m_db->get_block_blob_from_height(height);
+      for (const crypto::hash &id: m_db->get_block_from_height(height).tx_hashes)
+      {
+        e.txs.emplace_back();
+        EXPECT_TRUE(m_db->get_tx_blob(id, e.txs.back()));
+      }
+      return e;
+    }
+    uint64_t top() const { return m_anchor + m_blocks.size(); }
+    std::vector<crypto::hash> ids(uint64_t from, uint64_t to) const
+    {
+      std::vector<crypto::hash> res;
+      for (uint64_t height = from; height <= to; ++height)
+        res.push_back(get_block_hash(m_blocks[height - m_anchor - 1].b));
+      return res;
+    }
+    crypto::hash id_at(uint64_t height) const { return ids(height, height)[0]; }
+    uint64_t final_epoch() const { return m_chain.with_pos([](const pos_chain &p) { return p.fork_choice()->finalized_checkpoint().epoch; }); }
+    // (there is a block in every slot)
+    uint64_t final_height() const { return m_anchor + m_config.start_slot_at_epoch(final_epoch()); }
+    // from which height on all signatures, and all proofs, are there when a node has removed the old ones
+    uint64_t signatures_from() const { return m_anchor + m_config.start_slot_at_epoch(final_epoch() - KEPT_EPOCHS); }
+    uint64_t proofs_from() const { return std::min(final_height(), top() + 1 - TIP_BLOCKS); }
+    static uint32_t stripe_of(uint64_t height) { return tools::get_pruning_stripe(height, CRYPTONOTE_MAX_BLOCK_NUMBER, CRYPTONOTE_PRUNING_LOG_STRIPES); }
+
+    static void clean_up(Blockchain &chain)
+    {
+      for (size_t n = 0; chain.clean_up_old_blocks(); ++n)
+        ASSERT_LT(n, 1000u);
+    }
+    static CORE_SYNC_DATA kept(const Blockchain &chain)
+    {
+      CORE_SYNC_DATA data{};
+      chain.get_kept_data(data);
+      return data;
+    }
+
+    // What a node answers a peer that asks for these blocks.
+    NOTIFY_RESPONSE_GET_OBJECTS::request answer(cryptonote::core &core, uint64_t from, uint64_t to, bool no_signatures, bool no_proofs) const
+    {
+      NOTIFY_REQUEST_GET_OBJECTS::request request{};
+      NOTIFY_RESPONSE_GET_OBJECTS::request response{};
+      request.blocks = ids(from, to);
+      request.no_signatures = no_signatures;
+      request.no_proofs = no_proofs;
+      cryptonote_connection_context context{};
+      EXPECT_TRUE(core.handle_get_objects(request, response, context));
+      EXPECT_EQ(response.blocks.size() + response.missed_ids.size(), request.blocks.size());
+      return response;
+    }
+    // What a node that keeps this stripe asks for: blocks that it has somebody to vouch for, and only the proofs that it is to keep.
+    std::vector<block_complete_entry> vouched_blocks(uint64_t from, uint64_t to, uint32_t stripe)
+    {
+      std::vector<block_complete_entry> res;
+      for (uint64_t height = from; height <= to; ++height)
+      {
+        const NOTIFY_RESPONSE_GET_OBJECTS::request r = answer(m_core, height, height, true, stripe_of(height) != stripe);
+        EXPECT_EQ(r.blocks.size(), 1u) << height;
+        res.insert(res.end(), r.blocks.begin(), r.blocks.end());
+      }
+      return res;
+    }
+    // A node that has the blocks before proof of stake, and a peer has shown it what the final block stands on
+    std::unique_ptr<another_node> make_trusting_node()
+    {
+      std::unique_ptr<another_node> node = make_another_node(true);
+      node->m_chain.set_trusted_block(id_at(final_height()));
+      EXPECT_EQ(node->give(m_old), "");
+      history_proof proof;
+      std::string err;
+      EXPECT_TRUE(m_chain.get_history_proof(id_at(final_height()), proof));
+      EXPECT_TRUE(node->m_core.take_history_proof(proof, err)) << err;
+      bool other_chain = true;
+      EXPECT_EQ(node->m_core.settle_block_ids(m_anchor + 1, ids(m_anchor + 1, top()), other_chain), m_blocks.size());
+      EXPECT_FALSE(other_chain);
+      node->m_height = m_anchor + 1;
+      node->m_pos_is_on = true;
+      return node;
+    }
+
+    // Whether a database has all blocks of this chain, with their signatures from one height on, and with all proofs from another
+    // one on. Below that height it has those of one stripe (0: none). `or_more`: it may have more than that.
+    void expect_kept(const BlockchainDB &db, uint64_t signatures_from, uint64_t proofs_from, uint32_t stripe, bool or_more = false)
+    {
+      size_t without_proofs = 0;
+      for (uint64_t height = m_anchor + 1; height <= top(); ++height)
+      {
+        SCOPED_TRACE(height);
+        const made &was = m_blocks[height - m_anchor - 1];
+        const blobdata whole = block_to_blob(was.b), bare = block_to_blob_without_pos_signatures(was.b), blob = db.get_block_blob_from_height(height);
+        EXPECT_EQ(db.get_bare_block_blob_from_height(height), bare);
+        EXPECT_TRUE(blob == whole || (height < signatures_from && blob == bare));
+        if (height < signatures_from && !or_more)
+        {
+          EXPECT_EQ(blob, bare);
+        }
+        block b;
+        ASSERT_TRUE(parse_and_validate_block_from_blob(blob, b));
+        EXPECT_EQ(get_block_hash(b), get_block_hash(was.b));
+        for (size_t n = 0; n < was.txs.size(); ++n)
+        {
+          const crypto::hash &id = was.b.tx_hashes[n];
+          const bool proofs = height >= proofs_from || (stripe && stripe_of(height) == stripe);
+          without_proofs += !proofs;
+          blobdata tx, base;
+          const bool found = db.get_tx_blob(id, tx);
+          EXPECT_TRUE(found == proofs || (found && or_more));
+          if (found)
+          {
+            EXPECT_EQ(tx, was.txs[n]);
+          }
+          // the id of a payment follows from what is left and the hash of what is gone
+          transaction t;
+          crypto::hash gone;
+          ASSERT_TRUE(db.get_pruned_tx_blob(id, base));
+          EXPECT_EQ(base, was.txs[n].substr(0, base.size()));
+          ASSERT_TRUE(db.get_prunable_tx_hash(id, gone));
+          ASSERT_TRUE(parse_and_validate_tx_base_from_blob(base, t, true));
+          t.set_prunable_hash(gone);
+          EXPECT_EQ(get_transaction_hash(t), id);
+        }
+      }
+      if (proofs_from > m_anchor + 20)
+      {
+        EXPECT_GT(without_proofs, 3u);
+      }
+    }
+
+    // whether two databases say the same about everything that later blocks and payments depend on
+    static void expect_same(const BlockchainDB &a, const BlockchainDB &b)
+    {
+      ASSERT_EQ(a.height(), b.height());
+      EXPECT_EQ(a.get_tx_count(), b.get_tx_count());
+      std::vector<uint64_t> heights;
+      for (uint64_t height = 0; height < a.height(); ++height)
+      {
+        SCOPED_TRACE(height);
+        heights.push_back(height);
+        ASSERT_EQ(a.get_block_hash_from_height(height), b.get_block_hash_from_height(height));
+        EXPECT_EQ(a.get_bare_block_blob_from_height(height), b.get_bare_block_blob_from_height(height));
+        EXPECT_EQ(a.get_block_weight(height), b.get_block_weight(height));
+        EXPECT_EQ(a.get_block_timestamp(height), b.get_block_timestamp(height));
+        EXPECT_EQ(a.get_block_cumulative_difficulty(height), b.get_block_cumulative_difficulty(height));
+        EXPECT_EQ(a.get_block_already_generated_coins(height), b.get_block_already_generated_coins(height));
+        EXPECT_EQ(a.get_hard_fork_version(height), b.get_hard_fork_version(height));
+        const block bl = a.get_block_from_height(height);
+        std::vector<crypto::hash> txs = bl.tx_hashes;
+        txs.push_back(get_transaction_hash(bl.miner_tx));
+        for (const crypto::hash &id: txs)
+        {
+          uint64_t x = 0, y = 1;
+          ASSERT_TRUE(a.tx_exists(id, x));
+          ASSERT_TRUE(b.tx_exists(id, y));
+          EXPECT_EQ(x, y);
+          EXPECT_EQ(a.get_tx_amount_output_indices(x, 1), b.get_tx_amount_output_indices(y, 1));
+          EXPECT_EQ(a.get_tx_block_height(id), b.get_tx_block_height(id));
+          EXPECT_EQ(a.get_tx_unlock_time(id), b.get_tx_unlock_time(id));
+          transaction s, t;
+          ASSERT_TRUE(a.get_pruned_tx(id, s));
+          ASSERT_TRUE(b.get_pruned_tx(id, t));
+          EXPECT_EQ(get_transaction_prefix_hash(s), get_transaction_prefix_hash(t));
+          for (const txin_v &in: s.vin)
+            if (in.type() == typeid(txin_to_key))
+            {
+              EXPECT_TRUE(a.has_key_image(boost::get<txin_to_key>(in).k_image));
+              EXPECT_TRUE(b.has_key_image(boost::get<txin_to_key>(in).k_image));
+            }
+        }
+      }
+      EXPECT_EQ(a.get_block_cumulative_rct_outputs(heights), b.get_block_cumulative_rct_outputs(heights));
+      ASSERT_EQ(a.get_num_outputs(0), b.get_num_outputs(0));
+      for (uint64_t i = 0; i < a.get_num_outputs(0); ++i)
+      {
+        const output_data_t x = a.get_output_key(0, i, true), y = b.get_output_key(0, i, true);
+        EXPECT_TRUE(x.pubkey == y.pubkey && x.unlock_time == y.unlock_time && x.height == y.height && rct::equalKeys(x.commitment, y.commitment)) << i;
+        EXPECT_EQ(a.get_output_tx_and_index(0, i), b.get_output_tx_and_index(0, i));
+      }
+    }
+    // the validators, their balances and their keys, as the next block finds them
+    static crypto::hash state_of(const Blockchain &chain)
+    {
+      return chain.with_pos([](const pos_chain &p) {
+        std::string err;
+        const std::shared_ptr<const pos::state> s = p.get_state_at_slot(p.get_head(), SLOTS + 2, err);
+        EXPECT_TRUE((bool)s) << err;
+        return s ? pos::hash_object(*s) : crypto::null_hash;
+      });
+    }
+    // one block more, for all of them
+    void add_block(const std::vector<another_node*> &others)
+    {
+      m_blocks.push_back(make_block(m_blocks.size() + 1, {}));
+      EXPECT_EQ(give({entry(m_blocks.back())}), "");
+      for (another_node *node: others)
+        EXPECT_EQ(node->give({entry(m_blocks.back())}), "");
+      EXPECT_EQ(m_chain.get_current_blockchain_height(), top() + 1);
+    }
+  };
+}
+
+// A new block comes without the signatures of the votes in it. A node has most of them already, and knows which ones are missing.
+TEST_F(votes_in_blocks, are_those_that_have_come_one_by_one)
+{
+  const blobdata whole = block_to_blob(m_block.b);
+  bool left_out = true;
+  EXPECT_EQ(count_pos_votes(m_block.b, left_out), 4u);
+  EXPECT_FALSE(left_out);
+  blobdata blob;
+  ASSERT_TRUE(block_to_blob_without_vote_signatures(m_block.b, {}, blob));
+  size_t signatures = 0;
+  for (const pos::attestation &a: m_block.b.pos_body.attestations)
+    signatures += a.signatures[0].data.size();
+  EXPECT_GT(signatures, 4 * 600u);
+  EXPECT_LE(blob.size() + signatures, whole.size());
+
+  // nothing is here yet
+  const std::vector<uint64_t> all{0, 1, 2, 3};
+  std::vector<uint64_t> not_here;
+  block b = come({}, not_here);
+  EXPECT_EQ(not_here, all);
+  EXPECT_EQ(count_pos_votes(b, left_out), 4u);
+  EXPECT_TRUE(left_out);
+  EXPECT_FALSE(are_pos_signatures_the_blocks(b));
+  // some are
+  other_hears({m_heard[3], m_heard[1]});
+  const std::vector<uint64_t> first_and_third = numbers({2, 4});
+  ASSERT_EQ(first_and_third.size(), 2u);
+  b = come({}, not_here);
+  EXPECT_EQ(not_here, first_and_third);
+  count_pos_votes(b, left_out);
+  EXPECT_TRUE(left_out);
+  // those that the node does not have are named also if they come with the block: it does not keep them before it has all
+  b = come({first_and_third[0]}, not_here);
+  EXPECT_EQ(not_here, first_and_third);
+  count_pos_votes(b, left_out);
+  EXPECT_TRUE(left_out);
+  // the peer sends them: it is the same block now
+  b = come(first_and_third, not_here);
+  EXPECT_EQ(not_here, first_and_third);
+  count_pos_votes(b, left_out);
+  EXPECT_FALSE(left_out);
+  EXPECT_TRUE(are_pos_signatures_the_blocks(b));
+  EXPECT_EQ(block_to_blob(b), whole);
+  // all are here
+  other_hears({m_heard[0], m_heard[2]});
+  b = come({}, not_here);
+  EXPECT_TRUE(not_here.empty());
+  EXPECT_EQ(block_to_blob(b), whole);
+  EXPECT_EQ(m_other->give({entry(made{b, {}})}), "");
+  EXPECT_EQ(m_other->m_core.get_tail_id(), get_block_hash(m_block.b));
+}
+
+// Anybody can send a block with any votes in it.
+TEST_F(votes_in_blocks, may_be_of_any_form)
+{
+  other_hears(m_heard);
+  std::vector<uint64_t> not_here;
+  const auto changed = [&](const std::function<void(std::vector<pos::attestation>&)> &change)
+  {
+    block b = m_block.b;
+    change(b.pos_body.attestations);
+    for (pos::attestation &a: b.pos_body.attestations)
+      for (pos::hash_signature &s: a.signatures)
+        s.data.clear();
+    const bool ok = m_other->m_core.fill_in_pos_votes(b, not_here);
+    if (ok)
+    {
+      // what it has found is from votes that are here, each in its place
+      uint64_t number = 0;
+      for (const pos::attestation &a: b.pos_body.attestations)
+        for (const pos::hash_signature &s: a.signatures)
+          EXPECT_EQ(s.data.empty(), std::count(not_here.begin(), not_here.end(), number++) == 1);
+    }
+    return ok;
+  };
+  typedef std::vector<pos::attestation> attestations;
+  EXPECT_TRUE(changed([](attestations&) {}));
+  EXPECT_TRUE(not_here.empty());
+  EXPECT_TRUE(changed([](attestations &a) { a.clear(); }));
+  EXPECT_TRUE(not_here.empty());
+  EXPECT_TRUE(changed([](attestations &a) { std::swap(a[0], a[3]); }));
+  EXPECT_TRUE(not_here.empty());
+  // votes for something else
+  EXPECT_TRUE(changed([](attestations &a) { a[1].data.beacon_block_root.data[0] ^= 1; }));
+  EXPECT_EQ(not_here, std::vector<uint64_t>{1});
+  // more validators than there are seats in a slot here
+  EXPECT_TRUE(changed([](attestations &a) {
+    a[2].aggregation_bits = pos::bitlist(5);
+    a[2].aggregation_bits.set(0);
+    a[2].aggregation_bits.set(4);
+    a[2].signatures.resize(2);
+  }));
+  EXPECT_EQ(not_here, (std::vector<uint64_t>{2, 3}));
+  // as many votes as any block can have, and one more
+  EXPECT_TRUE(changed([this](attestations &a) { a.resize(m_config.max_attestations, a[0]); }));
+  EXPECT_FALSE(changed([this](attestations &a) { a.resize(m_config.max_attestations + 1, a[0]); }));
+  EXPECT_TRUE(changed([this](attestations &a) { a[0].aggregation_bits = pos::bitlist(m_config.seats_per_epoch); a[0].signatures.clear(); }));
+  EXPECT_FALSE(changed([this](attestations &a) { a[0].aggregation_bits = pos::bitlist(m_config.seats_per_epoch + 1); a[0].signatures.clear(); }));
+}
+
+// The signatures of blocks that have been final for some epochs go, and so do the proofs in the payments of old blocks, but for
+// those of one stripe. Nothing else changes, and peers are told what is left.
+TEST_F(old_blocks, lose_their_signatures_and_proofs)
+{
+  const uint32_t seed = tools::make_pruning_seed(STRIPE, CRYPTONOTE_PRUNING_LOG_STRIPES);
+  EXPECT_EQ(kept(m_chain).pos_height, m_anchor + 1);
+  EXPECT_EQ(kept(m_chain).signatures_height, 0u);
+  EXPECT_EQ(kept(m_chain).proofs_height, 0u);
+  EXPECT_EQ(kept(m_chain).pruning_seed, seed);
+  expect_kept(*m_db, 0, 0, 0);
+  const std::unique_ptr<another_node> untouched = make_another_node(true, 0, m_dir.path);
+  expect_same(*m_db, *untouched->m_db);
+
+  // (the signatures stay for two weeks if nothing else was said)
+  clean_up(m_chain);
+  EXPECT_EQ(kept(m_chain).proofs_height, proofs_from());
+  EXPECT_EQ(kept(m_chain).signatures_height, 0u);
+  expect_kept(*m_db, 0, proofs_from(), STRIPE);
+
+  m_chain.set_kept_signatures(KEPT_EPOCHS);
+  clean_up(m_chain);
+  EXPECT_GE(signatures_from(), m_anchor + 16);
+  EXPECT_EQ(kept(m_chain).signatures_height, signatures_from());
+  EXPECT_EQ(kept(m_chain).proofs_height, proofs_from());
+  expect_kept(*m_db, signatures_from(), proofs_from(), STRIPE);
+  expect_same(*m_db, *untouched->m_db);
+  EXPECT_EQ(state_of(m_chain), state_of(untouched->m_chain));
+
+  // what a peer gets
+  std::vector<crypto::hash> pruned;
+  for (uint64_t height = m_anchor + 1; height < proofs_from(); ++height)
+    if (!m_blocks[height - m_anchor - 1].txs.empty() && stripe_of(height) != STRIPE)
+      pruned.push_back(id_at(height));
+  EXPECT_GT(pruned.size(), 3u);
+  EXPECT_EQ(answer(m_core, m_anchor + 1, top(), true, true).missed_ids, std::vector<crypto::hash>());
+  EXPECT_EQ(answer(m_core, m_anchor + 1, top(), false, true).missed_ids, ids(m_anchor + 1, signatures_from() - 1));
+  EXPECT_EQ(answer(m_core, m_anchor + 1, top(), true, false).missed_ids, pruned);
+  for (const bool no_signatures: {false, true})
+    for (const bool no_proofs: {false, true})
+      for (const block_complete_entry &e: answer(m_core, m_anchor + 1, top(), no_signatures, no_proofs).blocks)
+      {
+        block b;
+        ASSERT_TRUE(parse_and_validate_block_from_blob(e.block, b));
+        EXPECT_EQ(has_pos_signatures(b), !no_signatures);
+        EXPECT_EQ(e.txs.size(), b.tx_hashes.size());
+        EXPECT_EQ(e.proofs.size(), no_proofs ? b.tx_hashes.size() : 0);
+      }
+
+  // it goes on from there
+  add_block({untouched.get()});
+  expect_same(*m_db, *untouched->m_db);
+
+  // Blocks can leave the chain all the same. Payments that have lost their proofs cannot go back into the pool.
+  std::set<crypto::hash> whole_ones;
+  for (uint64_t height = m_anchor + 1; height <= top(); ++height)
+    if (height >= proofs_from() || stripe_of(height) == STRIPE)
+      whole_ones.insert(m_blocks[height - m_anchor - 1].b.tx_hashes.begin(), m_blocks[height - m_anchor - 1].b.tx_hashes.end());
+  EXPECT_GT(whole_ones.size(), 2u);
+  EXPECT_LT(whole_ones.size(), 10u);
+  m_chain.pop_blocks(m_blocks.size(), true);
+  ASSERT_EQ(m_chain.get_current_blockchain_height(), m_anchor + 1);
+  EXPECT_EQ(pool(), whole_ones);
+  EXPECT_EQ(kept(m_chain).signatures_height, m_anchor + 1);
+  EXPECT_EQ(kept(m_chain).proofs_height, m_anchor + 1);
+  EXPECT_EQ(give(all_of(m_blocks)), "");
+  EXPECT_TRUE(pool().empty());
+  expect_same(*m_db, *untouched->m_db);
+  expect_kept(*m_db, 0, 0, 0);
+  EXPECT_EQ(kept(m_chain).pruning_seed, seed);
+}
+
+// What the RPC server says about a payment whose proofs are gone: all but them, and their hash, from which its id follows.
+TEST_F(old_blocks, are_read_by_wallets_without_their_proofs)
+{
+  t_cryptonote_protocol_handler<cryptonote::core> protocol(m_core, nullptr, true);
+  nodetool::node_server<t_cryptonote_protocol_handler<cryptonote::core>> p2p(protocol);
+  core_rpc_server rpc(m_core, p2p);
+  clean_up(m_chain);
+  const transaction waiting = pay(COIN, m_miner.get_keys().m_account_address, {}, true, 10 * COIN, rct::RangeProofPaddedBulletproof, SLOTS + 1);
+  take({waiting});
+  // two payments of old blocks with proofs and without them, a miner transaction of an old one, one of a new block, and one that is in no block
+  const auto payment = [&](const std::function<bool(uint64_t)> &in) {
+    for (uint64_t height = m_anchor + 1; height <= top(); ++height)
+      if (!m_blocks[height - m_anchor - 1].txs.empty() && in(height))
+        return std::make_pair(m_blocks[height - m_anchor - 1].b.tx_hashes[0], m_blocks[height - m_anchor - 1].txs[0]);
+    throw std::runtime_error("there is no such payment");
+  };
+  const auto without = payment([&](uint64_t height) { return height < proofs_from() && stripe_of(height) != STRIPE; });
+  const auto of_stripe = payment([&](uint64_t height) { return height < proofs_from() && stripe_of(height) == STRIPE; });
+  const auto newest = payment([&](uint64_t height) { return height >= proofs_from(); });
+  const transaction miner_tx = m_db->get_block_from_height(m_anchor - 1).miner_tx;
+  const std::vector<std::pair<crypto::hash, blobdata>> txs{without, of_stripe, {get_transaction_hash(miner_tx), tx_to_blob(miner_tx)}, newest, {get_transaction_hash(waiting), tx_to_blob(waiting)}};
+  const auto hex = [](const blobdata &b) { return epee::string_tools::buff_to_hex_nodelimer(b); };
+  for (const bool prune: {false, true})
+    for (const bool split: {false, true})
+    {
+      COMMAND_RPC_GET_TRANSACTIONS::request req{};
+      COMMAND_RPC_GET_TRANSACTIONS::response res{};
+      for (const auto &tx: txs)
+        req.txs_hashes.push_back(epee::string_tools::pod_to_hex(tx.first));
+      req.decode_as_json = true;
+      req.prune = prune;
+      req.split = split;
+      ASSERT_TRUE(rpc.on_get_transactions(req, res, nullptr));
+      ASSERT_EQ(res.status, CORE_RPC_STATUS_OK);
+      ASSERT_EQ(res.txs.size(), txs.size());
+      EXPECT_TRUE(res.missed_tx.empty());
+      for (size_t i = 0; i < txs.size(); ++i)
+      {
+        SCOPED_TRACE(testing::Message() << "prune: " << prune << ", split: " << split << ", payment " << i);
+        const auto &e = res.txs[i];
+        const bool whole = i == 2 || (i > 0 && !prune);
+        EXPECT_EQ(e.tx_hash, req.txs_hashes[i]);
+        EXPECT_EQ(e.in_pool, i == 4);
+        // (a miner transaction has no proofs. It is whole without them, but comes in the same form as the others)
+        EXPECT_EQ(e.as_hex.empty(), split || prune || !whole);
+        if (!e.as_hex.empty())
+        {
+          EXPECT_EQ(e.as_hex, hex(txs[i].second));
+          EXPECT_TRUE(e.pruned_as_hex.empty() && e.prunable_as_hex.empty());
+        }
+        else
+        {
+          blobdata base;
+          ASSERT_TRUE(epee::string_tools::parse_hexstr_to_binbuff(e.pruned_as_hex, base));
+          EXPECT_EQ(base, txs[i].second.substr(0, base.size()));
+          EXPECT_EQ(e.prunable_as_hex, whole ? hex(txs[i].second.substr(base.size())) : "");
+          transaction t;
+          ASSERT_TRUE(parse_and_validate_tx_base_from_blob(base, t, true));
+          crypto::hash proofs;
+          ASSERT_TRUE(epee::string_tools::hex_to_pod(e.prunable_hash, proofs));
+          if (i != 2)
+            t.set_prunable_hash(proofs);
+          EXPECT_EQ(get_transaction_hash(t), txs[i].first);
+        }
+        EXPECT_EQ(e.as_json.find("rctsig_prunable") != std::string::npos, whole && i != 2);
+        EXPECT_NE(e.as_json.find("rct_signatures"), std::string::npos);
+      }
+    }
+}
+
+// A node that trusts a final block takes the blocks up to it without their signatures, and without most of the proofs. It gets to
+// the same state as one that has checked everything.
+TEST_F(old_blocks, another_node_takes_them_from_this_one)
+{
+  const uint64_t last = final_height();
+  const crypto::hash trusted = id_at(last);
+  const std::unique_ptr<another_node> whole = make_another_node(false);
+  ASSERT_EQ(whole->give(m_old), "");
+  ASSERT_EQ(whole->give(all_of(m_blocks)), "");
+  expect_same(*m_db, *whole->m_db);
+  EXPECT_EQ(kept(whole->m_chain).pruning_seed, 0u);
+  m_chain.set_kept_signatures(KEPT_EPOCHS);
+  clean_up(m_chain);
+
+  const std::unique_ptr<another_node> node = make_another_node(true);
+  history_proof proof;
+  std::string err;
+  // (only a block that is final is shown)
+  for (const crypto::hash &id: {m_db->get_block_hash_from_height(m_anchor), id_at(last + 1), id_at(top()), crypto::null_hash})
+    EXPECT_FALSE(m_chain.get_history_proof(id, proof));
+  ASSERT_TRUE(m_chain.get_history_proof(trusted, proof));
+  EXPECT_FALSE(node->m_core.take_history_proof(proof, err));
+  node->m_chain.set_trusted_block(trusted);
+  EXPECT_TRUE(node->m_core.wants_history_proof());
+  EXPECT_TRUE(node->m_core.is_before_trusted_block());
+  EXPECT_EQ(node->m_core.get_vouched_height(), 0u);
+  ASSERT_EQ(node->give(m_old), "");
+  // nothing is taken before somebody has shown what the trusted block stands on
+  EXPECT_EQ(node->give({entry(m_blocks[0])}), "");
+  EXPECT_EQ(node->m_chain.get_current_blockchain_height(), m_anchor + 1);
+  history_proof bad = proof;
+  bad.group.data[3] ^= 1;
+  EXPECT_FALSE(node->m_core.take_history_proof(bad, err));
+  ASSERT_TRUE(node->m_core.take_history_proof(proof, err)) << err;
+  EXPECT_FALSE(node->m_core.wants_history_proof());
+  EXPECT_TRUE(node->m_core.is_before_trusted_block());
+  EXPECT_EQ(node->m_core.get_vouched_height(), last);
+  bool other_chain = true;
+  ASSERT_EQ(node->m_core.settle_block_ids(m_anchor + 1, ids(m_anchor + 1, top()), other_chain), SLOTS);
+  EXPECT_FALSE(other_chain);
+  // blocks of other chains are not taken below the trusted one, also with all their signatures
+  EXPECT_EQ(node->give({entry(m_beside)}), "");
+  EXPECT_EQ(node->m_chain.get_current_blockchain_height(), m_anchor + 1);
+
+  // what is not what the blocks name is refused, and after that the right one is taken
+  const std::vector<block_complete_entry> bare = answer(m_core, m_anchor + 1, last, true, true).blocks;
+  ASSERT_EQ(bare.size(), last - m_anchor);
+  size_t n = 0;
+  while (bare.at(n).txs.size() < 2)
+    ++n;
+  ASSERT_EQ(node->give_vouched({bare.begin(), bare.begin() + n}), "");
+  const auto refused = [&](const std::function<void(block_complete_entry&)> &change, const char *what)
+  {
+    block_complete_entry e = bare[n];
+    change(e);
+    EXPECT_EQ(node->give_vouched({e}), "a block does not hold") << what;
+    EXPECT_EQ(node->m_chain.get_current_blockchain_height(), m_anchor + 1 + n) << what;
+    node->nothing_is_left_open();
+  };
+  refused([](block_complete_entry &e) { e.proofs[0].data[0] ^= 1; }, "the hash of other proofs");
+  refused([](block_complete_entry &e) { e.txs.pop_back(); }, "a payment is missing");
+  refused([](block_complete_entry &e) { e.txs.pop_back(); e.proofs.pop_back(); }, "a payment and the hash of its proofs are missing");
+  refused([](block_complete_entry &e) { e.txs.push_back(e.txs[0]); e.proofs.push_back(e.proofs[0]); }, "a payment too many");
+  refused([](block_complete_entry &e) { e.proofs.pop_back(); }, "the hash of proofs is missing");
+  refused([](block_complete_entry &e) { e.proofs.clear(); }, "no hashes of proofs");
+  refused([](block_complete_entry &e) { e.txs.clear(); e.proofs.clear(); }, "no payments");
+  refused([](block_complete_entry &e) { std::swap(e.txs[0], e.txs[1]); }, "payments in another order");
+  refused([](block_complete_entry &e) { std::swap(e.txs[0], e.txs[1]); std::swap(e.proofs[0], e.proofs[1]); }, "payments with their hashes in another order");
+  refused([](block_complete_entry &e) { e.txs[0].back() ^= 1; }, "a changed payment");
+  refused([](block_complete_entry &e) { e.txs[0].clear(); }, "an empty payment");
+  refused([](block_complete_entry &e) { e.txs[0] += '\0'; }, "a payment with something after it");
+  refused([&](block_complete_entry &e) { e.txs[0] = m_blocks[n].txs[0]; }, "a whole payment among those without proofs");
+  {
+    block b;
+    ASSERT_TRUE(parse_and_validate_block_from_blob(bare[n].block, b));
+    ++b.nonce;
+    b.invalidate_hashes();
+    block_complete_entry e = bare[n];
+    e.block = block_to_blob(b);
+    EXPECT_EQ(node->give_vouched({e}), "nobody vouches for a block");
+    EXPECT_EQ(node->give({e}), "");
+    EXPECT_EQ(node->m_chain.get_current_blockchain_height(), m_anchor + 1 + n);
+  }
+  ASSERT_EQ(node->give_vouched(vouched_blocks(m_anchor + 1 + n, last, STRIPE)), "");
+  EXPECT_EQ(node->m_chain.get_current_blockchain_height(), last + 1);
+  EXPECT_TRUE(node->pool().empty());
+  EXPECT_FALSE(node->m_core.is_before_trusted_block());
+  EXPECT_EQ(kept(node->m_chain).signatures_height, last + 1);
+  EXPECT_LE(kept(node->m_chain).proofs_height, last + 1);
+  // the blocks above the trusted one have to be whole
+  EXPECT_EQ(node->give(answer(m_core, last + 1, last + 1, true, false).blocks), "");
+  EXPECT_EQ(node->m_chain.get_current_blockchain_height(), last + 1);
+  EXPECT_EQ(node->give(answer(m_core, last + 1, top(), false, false).blocks), "");
+  expect_same(*m_db, *node->m_db);
+  expect_kept(*node->m_db, last + 1, last + 1, STRIPE);
+  EXPECT_EQ(state_of(m_chain), state_of(node->m_chain));
+  add_block({node.get(), whole.get()});
+  expect_same(*m_db, *node->m_db);
+
+  // it goes on after a restart, and gives to others what it has
+  {
+    const std::unique_ptr<another_node> again = make_another_node(true, 0, node->m_dir.path);
+    expect_same(*m_db, *again->m_db);
+    EXPECT_EQ(state_of(m_chain), state_of(again->m_chain));
+    again->m_chain.set_trusted_block(trusted);
+    EXPECT_FALSE(again->m_core.wants_history_proof());
+    EXPECT_FALSE(again->m_core.is_before_trusted_block());
+    EXPECT_EQ(kept(again->m_chain).signatures_height, last + 1);
+    EXPECT_EQ(answer(again->m_core, m_anchor + 1, top(), true, true).missed_ids, std::vector<crypto::hash>());
+    EXPECT_EQ(answer(again->m_core, m_anchor + 1, top(), false, true).missed_ids, ids(m_anchor + 1, last));
+    EXPECT_TRUE(again->m_chain.get_history_proof(trusted, bad));
+    EXPECT_EQ(bad.blocks, proof.blocks);
+    EXPECT_EQ(bad.count, proof.count);
+    EXPECT_EQ(bad.group, proof.group);
+  }
+
+  // blocks leave its chain and come again: some without their proofs, some whole
+  node->m_chain.pop_blocks(m_blocks.size() - 10, false);
+  ASSERT_EQ(node->m_chain.get_current_blockchain_height(), m_anchor + 11);
+  EXPECT_TRUE(node->m_core.is_before_trusted_block());
+  EXPECT_FALSE(node->m_core.wants_history_proof());
+  const std::set<crypto::hash> left = node->pool();
+  node->m_chain.flush_txes_from_pool({left.begin(), left.end()});
+  ASSERT_EQ(node->m_core.settle_block_ids(m_anchor + 11, ids(m_anchor + 11, top()), other_chain), m_blocks.size() - 10);
+  ASSERT_EQ(node->give_vouched({bare.begin() + 10, bare.begin() + 20}), "");
+  const entries all = all_of(m_blocks);
+  ASSERT_EQ(node->give_vouched({all.begin() + 20, all.begin() + (last - m_anchor)}), "");
+  ASSERT_EQ(node->give({all.begin() + (last - m_anchor), all.end()}), "");
+  expect_same(*m_db, *node->m_db);
+  EXPECT_EQ(kept(node->m_chain).signatures_height, m_anchor + 21);
+  expect_kept(*node->m_db, m_anchor + 21, m_anchor + 21, STRIPE);
+
+  // and it removes what has got old meanwhile
+  node->m_chain.set_kept_signatures(KEPT_EPOCHS);
+  clean_up(node->m_chain);
+  EXPECT_EQ(kept(node->m_chain).signatures_height, signatures_from());
+  EXPECT_EQ(kept(node->m_chain).proofs_height, proofs_from());
+  expect_kept(*node->m_db, signatures_from(), proofs_from(), STRIPE);
+  expect_same(*m_db, *node->m_db);
+}
+
+// The node was on another branch when its operator named a block: the votes in the blocks lead it over, also without their signatures.
+TEST_F(old_blocks, lead_a_node_from_another_branch)
+{
+  m_chain.set_kept_signatures(KEPT_EPOCHS);
+  clean_up(m_chain);
+  const std::unique_ptr<another_node> node = make_another_node(true);
+  ASSERT_EQ(node->give(m_old), "");
+  ASSERT_EQ(node->give({entry(m_beside)}), "");
+  ASSERT_EQ(node->m_core.get_tail_id(), get_block_hash(m_beside.b));
+
+  const uint64_t last = final_height();
+  history_proof proof;
+  std::string err;
+  ASSERT_TRUE(m_chain.get_history_proof(id_at(last), proof));
+  node->m_chain.set_trusted_block(id_at(last));
+  ASSERT_TRUE(node->m_core.take_history_proof(proof, err)) << err;
+  bool other_chain = true;
+  std::vector<crypto::hash> names = ids(m_anchor + 1, top());
+  names[0] = get_block_hash(m_beside.b);
+  EXPECT_EQ(node->m_core.settle_block_ids(m_anchor + 1, names, other_chain), 0u);
+  EXPECT_TRUE(other_chain);
+  ASSERT_EQ(node->m_core.settle_block_ids(m_anchor + 1, ids(m_anchor + 1, top()), other_chain), SLOTS);
+  EXPECT_FALSE(other_chain);
+  ASSERT_EQ(node->give_vouched(vouched_blocks(m_anchor + 1, last, STRIPE)), "");
+  EXPECT_EQ(node->m_core.get_tail_id(), id_at(last));
+  ASSERT_EQ(node->give(answer(m_core, last + 1, top(), false, false).blocks), "");
+  expect_same(*m_db, *node->m_db);
+  expect_kept(*node->m_db, last + 1, last + 1, STRIPE);
+  EXPECT_EQ(state_of(m_chain), state_of(node->m_chain));
+}
+
+// Whatever call of the database fails: nobody is blamed, and the blocks are taken when they come again.
+TEST_F(old_blocks, while_they_are_taken_without_signatures_and_proofs)
+{
+  m_chain.set_kept_signatures(KEPT_EPOCHS);
+  clean_up(m_chain);
+  const std::unique_ptr<another_node> node = make_trusting_node();
+  const std::vector<block_complete_entry> blocks = vouched_blocks(m_anchor + 1, m_anchor + 3, STRIPE);
+  ASSERT_EQ(blocks[1].txs.size(), 1u);
+  ASSERT_EQ(blocks[1].proofs.size(), 1u);
+  node->with_each_call_failing([&]() { return node->give_vouched(blocks); }, [&]() {
+    EXPECT_EQ(node->give_vouched(blocks), "");
+    EXPECT_EQ(node->m_core.get_tail_id(), id_at(m_anchor + 3));
+    EXPECT_TRUE(node->pool().empty());
+    EXPECT_EQ(kept(node->m_chain).signatures_height, m_anchor + 4);
+    node->go_back();
+  });
+  ASSERT_FALSE(HasFailure());
+  ASSERT_EQ(node->give_vouched(vouched_blocks(m_anchor + 1, final_height(), STRIPE)), "");
+  ASSERT_EQ(node->give(answer(m_core, final_height() + 1, top(), false, false).blocks), "");
+  expect_same(*m_db, *node->m_db);
+}
+
+// The same while a node removes what has got old: it goes on with that later, and never says that it has what it has removed.
+TEST_F(old_blocks, while_they_are_cleaned_up)
+{
+  for (const trouble kind: {trouble::one_call, trouble::two_calls, trouble::all_from_then_on})
+  {
+    std::set<std::string> calls;
+    for (size_t number = 1; ; number += kind == trouble::one_call ? 1 : 4)
+    {
+      const std::unique_ptr<another_node> node = make_another_node(true, KEPT_EPOCHS, m_dir.path);
+      node->m_db->fail(kind, number);
+      for (size_t i = 0; i < 5; ++i)
+      {
+        // (the core catches it, and comes again later)
+        try { node->m_chain.clean_up_old_blocks(); }
+        catch (const std::exception&) {}
+      }
+      const std::string failed = node->m_db->failed();
+      node->m_db->fail(trouble::none, 0);
+      SCOPED_TRACE(testing::Message() << (kind == trouble::one_call ? "only" : kind == trouble::two_calls ? "two" : "from then on all") << ", call " << number << ": " << failed);
+      node->nothing_is_left_open();
+      EXPECT_FALSE(node->m_core.state_is_lost());
+      const CORE_SYNC_DATA d = kept(node->m_chain);
+      expect_kept(*node->m_db, d.signatures_height, d.proofs_height, STRIPE, true);
+      // (the program can end now: the next start goes on with it)
+      const std::unique_ptr<another_node> next = make_another_node(true, KEPT_EPOCHS, node->m_dir.path);
+      for (another_node *n: {node.get(), next.get()})
+      {
+        clean_up(n->m_chain);
+        EXPECT_EQ(kept(n->m_chain).signatures_height, signatures_from());
+        EXPECT_EQ(kept(n->m_chain).proofs_height, proofs_from());
+        expect_kept(*n->m_db, signatures_from(), proofs_from(), STRIPE);
+      }
+      if (failed.empty())
+        break;
+      calls.insert(failed);
+      ASSERT_FALSE(HasFailure());
+    }
+    EXPECT_GT(calls.size(), kind == trouble::one_call ? 5u : 0u);
+  }
 }

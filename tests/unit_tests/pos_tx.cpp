@@ -33,19 +33,26 @@
 #include <utility>
 #include <vector>
 
+#include <boost/archive/portable_binary_iarchive.hpp>
+#include <boost/archive/portable_binary_oarchive.hpp>
+#include <rapidjson/document.h>
+#include <rapidjson/writer.h>
 #include "gtest/gtest.h"
 
+#include "byte_stream.h"
 #include "cryptonote_core/pos_tx.h"
 #include "cryptonote_core/pos_validator.h"
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_basic/account.h"
+#include "cryptonote_basic/cryptonote_boost_serialization.h"
 #include "cryptonote_basic/tx_extra.h"
 #include "common/varint.h"
 #include "ringct/rctOps.h"
 #include "pos/pos_state.h"
 #include "pos_test_keys.h"
 #include "pos_test_rules.h"
+#include "serialization/json_object.h"
 #include "string_tools.h"
 
 using namespace cryptonote;
@@ -757,7 +764,10 @@ namespace
     b.pos_slot = 4711;
     b.pos_proposer_index = 300;
     memset(b.pos_state_root.data, 0x77, sizeof(b.pos_state_root.data));
+    b.pos_txs_weight = 3100;
     b.pos_free_weight = UINT64_C(20480123456);
+    memset(h.data, 0x78, sizeof(h.data));
+    b.pos_history.push_back(h);
     memset(b.pos_body.randao_reveal.data, 0x11, sizeof(b.pos_body.randao_reveal.data));
     pos::attestation a;
     a.aggregation_bits = pos::bitlist(10);
@@ -798,6 +808,7 @@ namespace
     as.vote_2.signature = test_signature(900, 0x39);
     b.pos_body.attester_slashings.push_back(as);
     b.pos_signature = test_signature(1020, 0x12);
+    set_pos_signatures_hash(b);
     return b;
   }
 }
@@ -1039,7 +1050,10 @@ TEST(pos_block, blocks_before_proof_of_stake_are_serialized_as_before)
   ASSERT_EQ(parsed.pos_slot, 0u);
   ASSERT_EQ(parsed.pos_proposer_index, 0u);
   ASSERT_TRUE(parsed.pos_state_root == crypto::null_hash);
+  ASSERT_EQ(parsed.pos_txs_weight, 0u);
   ASSERT_EQ(parsed.pos_free_weight, 0u);
+  ASSERT_TRUE(parsed.pos_history.empty());
+  ASSERT_TRUE(parsed.pos_signatures_hash == crypto::null_hash);
   ASSERT_TRUE(parsed.pos_body.attestations.empty());
   ASSERT_TRUE(parsed.pos_body.deposits.empty());
   ASSERT_TRUE(parsed.pos_body.key_announcements.empty());
@@ -1058,7 +1072,8 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   blobdata blob;
   ASSERT_TRUE(block_to_blob(b, blob));
   const block old = make_test_block(HF_VERSION_PROOF_OF_STAKE);
-  ASSERT_GT(blob.size(), block_to_blob(old).size() + 24 + 1020 + 32);
+  const size_t signatures_size = 1020 + 900 + 3 * 1620 + 2 * 1020 + 2 * 900;
+  ASSERT_GT(blob.size(), block_to_blob(old).size() + 24 + signatures_size);
 
   block parsed;
   ASSERT_TRUE(parse_and_validate_block_from_blob(blob, parsed));
@@ -1066,7 +1081,11 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   ASSERT_EQ(parsed.pos_slot, b.pos_slot);
   ASSERT_EQ(parsed.pos_proposer_index, b.pos_proposer_index);
   ASSERT_TRUE(parsed.pos_state_root == b.pos_state_root);
+  ASSERT_EQ(parsed.pos_txs_weight, b.pos_txs_weight);
   ASSERT_EQ(parsed.pos_free_weight, b.pos_free_weight);
+  ASSERT_EQ(parsed.pos_history, b.pos_history);
+  ASSERT_TRUE(parsed.pos_signatures_hash == b.pos_signatures_hash);
+  ASSERT_TRUE(are_pos_signatures_the_blocks(parsed));
   ASSERT_TRUE(parsed.pos_signature == b.pos_signature);
   ASSERT_TRUE(parsed.pos_body.randao_reveal == b.pos_body.randao_reveal);
   ASSERT_EQ(parsed.pos_body.key_announcements.size(), 1u);
@@ -1081,6 +1100,7 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   ASSERT_EQ(parsed.pos_body.proposer_slashings.size(), 1u);
   ASSERT_EQ(parsed.pos_body.attester_slashings.size(), 1u);
   ASSERT_TRUE(pos::hash_object(parsed.pos_body) == pos::hash_object(b.pos_body));
+  ASSERT_TRUE(pos::signatures_hash(parsed.pos_body) == pos::signatures_hash(b.pos_body));
   const crypto::hash id = get_block_hash(b);
   ASSERT_TRUE(get_block_hash(parsed) == id);
   ASSERT_FALSE(id == get_block_hash(old));
@@ -1097,8 +1117,8 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   move_assigned = std::move(assigned);
   ASSERT_EQ(block_to_blob(move_assigned), blob);
 
-  // every field but the proposer's signature is part of the block's id
-  std::vector<block> changed(13, b);
+  // every field but the signatures (and the keys that are signed along with a proof of two votes) is part of the block's id
+  std::vector<block> changed(14, b);
   changed[0].pos_slot += 1;
   changed[1].pos_proposer_index += 1;
   changed[2].pos_state_root.data[0] ^= 1;
@@ -1109,19 +1129,65 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   changed[7].pos_body.attester_slashings[0].validator_index = 9;
   changed[8].pos_free_weight += 1;
   changed[9].pos_body.key_announcements[0].keys.votes.data[3] ^= 1;
-  changed[10].pos_body.attester_slashings[0].vote_2.keys.push_back(b.pos_body.key_announcements[0].keys);
-  changed[11].pos_body.attestations[0].signatures[0].data[899] ^= 1;
-  changed[12].pos_body.key_announcements.push_back(b.pos_body.key_announcements[0]);
+  changed[10].pos_signatures_hash.data[5] ^= 1;
+  changed[11].pos_body.key_announcements.push_back(b.pos_body.key_announcements[0]);
+  changed[12].pos_txs_weight += 1;
+  changed[13].pos_history.clear();
   for (size_t i = 0; i < changed.size(); ++i)
   {
     changed[i].invalidate_hashes();
     ASSERT_FALSE(get_block_hash(changed[i]) == id) << i;
   }
-  block resigned = b;
-  resigned.pos_signature.data[0] ^= 1;
-  resigned.invalidate_hashes();
-  ASSERT_TRUE(get_block_hash(resigned) == id);
-  ASSERT_NE(block_to_blob(resigned), blob);
+  // The id stands for the signatures in the body by their hash, so that they can go without it changing. The proposer signs
+  // the id, and nothing in the block says anything of that signature.
+  std::vector<block> resigned(7, b);
+  resigned[0].pos_signature.data[0] ^= 1;
+  resigned[1].pos_body.attestations[0].signatures[0].data[899] ^= 1;
+  resigned[2].pos_body.key_announcements[0].keys.signature.data[1] ^= 1;
+  resigned[3].pos_body.voluntary_exits[0].signature.data[2] ^= 1;
+  resigned[4].pos_body.proposer_slashings[0].signed_header_2.signature.data[3] ^= 1;
+  resigned[5].pos_body.attester_slashings[0].vote_1.signature.data[4] ^= 1;
+  resigned[6].pos_body.attester_slashings[0].vote_2.keys.push_back(b.pos_body.key_announcements[0].keys);
+  for (size_t i = 0; i < resigned.size(); ++i)
+  {
+    resigned[i].invalidate_hashes();
+    ASSERT_TRUE(get_block_hash(resigned[i]) == id) << i;
+    ASSERT_NE(block_to_blob(resigned[i]), blob) << i;
+    ASSERT_EQ(are_pos_signatures_the_blocks(resigned[i]), i == 0) << i;
+    set_pos_signatures_hash(resigned[i]);
+    ASSERT_TRUE(are_pos_signatures_the_blocks(resigned[i])) << i;
+    resigned[i].invalidate_hashes();
+    ASSERT_EQ(get_block_hash(resigned[i]) == id, i == 0) << i;
+  }
+  // (what a deposit is signed with stays: it is what makes the deposit one)
+  block other_deposit = b;
+  other_deposit.pos_body.deposits[0].signature.data[0] ^= 1;
+  other_deposit.invalidate_hashes();
+  ASSERT_FALSE(get_block_hash(other_deposit) == id);
+
+  // the block without its signatures
+  const blobdata bare_blob = block_to_blob_without_pos_signatures(b);
+  ASSERT_LT(bare_blob.size() + signatures_size - 1620, blob.size());
+  block bare;
+  ASSERT_TRUE(parse_and_validate_block_from_blob(bare_blob, bare));
+  ASSERT_TRUE(has_pos_signatures(b));
+  ASSERT_FALSE(has_pos_signatures(bare));
+  ASSERT_TRUE(get_block_hash(bare) == id);
+  ASSERT_EQ(block_to_blob(bare), bare_blob);
+  ASSERT_EQ(block_to_blob_without_pos_signatures(bare), bare_blob);
+  ASSERT_TRUE(bare.pos_body.attestations[0].signatures.empty());
+  ASSERT_TRUE(bare.pos_body.attestations[0].aggregation_bits == b.pos_body.attestations[0].aggregation_bits);
+  ASSERT_TRUE(bare.pos_body.deposits[0] == b.pos_body.deposits[0]);
+  ASSERT_FALSE(are_pos_signatures_the_blocks(bare));
+  // and it is the whole one up to where they begin (the database puts the two together again, see add_pos_signatures())
+  ASSERT_EQ(bare_blob.back(), '\0');
+  ASSERT_EQ(blob.substr(0, bare_blob.size() - 1), bare_blob.substr(0, bare_blob.size() - 1));
+  // a part of the signatures is no form of a block
+  block partly = b;
+  partly.pos_signature.data.clear();
+  ASSERT_FALSE(has_pos_signatures(partly));
+  ASSERT_TRUE(parse_and_validate_block_from_blob(block_to_blob(partly), parsed));
+  ASSERT_EQ(block_to_blob(parsed), bare_blob);
 
   // a block that ends before its signature, and one with bytes behind it
   ASSERT_FALSE(parse_and_validate_block_from_blob(blob.substr(0, blob.size() - 1), parsed));
@@ -1131,6 +1197,115 @@ TEST(pos_block, proof_of_stake_blocks_carry_their_fields)
   ASSERT_EQ((unsigned char)old_blob[0], HF_VERSION_PROOF_OF_STAKE);
   old_blob[0] = (char)HF_VERSION_ETH_POS;
   ASSERT_FALSE(parse_and_validate_block_from_blob(old_blob, parsed));
+}
+
+// The other forms that blocks are written in, JSON and Boost's archives: with the signatures, and without them
+TEST(pos_block, other_forms_of_a_block_carry_every_field)
+{
+  const block whole = make_test_block(HF_VERSION_ETH_POS);
+  block bare;
+  ASSERT_TRUE(parse_and_validate_block_from_blob(block_to_blob_without_pos_signatures(whole), bare));
+  for (const block *b: {&whole, (const block*)&bare})
+  {
+    const blobdata blob = block_to_blob(*b);
+
+    epee::byte_stream buffer;
+    {
+      rapidjson::Writer<epee::byte_stream> dest{buffer};
+      cryptonote::json::toJsonValue(dest, *b);
+    }
+    rapidjson::Document doc;
+    doc.Parse(reinterpret_cast<const char*>(buffer.data()), buffer.size());
+    ASSERT_FALSE(doc.HasParseError());
+    block from_json;
+    ASSERT_NO_THROW(cryptonote::json::fromJsonValue(doc, from_json));
+    ASSERT_EQ(block_to_blob(from_json), blob);
+    ASSERT_EQ(has_pos_signatures(from_json), has_pos_signatures(*b));
+    // signatures that do not fit the body: none for a block that has its own, and half a byte more
+    for (const char *wrong: {"", "0"})
+    {
+      const std::string signatures = doc["pos_signatures"].GetString();
+      if (b == &bare && !*wrong)
+        continue;
+      rapidjson::Document other;
+      other.CopyFrom(doc, other.GetAllocator());
+      const std::string changed = *wrong ? signatures + wrong : std::string();
+      other["pos_signatures"].SetString(changed.c_str(), changed.size(), other.GetAllocator());
+      block none;
+      ASSERT_ANY_THROW(cryptonote::json::fromJsonValue(other, none));
+    }
+
+    std::stringstream stream;
+    {
+      boost::archive::portable_binary_oarchive out(stream);
+      out << *b;
+    }
+    block from_archive;
+    {
+      boost::archive::portable_binary_iarchive in(stream);
+      in >> from_archive;
+    }
+    ASSERT_EQ(block_to_blob(from_archive), blob);
+  }
+}
+
+// The signatures of a body are written without a word of what they belong to: the body itself says that.
+TEST(pos_block, signatures_are_read_into_their_body_only)
+{
+  const block b = make_test_block(HF_VERSION_ETH_POS);
+  std::string blob;
+  ASSERT_TRUE(pos::signatures_to_blob(b.pos_body, blob));
+  pos::block_body bare = b.pos_body;
+  bare.drop_signatures();
+  // (without them there is nothing to write out)
+  std::string none;
+  ASSERT_FALSE(pos::signatures_to_blob(bare, none));
+  ASSERT_TRUE(pos::signatures_hash(bare) == crypto::null_hash);
+
+  pos::block_body body = bare;
+  ASSERT_TRUE(pos::signatures_from_blob(blob, body));
+  ASSERT_TRUE(pos::signatures_hash(body) == b.pos_signatures_hash);
+  // not a byte more or less
+  body = bare;
+  ASSERT_FALSE(pos::signatures_from_blob(blob + std::string(1, '\0'), body));
+  for (size_t less: {(size_t)1, (size_t)900, blob.size()})
+  {
+    body = bare;
+    ASSERT_FALSE(pos::signatures_from_blob(blob.substr(0, blob.size() - less), body)) << less;
+  }
+  // a body with a voter more or less, or with one more of anything else
+  std::vector<pos::block_body> others(5, bare);
+  others[0].attestations[0].aggregation_bits.set(4);
+  others[1].attestations.clear();
+  others[2].attestations.push_back(others[2].attestations[0]);
+  others[3].voluntary_exits.push_back(others[3].voluntary_exits[0]);
+  others[4].key_announcements.clear();
+  for (size_t i = 0; i < others.size(); ++i)
+    ASSERT_FALSE(pos::signatures_from_blob(blob, others[i])) << i;
+
+  // the keys that a vote of a proof was signed with: nothing, or one announcement
+  pos::block_body proof;
+  proof.attester_slashings.push_back(b.pos_body.attester_slashings[0]);
+  const pos::announced_keys keys = b.pos_body.key_announcements[0].keys;
+  for (size_t n = 0; n < 4; ++n)
+  {
+    pos::hash_signature first = proof.attester_slashings[0].vote_1.signature, second = proof.attester_slashings[0].vote_2.signature;
+    std::string bytes = t_serializable_object_to_blob(first) + std::string(1, (char)n);
+    for (size_t i = 0; i < n; ++i)
+      bytes += t_serializable_object_to_blob(keys);
+    bytes += t_serializable_object_to_blob(second) + std::string(1, '\0');
+    pos::block_body read = proof;
+    read.drop_signatures();
+    ASSERT_EQ(pos::signatures_from_blob(bytes, read), n <= 1) << n;
+    proof.attester_slashings[0].vote_1.keys.assign(n, keys);
+    std::string written;
+    ASSERT_EQ(pos::signatures_to_blob(proof, written), n <= 1) << n;
+    if (n <= 1)
+    {
+      ASSERT_EQ(written, bytes) << n;
+      ASSERT_TRUE(pos::signatures_hash(read) == pos::signatures_hash(proof)) << n;
+    }
+  }
 }
 
 TEST(pos_tx, stake_payment)

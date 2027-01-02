@@ -158,15 +158,60 @@ TEST(block_queue, reserve_does_not_overlap_later_span)
   ASSERT_EQ(bq.reserve_span(1, 100, 36, uuid2(), hashes), std::make_pair(uint64_t{29}, uint64_t{28}));
 }
 
+// Old blocks are asked for in different forms, and not every peer has all of them.
+TEST(block_queue, a_span_has_blocks_of_one_form)
+{
+  cryptonote::block_queue bq;
+  std::vector<crypto::hash> hashes;
+  for (size_t i = 0; i < 20; ++i)
+    hashes.push_back(crypto::rand<crypto::hash>());
+  const boost::posix_time::ptime now = boost::posix_time::microsec_clock::universal_time();
+  const auto form = [](uint64_t height) { return height < 104 || height == 112 ? -1 : height < 108 ? 1 : height < 112 ? 3 : 0; };
+  const auto reserve = [&](const boost::uuids::uuid &connection_id, const std::function<int(uint64_t)> &f) { return bq.reserve_span(100, 119, 5, connection_id, hashes, now, f); };
+  ASSERT_EQ(reserve(uuid1(), form), std::make_pair(uint64_t{104}, uint64_t{4}));
+  ASSERT_EQ(reserve(uuid1(), form), std::make_pair(uint64_t{108}, uint64_t{4}));
+  ASSERT_EQ(reserve(uuid1(), form), std::make_pair(uint64_t{113}, uint64_t{5}));
+  ASSERT_EQ(reserve(uuid1(), form), std::make_pair(uint64_t{118}, uint64_t{2}));
+  ASSERT_EQ(reserve(uuid1(), form), std::make_pair(uint64_t{0}, uint64_t{0}));
+  // what that peer does not have another one can bring
+  ASSERT_EQ(bq.get_next_needed_height(100), 100u);
+  ASSERT_EQ(reserve(uuid2(), nullptr), std::make_pair(uint64_t{100}, uint64_t{4}));
+  ASSERT_EQ(bq.get_next_needed_height(100), 112u);
+  ASSERT_EQ(reserve(uuid2(), nullptr), std::make_pair(uint64_t{112}, uint64_t{1}));
+  ASSERT_EQ(reserve(uuid2(), nullptr), std::make_pair(uint64_t{0}, uint64_t{0}));
+  ASSERT_EQ(bq.get_next_needed_height(100), 120u);
+}
+
+// A peer need not bring all blocks of a span at once: what is missing is asked for again.
+TEST(block_queue, a_span_ends_with_the_blocks_that_have_come)
+{
+  cryptonote::block_queue bq;
+  std::vector<crypto::hash> hashes;
+  for (size_t i = 0; i < 10; ++i)
+    hashes.push_back(crypto::rand<crypto::hash>());
+  ASSERT_EQ(bq.reserve_span(100, 109, 10, uuid1(), hashes), std::make_pair(uint64_t{100}, uint64_t{10}));
+  bq.add_blocks(100, std::vector<cryptonote::block_complete_entry>(4), uuid1(), epee::net_utils::network_address{}, 1.f, 10);
+  for (size_t i = 0; i < hashes.size(); ++i)
+  {
+    ASSERT_EQ(bq.requested(hashes[i]), i < 4) << i;
+    ASSERT_EQ(bq.have_height(hashes[i]), i < 4 ? 100 + i : std::numeric_limits<uint64_t>::max()) << i;
+  }
+  ASSERT_EQ(bq.get_max_block_height(), 103u);
+  ASSERT_EQ(bq.get_next_needed_height(100), 104u);
+  ASSERT_EQ(bq.reserve_span(100, 109, 10, uuid2(), hashes), std::make_pair(uint64_t{104}, uint64_t{6}));
+  ASSERT_TRUE(bq.requested(hashes[9]));
+}
+
 TEST(block_queue, next_block_is_the_first_one_that_is_here)
 {
   cryptonote::block_queue bq;
+  uint64_t start = 0;
   cryptonote::blobdata blob;
   boost::uuids::uuid from{};
-  ASSERT_FALSE(bq.get_next_block(blob, from));
+  ASSERT_FALSE(bq.get_next_block(start, blob, from));
   // asked for, and not here yet
   bq.add_blocks(100, 2, uuid1());
-  ASSERT_FALSE(bq.get_next_block(blob, from));
+  ASSERT_FALSE(bq.get_next_block(start, blob, from));
 
   const auto add = [&bq](uint64_t height, const char *first, const char *second, const boost::uuids::uuid &connection_id)
   {
@@ -176,11 +221,13 @@ TEST(block_queue, next_block_is_the_first_one_that_is_here)
     bq.add_blocks(height, std::move(blocks), connection_id, epee::net_utils::network_address{}, 1.f, 10);
   };
   add(104, "104", "105", uuid1());
-  ASSERT_TRUE(bq.get_next_block(blob, from));
+  ASSERT_TRUE(bq.get_next_block(start, blob, from));
+  ASSERT_EQ(start, 104u);
   ASSERT_EQ(blob, "104");
   ASSERT_EQ(from, uuid1());
   add(102, "102", "103", uuid2());
-  ASSERT_TRUE(bq.get_next_block(blob, from));
+  ASSERT_TRUE(bq.get_next_block(start, blob, from));
+  ASSERT_EQ(start, 102u);
   ASSERT_EQ(blob, "102");
   ASSERT_EQ(from, uuid2());
 
@@ -195,7 +242,7 @@ TEST(block_queue, next_block_is_the_first_one_that_is_here)
   ASSERT_EQ(blocks.size(), 2u);
   ASSERT_EQ(blocks[0].block, blob);
   bq.remove_spans(uuid2(), 102);
-  ASSERT_TRUE(bq.get_next_block(blob, from));
+  ASSERT_TRUE(bq.get_next_block(start, blob, from));
   ASSERT_EQ(blob, "104");
   ASSERT_EQ(from, uuid1());
 }

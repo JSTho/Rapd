@@ -97,12 +97,12 @@ another time is on another network.
 
 | | Mainnet |
 |---|---|
-| Slot (one block at most) | 1 second |
-| Epoch | 32 slots, 32 seconds |
-| A block is final | after about two epochs, about a minute, when at least two thirds of the stake vote |
+| Slot (one block at most) | 3 seconds |
+| Epoch | 32 slots, 96 seconds |
+| A block is final | after about two epochs, three to five minutes, when at least two thirds of the stake vote |
 
-A block has a third of a second to reach the validators of its slot: they vote for the newest
-block that they have then. Where a block takes longer to get across the network, its slot's
+A block has one second to reach the validators of its slot: they vote for the newest block that
+they have then. Where a block takes longer to get across the network, its slot's
 votes go to its parent, and blocks are lost to other branches more often.
 
 A final block can never leave the chain. `get_pos_info` gives the height of the newest final
@@ -116,13 +116,13 @@ as failed, and the payment has to be made again.
 
 As long as less than two thirds of the stake vote, no block becomes final, and a longer and
 longer part of the chain can still change, for example when two halves of the network find
-together again. A wallet follows a change of up to 100 blocks (100 seconds of blocks) by itself.
+together again. A wallet follows a change of up to 100 blocks (five minutes of blocks) by itself.
 If more blocks than that have changed it stops with a message, and `set max-reorg-depth <blocks>`
 in the command line wallet lets it go on.
 
-A node's clock has to be right to within 20 milliseconds, so it needs a clock that is set by NTP
-or the like: a block or a vote is taken up to 41 milliseconds before its slot starts by the clock
-of the node that receives it, so two nodes may differ by 41 milliseconds at most.
+A node's clock has to be right to within 60 milliseconds, so it needs a clock that is set by NTP
+or the like: a block or a vote is taken up to 125 milliseconds before its slot starts by the clock
+of the node that receives it, so two nodes may differ by 125 milliseconds at most.
 
 ## Becoming a validator
 
@@ -175,7 +175,7 @@ trusted daemon.
 3. Wait. A deposit counts once its block is final; the validator then waits for its turn to
    become active (one full stake may join per epoch; more once all stake together is above
    655,360 coins, up to two from 1,310,720 coins on) and starts five epochs later. With no queue this takes about ten epochs,
-   five minutes. While it waits a deposit pays the network tax: what is credited is what an
+   a quarter of an hour. While it waits a deposit pays the network tax: what is credited is what an
    output of that age would be worth. `validator_status [<key_file>]` shows where it
    stands: `deposited`, `pending`, `active`, `exiting`, `exited`, `withdrawn`, with `slashed`
    added where it applies.
@@ -269,7 +269,7 @@ What it does not do:
   cannot get it slashed.
 - A relay node's address is public and can be flooded like any node's. That is what the second
   relay node is for.
-- Every relay node is one more step on a block's way. A block has a third of a second to reach
+- Every relay node is one more step on a block's way. A block has one second to reach
   the other validators (see "Time"), so the relay nodes have to be close to the validator's node
   in the network, and their clocks have to be as exact as any node's.
 - Who watches the network closely can still tell which relay nodes a validator's blocks come
@@ -282,7 +282,7 @@ About every five minutes a node stores the validators' state at a final checkpoi
 after that state. The state has to be the one after a block that the database holds, by the
 block's own state root. Where it is not (another chain, blocks popped from below it, other rules,
 a damaged file) the node says why in its log and reads all proof of stake blocks again, which
-takes about an hour for every year of the chain.
+takes about 20 minutes for every year of the chain.
 
 ## The validators' signatures
 
@@ -305,11 +305,11 @@ All of them are made from the one secret of 32 bytes in its key file.
 - The validator's public key is that of the long-term key (48 bytes). All of them start with the
   digits `0000000c00000007`, which say what kind of key it is, so the messages of nodes and
   wallets name a validator by the digits after those.
-- A period has 1,024 epochs, 9 hours and 6 minutes. While it lasts the node makes the keys of
+- A period has 1,024 epochs, 27 hours and 18 minutes. While it lasts the node makes the keys of
   the next one and announces them: the roots of the two trees, signed with the long-term key. A
   block takes in up to 16 announcements, and from then on the chain's state knows the keys. Each
   validator has a time of its own for it in the first half of the period, and its node says it
-  again every epoch until a block has it. The long-term key has one-time keys for 31 years of
+  again every epoch until a block has it. The long-term key has one-time keys for 95 years of
   announcements.
 - What is signed decides the one-time key that signs it: for a vote it is that of the epoch, for
   a block that of the slot. A signature by another key does not count. So a validator uses a key
@@ -322,8 +322,7 @@ All of them are made from the one secret of 32 bytes in its key file.
   another network, or on a chain that was started anew, uses no one-time key a second time.
 - BLS signatures can be added up to one for many votes. These cannot, so a block holds one for
   every vote, and a vote gets into a block only if it still earns its validator something there.
-  Blocks and votes of five validators take about 0.16 GB a day in a node's database, those of 512
-  validators or more 1.4 GB.
+  A node deletes them once the blocks have been final for two weeks (see "What a node keeps").
 - A node checks the signature of a vote or a block in 0.2 milliseconds.
 
 ## Who votes, and who makes the next block
@@ -352,6 +351,103 @@ All of them are made from the one secret of 32 bytes in its key file.
   block out if it likes the number without it better, as on Ethereum, and that costs it the
   block's reward. Keys that came into the chain less than two epochs before do not count for the
   number. Otherwise one could make many trees and announce the one with the best luck.
+
+## How blocks, votes and payments travel
+
+Nodes tell each other the names of what is new, and send it only to those who ask for it. If they
+sent everything to everybody, each of them would get it from nearly all of its connections.
+
+- **Payments.** A payment's name is the last 8 bytes of its id. A node names a payment that it has
+  taken to its peers within a quarter of a second. A peer that does not have it asks one of those
+  that have named it, and the next one if it does not come within two seconds. So a node gets
+  each payment once. (Payments that go over Tor or I2P still travel whole, as before.)
+- **Votes.** A vote is named by what it says and by its validator; for the votes of many validators
+  that say the same that is a few bytes each. A node that asks for a vote also tells which parts
+  of the validator's tree it knows from earlier votes, and the peer leaves those out: 24 % of
+  each vote.
+- **Blocks.** They must not lose time, so each node asks four of its peers (those that it has
+  connected to come first) to send their new blocks at once. All others only name them, and are
+  asked for the block if it has not come by then. A block comes without its payments and without
+  the signatures of the votes in it, since the nodes have nearly all of these already. What is
+  missing is asked for.
+- Announcements of keys, requests to leave and proofs of offences are rare and travel whole.
+
+On lines that take 100 milliseconds one way, a test network of eight nodes had a new block on all
+of them after about a quarter of a second, and after about one second at most.
+
+## What a node keeps
+
+A node needs the signatures of a block only until it has checked the block. They are most of what
+proof of stake takes on the disk, and the proofs in the payments are most of what those take. So
+a node deletes both after a while. Nothing else is ever deleted: every block keeps all that its
+id is made from, and every payment what its outputs and the spent ones say.
+
+| | kept | then | option |
+|---|---|---|---|
+| Signatures of blocks and of the votes in them | for 12,288 epochs (13 days and 16 hours) after the block has become final | deleted | `--pos-keep-signatures <epochs>`, 0 for ever |
+| Signatures and proofs of payments | for 28,800 blocks (one day) | deleted but for one eighth of the blocks | `--keep-all-proofs` keeps all |
+
+- Blocks from before proof of stake always stay whole.
+- The signatures are not a part of the block's id. The block names a hash of those of its votes
+  and announcements in its header, so nobody can take a vote out of it or put another one in.
+- Which eighth of the proofs a node keeps it draws at random when its database is made: 4,096
+  blocks out of every 32,768. That is Monero's pruning, only that here nodes do it unless they
+  are told otherwise. The nodes together still have all proofs, as long as there are enough of
+  them: with 50 nodes that all delete, one of the eighths is missing with a chance of 1 %, with 20
+  nodes with one of 47 %, and with 10 nearly always.
+- **At least two nodes of a network should run with `--keep-all-proofs --pos-keep-signatures 0`.**
+  What no node keeps is lost for good. Without the proofs nobody can check old payments again, for
+  example if a fault was found in them one day, and a new node has to take them on the word of its
+  trusted block.
+- Each node of a validator's tree of one-time keys is in the database once, whatever the number of
+  signatures whose paths go through it, and the proofs of all payments of a block are one record.
+- `pos_info` in the daemon's console shows what the node has kept. A node can be told to keep more
+  from now on, but it does not fetch what it has deleted.
+- A node tells its peers what it has kept, as they need to know whom to ask. That tells it apart
+  from others, and a hidden service could be matched with the node's public address by it. So over
+  Tor and I2P a node neither says it nor gives out any blocks. A restricted RPC port does not say
+  it either, but who asks such a port for many old blocks can find it out.
+
+What that takes on the disk, measured with the sizes of the main network:
+
+| | the newest take | of that stay |
+|---|---|---|
+| Blocks and votes, 5 validators | 0.05 GB a day | 5 GB a year |
+| Blocks and votes, 512 validators or more | 0.42 GB a day | 6 GB a year |
+| Payments, if all blocks were full (about 90 to 125 a second) | 28 GB a day | 12 to 15 GB a day |
+
+A database of an earlier version is converted when the daemon opens it for the first time. That
+can be stopped at any time and goes on at the next start. Earlier versions cannot open it
+afterwards.
+
+## A new node, or one that was away: the trusted block
+
+A node checks the signatures of every block that it takes. For blocks that became final more than
+two weeks ago hardly any node has them, so a new node cannot check those itself. Checking them
+would not help it much either: validators that have left and have their coins back can sign a
+second history of the past at no cost, and a new node could not tell which of the two is the
+real one. That is so with every proof of stake. Ethereum calls it weak subjectivity, and its nodes
+start from a checkpoint for the same reason.
+
+- So a new node, and one that was away for longer than two weeks, is started with
+  `--trusted-block <id>`: the id of a final block, not older than a day, from somebody whom you
+  trust. Everybody who runs a node can read one off theirs: `pos_info` prints the newest final
+  block, and `get_pos_info` has it as `finalized_root`. Ask more than one person: all must name
+  blocks of the same chain.
+- The node takes up to that block only the blocks that it stands on. The first block of every
+  epoch names one hash over the ids of all blocks before it, so a peer can show what the trusted
+  block stands on with about 330 kB for every year of the chain, and nobody can show anything
+  else. These blocks come without signatures, and their payments without most of the proofs. The
+  node does everything else itself as always: it works out all balances, rewards, penalties and
+  the validators' state, and a block whose numbers are wrong is not taken.
+- From the trusted block on it checks everything, as any node does. It needs all proofs there,
+  which nodes keep for a day: that is why the trusted block should not be older than that.
+- The option is needed once. It does no harm if it stays in the configuration.
+- While the chain is younger than two weeks, or where peers run with `--pos-keep-signatures 0`, a
+  node can do without: it then checks every signature from the start.
+- If no peer has the proofs of the eighth that the node has drawn for itself, it takes those
+  blocks without them after a minute and says so in its log. A node with `--keep-all-proofs`
+  waits for a peer that has them all.
 
 ## What a node takes from other nodes
 
@@ -410,7 +506,7 @@ All of them are made from the one secret of 32 bytes in its key file.
 
 ## Rewards and payouts
 
-- Per epoch a validator can earn `stake x 2 x (seconds per epoch) / 31,557,600`, about 20
+- Per epoch a validator can earn `stake x 2 x (seconds per epoch) / 31,557,600`, about 61
   atomic units for a stake of 10 coins. Of 64 parts, 14 are for a timely vote with the right
   source, 28 for the right target, 14 for the right head, and 8 go to the proposers of the
   blocks that carry the votes. A validator that does all its duties, including its proposals,
@@ -424,14 +520,14 @@ All of them are made from the one secret of 32 bytes in its key file.
   In the command line wallet they arrive in the validator's staking wallet, and `from_staking`
   moves them to the wallet ([STAKING_WALLET.md](STAKING_WALLET.md)).
 - The balance pays the network tax (see "No fees: the network tax"): at the end of every epoch
-  it loses what an output loses in 32 seconds, 1.07 atomic units for 10 coins, against the 20.28
+  it loses what an output loses in 96 seconds, 3.22 atomic units for 10 coins, against the 60.84
   that a validator with that stake earns in the epoch. The tax comes out of the balance before
   rewards are paid out, so the stake stays whole and the payouts are that much smaller: over a
   year a validator that does all its duties is paid out about 1.9 times its stake.
 - Proof of stake blocks carry no block subsidy, and their transactions pay no fees (see "No fees:
   the network tax"). So there is no penalty for a block above the median weight of the last 100
   blocks, which the blocks of the old kind pay out of their subsidy and fees. A block weighs at
-  most twice that median, which counts as at least 300 kB; what it holds is up to the coin-age
+  most twice that median, which counts as at least 900 kB; what it holds is up to the coin-age
   rule (see there).
 - Rewards stop when the coins ever issued reach 9,000,000,000,000 (amounts are 64-bit numbers).
   Stake that triples every year gets there within a few years; what happens then is a decision
@@ -455,8 +551,8 @@ when it is spent, to the mother wallet:
   transaction's outputs other than the tax get `floor(sum of amount x share / 2^64)` of its inputs,
   and its last output, the tax, gets the rest.
 - Coins at stake pay the tax as well. At the end of every epoch the balance of every validator,
-  active or not, keeps `(1 - 0.000000003359)^32` of what it holds, the share that an output
-  keeps in the 32 seconds of an epoch; balances are counted to a fraction of an atomic unit (in
+  active or not, keeps `(1 - 0.000000003359)^96` of what it holds, the share that an output
+  keeps in the 96 seconds of an epoch; balances are counted to a fraction of an atomic unit (in
   units of 1/113,102,438,400 of one), and what is left is rounded down to such a unit. A deposit
   that waits for its turn pays when it is credited: the balance gets what an output would be
   worth after the time from the slot of the deposit's block to the end of the epoch that credits
@@ -534,30 +630,31 @@ when it is spent, to the mother wallet:
 - When blocks are full the coin-age rule decides which payments go first. In a block's order,
   the transaction that ends at a total of `W` bytes of the block's transactions (the miner
   transaction is not counted) needs a claim of at least `ceil(weight x 2^floor((W - F - 1) / S) / 1024)`
-  atomic units if `W` is above `F`; `F` is the free part (20 kB or more, see below) and `S` the
-  step (`claim_step_weight`, 10 kB). Without a claim a block holds `F` bytes of transactions; past
-  it a unit per kilobyte is needed, doubled every 10 kB. A block whose order breaks the rule is
+  atomic units if `W` is above `F`; `F` is the free part (60 kB or more, see below) and `S` the
+  step (`claim_step_weight`, 30 kB). Without a claim a block holds `F` bytes of transactions; past
+  it a unit per kilobyte is needed, doubled every 30 kB. A block whose order breaks the rule is
   invalid. The rule needs no state: it is checked on each block and the one before it.
   - The free part follows use. Every block says in its header (`pos_free_weight`, in millionths of
     a byte) what the free part of the next one is. Of a block whose transactions weigh `w`, with a
-    free part `F`, it is `F + max(0, w - F) / 604800 - (F - 20 kB) / 2419200`, at least 20 kB
-    (`claim_free_weight` of the rules) and at most 300,000 bytes (`claim_max_free_weight`). A
+    free part `F`, it is `F + max(0, w - F) / 201600 - (F - 60 kB) / 806400`, at least 60 kB
+    (`claim_free_weight` of the rules) and at most 900,000 bytes (`claim_max_free_weight`). A
     block that says another number is invalid. The first block of proof of stake says what follows
-    from 20 kB.
+    from 60 kB.
   - The two numbers are the blocks of a week (`free_weight_rise_blocks`) and of four weeks
-    (`free_weight_fall_blocks`). Blocks that hold `w` for a long time bring the free part to 20 kB
-    and four fifths of what `w` has above that, 244 kB for 300 kB. An hour of such blocks moves it
-    by less than 2 kB. When blocks hold less, it loses half of what it has above 20 kB in 19 days.
+    (`free_weight_fall_blocks`). Blocks that hold `w` for a long time bring the free part to 60 kB
+    and four fifths of what `w` has above that, 732 kB for 900 kB. An hour of such blocks moves it
+    by 5 kB. When blocks hold less, it loses half of what it has above 60 kB in 19 days.
   - How full blocks get is up to the claims. Payments of 10 to 100 Rapd that have rested for a day
-    can claim places up to 100 to 130 kB past the free part. So when more people want to pay than
-    fit in, blocks hold 120 to 150 kB at first (50 to 65 payments), 210 to 270 kB after a week of
-    that, and 300 kB after 9 to 16 days.
+    can claim places up to 300 to 400 kB past the free part. So when more people want to pay than
+    fit in, blocks hold 360 to 450 kB at first (150 to 190 payments), 630 to 810 kB after a week of
+    that, and 900 kB after 9 to 16 days.
   - Only transactions with a claim take a block past its free part. So a flood from coins that
     have not rested does not raise it, nor does it keep it from sinking, however long it lasts.
     One from coins that have rested raises it slowly, and the faster it is to rise, the more they
     have to claim.
-  - 300 kB is about 125 payments a second that spend one output each (2.4 kB), or about 90 that
-    spend two (3.2 kB). A node's database then grows by 33 to 41 GB a day. It is the size up to
+  - 900 kB every 3 seconds is about 125 payments a second that spend one output each (2.4 kB), or
+    about 90 that spend two (3.2 kB). A node's database then grows by 28 GB a day, of which 12 to
+    15 GB stay after the day (see "What a node keeps"). For each second that is the size up to
     which Monero's blocks (one every two minutes) are free of a penalty.
   - A proposer goes through its pool, the most claim per byte first, and puts each transaction
     before those taken so far if they all still keep the rule; the block has the least claim per
@@ -570,7 +667,7 @@ when it is spent, to the mother wallet:
   - The wallet asks its node (`get_pos_info` with `claim_weight`) for the least claim with which
     a transaction of that weight gets into the next block, and uses it if its tax covers it.
     Otherwise it refuses and says how long the coins have to rest. A wallet makes no transaction
-    heavier than 20 kB in the proof of stake era, whatever the free part is: it splits a payment
+    heavier than 60 kB in the proof of stake era, whatever the free part is: it splits a payment
     into more transactions instead.
   - A claim is public: it tells that the transaction's tax is at least that amount, and so
     something of its coins' amount and age. The wallet takes its node's advice, so a node that is
@@ -635,22 +732,29 @@ its tax is lost, not kept by the sender.
 ## Leaving
 
 `validator_exit <key_file>` signs and hands in the validator's exit. A validator can leave once
-it has been active for 3,072 epochs (27 hours). It keeps its duties until its exit epoch (five
+it has been active for 1,024 epochs (27 hours). It keeps its duties until its exit epoch (five
 epochs later or more, as one full stake may leave per epoch, up to two as all stake together
-grows), and its balance is paid out to the payout address 3,072 epochs (27 hours) after that.
+grows), and its balance is paid out to the payout address 1,024 epochs (27 hours) after that.
 The balance pays the network tax until it is paid out.
 
 If every validator leaves, no block can be made any more. Where the deposit of a new validator
 is in a block already, the chain stands still until that validator becomes active and goes on
 with its blocks. Where there is none, the chain stops for good.
 
-## Daemon RPC (JSON RPC, version 2.22)
+## Daemon RPC (JSON RPC, version 2.23)
 
 | Method | |
 |---|---|
-| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; the most votes in an epoch (`seats_per_epoch`), the epochs of a period of one-time keys (`epochs_per_key_period`) and how many announcements of them wait for a block (`pooled_key_announcements`); this node's validators (`own_validator_keys`, and with all keys of the current period `own_validator_keys_ready`; both are 0 on a restricted port); of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`); the coin-age rule (`claim_free_weight`, the free part of the next block, between `claim_min_free_weight` and `claim_max_free_weight`, and `claim_step_weight`), and with `claim_weight` in the request the least claim byte with which a transaction of that weight gets into the next block (`claim_advice`: 0 for none, 255 when no claim gets it in) and its amount (`claim_needed`) |
+| `get_pos_info` | whether proof of stake is on and has started, the named start (`start_height`; before it has started also the time of slot 0 and the number of named validators), the rules (with the one deposit amount as `min_deposit_amount` and `max_deposit_amount`, the tax rate, the tax window and the mother wallet's address), the stake address, current slot and epoch, head, justified and final checkpoints, counts of validators and the supply after the head block; the most votes in an epoch (`seats_per_epoch`), the epochs of a period of one-time keys (`epochs_per_key_period`) and how many announcements of them wait for a block (`pooled_key_announcements`); this node's validators (`own_validator_keys`, and with all keys of the current period `own_validator_keys_ready`; both are 0 on a restricted port); of the tax on the coins at stake what waits for the mother wallet (`stake_tax`), what blocks have paid out to it (`stake_tax_paid`) and the amount from which a block pays it out (`min_stake_tax_payout`); what the node has kept (`signatures_height` and `proofs_height`, the heights from which on it has the signatures of all blocks and the proofs of all transactions, 0 if none are missing, and `pruning_stripe`, 1 to 8, the eighth of the older blocks that keep their proofs as well; a restricted port does not say it: there `restricted` is true and the three are 0), and whether the chain has not got to the trusted block yet (`before_trusted_block`); the coin-age rule (`claim_free_weight`, the free part of the next block, between `claim_min_free_weight` and `claim_max_free_weight`, and `claim_step_weight`), and with `claim_weight` in the request the least claim byte with which a transaction of that weight gets into the next block (`claim_advice`: 0 for none, 255 when no claim gets it in) and its amount (`claim_needed`) |
 | `get_pos_validators` | validators by `pubkeys`, by `withdrawal_address`, or by `start_index` and `count`: state, stake, balance, epochs of activation, exit and payout, and whether the chain knows the one-time keys for the current period and the next one (`keys_known`, `next_keys_known`); before proof of stake has started, the validators that the start names |
 | `submit_pos_exit` | hands in a signed exit (`validator_index`, `epoch`, `signature`) |
+
+`pos_info` in the daemon's console prints the most important part of `get_pos_info`.
+
+`get_transactions` gives a transaction whose proofs this node has deleted as `pruned_as_hex`, the
+transaction without them, and `prunable_hash`, their hash; `as_hex` is empty then. With `split` in
+the request every transaction comes in this form, and its proofs as `prunable_as_hex` if they are
+here. The wallets need no old proofs.
 
 For the network tax, `get_outs.bin` gives the slot that each output's age counts from
 (`tax_slot`), and `send_raw_transaction` answers `wrong_tax_kind` for a transaction of the wrong
@@ -697,6 +801,11 @@ A named start, as on a public network, is
 hashes alone, as on a public network, and the start height has to be a multiple of 50.
 `start_height=1` makes a chain that starts with proof of stake.
 
+What nodes delete can be tried with `--pos-keep-signatures <epochs>` and
+`--regtest-pruning <blocks>,<newest blocks>[,<eighth>]`: how many blocks in a row keep their proofs
+or lose them, how many of the newest ones always keep them, and which eighth of the others (1 to 8)
+a new node draws.
+
 Any rule can be set, for example `--regtest-pos deposit_start_height=1,seconds_per_slot=2`, also
 the tax's `tax_rate_per_trillion` (per second, in millionths of a millionth) and
 `tax_window_slots`. A range of deposit amounts, as Ethereum has it, comes with
@@ -717,12 +826,11 @@ which has no such option. `rapidly-blockchain-import` takes `--regtest-pos` like
 - Ethereum's sync committees, execution payloads, blobs, builders, consolidations and requests
   from an execution layer are left out. There is one committee per slot.
 - A node keeps one copy of the validators' state in memory for each block that is not final.
-  With a block a second that is 3,600 copies an hour while no block becomes final, each about
-  7 kB plus 26 bytes per validator: with 5 validators 0.6 GB a day, with 1,000 about 3 GB a day.
+  With a block every 3 seconds that is 1,200 copies an hour while no block becomes final, each about
+  7 kB plus 26 bytes per validator: with 5 validators 0.2 GB a day, with 1,000 about 1 GB a day.
   After an inactivity leak of many days a node can run out of memory.
 - A chain cannot be reorganised to before the block that proof of stake started with.
-- A node keeps every block whole. The signatures of old votes and blocks stay in it, about 500 GB
-  a year with 512 validators or more. Old payments stay as well: Monero's pruning is newer than the
-  code that Rapidly started from.
+- A node that has deleted old signatures or proofs does not fetch them again when it is started
+  with options that would keep them. It needs a new database for that, and peers that have them.
 - An offence in blocks that branch off before a node's final checkpoint is not looked for,
   because such blocks are never taken.

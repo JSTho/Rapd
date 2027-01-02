@@ -29,7 +29,7 @@ as the validator's payout address; this wallet's address does not.
 First a payment moves 10.002905 from this wallet to the staking wallet, so that it holds the
 stake and 0.002905 for what the deposit costs. What is left of that stays in the staking wallet.
 The network tax of the payment is 0.049200
-The deposit is made as soon as the payment's block is final, one to two minutes after it is sent.
+The deposit is made as soon as the payment's block is final, about five minutes after it is sent.
 The validator's stake with this deposit: 10.000000
 Is this okay? [y/N]: y
 Payment to the staking wallet submitted, transaction <87ffa3f0...>
@@ -73,8 +73,8 @@ Still public, as for every validator:
 
 What an observer can still guess:
 
-- **Which payment paid for a deposit.** `stake` makes the deposit as soon as the payment is in a
-  block, so the deposit spends a coin that is a few seconds old, and of the possible coins in its
+- **Which payment paid for a deposit.** `stake` makes the deposit as soon as the payment's block
+  is final, so the deposit spends a coin that is a few minutes old, and of the possible coins in its
   ring the newest is the likely one. That leads to the payment, not to you: the payment's own
   sources are hidden among decoys like those of any payment. To put time between the two, make
   the staking wallet first with `staking new`, pay into it, and stake on another day.

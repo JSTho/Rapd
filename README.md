@@ -7,13 +7,15 @@ Rapidly is a fork of [X-Cash](https://github.com/Xcash-Tech/xcash-tech-core), wh
 [Monero](https://github.com/monero-project/monero), which is a fork of CryptoNote. It keeps Monero's private payments and adds
 its own consensus and its own economics:
 
-- **Proof of stake after Ethereum's design**, with a block every second, blocks that become
-  final in about a minute, and validators that sign with hash-based one-time keys.
+- **Proof of stake after Ethereum's design**, with a block every 3 seconds, blocks that become
+  final in three to five minutes, and validators that sign with hash-based one-time keys.
 - **A fixed reward for staking**: a validator that does its duties earns twice its stake per year.
 - **One stake size**: every validator stakes 10 Rapd, so a stake's amount says nothing about
   who stakes.
 - **No transaction fees.** Instead all coins pay a **network tax** of 10.6 % a year, counted every
   second, to one wallet, the mother wallet. Coins at stake pay it as coins in wallets do.
+- **Little to store and to send.** A node deletes the signatures of old votes and blocks and most
+  proofs of old payments, and nodes send each other only what the other one does not have yet.
 - **A network of its own.** Rapidly keeps the balances of X-Cash's chain up to one block that the
   program names, and uses none of X-Cash's servers, names or signers. Every block after that
   block is a proof of stake block.
@@ -66,7 +68,7 @@ Inherited from Monero, through X-Cash:
   the network tax as well (see "No fees: the network tax").
 - **Coins are spent from final blocks only.** Under proof of stake the wallet shows received
   coins as free to spend, spends them and picks ring members only once their block is final
-  and three epochs old (96 blocks, about a minute and a half): a block that can still be
+  and three epochs old (96 blocks, about five minutes): a block that can still be
   replaced cannot take a payment back, and no ring ends with an output that is seconds old.
   The node itself takes ring members from the block before; the wait is the wallets'.
 - **One-time addresses**: an address never appears on the chain, so nobody but the sender and
@@ -81,8 +83,9 @@ Inherited from Monero, through X-Cash:
 - **Public transactions**, X-Cash's addition: `transfer public ...` makes one payment readable
   by everybody, amount and addresses, for when a payment has to be shown. Payments are private
   unless that is asked for.
-- **Dandelion++** relay and **Tor and I2P** support hide which node a transaction came from
-  ([docs/ANONYMITY_NETWORKS.md](docs/ANONYMITY_NETWORKS.md)).
+- **Tor and I2P** support hides which node a transaction came from
+  ([docs/ANONYMITY_NETWORKS.md](docs/ANONYMITY_NETWORKS.md)). Without them a node tells all its
+  peers about a transaction at once: there is no Dandelion++, which Monero has since 2020.
 
 ## Proof of stake
 
@@ -94,8 +97,8 @@ code is in `src/pos`.
 
 | | |
 |---|---|
-| Block time | 1 second (one slot); 32 slots are an epoch |
-| Finality | a block is final when two epochs in a row have been voted for by two thirds of the stake: about a minute. With more than 512 validators it is two thirds of the stake that was drawn to vote |
+| Block time | 3 seconds (one slot); 32 slots are an epoch |
+| Finality | a block is final when two epochs in a row have been voted for by two thirds of the stake: three to five minutes. With more than 512 validators it is two thirds of the stake that was drawn to vote |
 | Stake | 10 Rapd for every validator, in one deposit. No other amount is a deposit; one wallet can run any number of validators |
 | Forced exit | a validator whose balance falls to 5 Rapd is made to leave and is paid out |
 | Start | at the block that the program names, with the validators that it names (5 or more), each with one stake |
@@ -104,7 +107,7 @@ code is in `src/pos`.
 | Reward | twice the stake per year for a validator that does all its duties, counted to a fraction of the smallest unit so that small stakes earn exactly as much |
 | Payouts | what a balance holds above the stake is paid to the wallet that made the deposit, from 0.05 Rapd on |
 | Votes | at most 512 validators vote in an epoch. Where there are more they are drawn for each epoch, and over time all earn the same as if all voted |
-| Signatures | hash-based one-time keys (LMS, RFC 8554, with SHA-256). A validator's node makes new ones for every 9 hours by itself, from one secret of 32 bytes |
+| Signatures | hash-based one-time keys (LMS, RFC 8554, with SHA-256). A validator's node makes new ones for every 27 hours by itself, from one secret of 32 bytes |
 | Missed votes | cost what the vote would have earned |
 | No finality | if no block becomes final for more than four epochs, validators that do not vote lose stake faster and faster until the others hold two thirds again |
 | Slashing | for two blocks in one slot, two votes in one epoch or a vote that surrounds another: 1/4096 of the stake at once, forced exit, and later three times the share of all stake that was slashed around the same time; the proposer who brings the proof earns 1/4096 |
@@ -118,7 +121,10 @@ What is different from Ethereum on purpose:
 - the draw of the block makers: a block adds the one-time key that it is signed with to the chain's
   random number, where Ethereum adds a BLS signature. The validator has announced its keys hours
   before, so it can choose as little as there;
-- one-second slots, with Ethereum's waiting times kept in hours and days;
+- three-second slots, with Ethereum's waiting times kept in hours and days;
+- the first block of every epoch names all blocks before it, so that a new node can take the
+  history from any peer once it knows one recent block, and the signatures are no part of a block's
+  id, so that they can go when they are not needed any more;
 - the amounts above, and one stake size for all (Ethereum: 32 ETH to start, up to 2,048 ETH
   for one validator);
 - one committee per slot, no sync committees, no execution layer;
@@ -154,7 +160,7 @@ From the start of proof of stake a transaction pays no fee. Instead:
 |---|---|
 | Rate | 0.0000003359 % per second, compounded every second. That is 10.6 % a year before compounding and takes 10.06 % of a balance in a year |
 | Coins in wallets | every output pays when it is spent, for the time since the block that made it; the wallet shows the balance after the tax so far |
-| Coins at stake | every validator's balance pays at the end of every epoch (32 seconds); a deposit pays for the time that it waits to be taken in |
+| Coins at stake | every validator's balance pays at the end of every epoch (96 seconds); a deposit pays for the time that it waits to be taken in |
 | Older coins | outputs made before proof of stake count from its start |
 | Where it goes | to the mother wallet: as the last output of every transaction, and for the stakes as an output of a block once 0.05 Rapd have gathered |
 | The mother wallet | the tax that it receives, and its change, pay no tax when they are spent; its address is part of the program |
@@ -162,7 +168,7 @@ From the start of proof of stake a transaction pays no fee. Instead:
 | Full blocks | when blocks are full, payments whose coins have rested longest go first (the coin-age rule below) |
 
 A validator that does all its duties is still paid out about 1.9 times its stake per year: the
-reward of an epoch on 10 Rapd is 20.28 of the smallest unit, the tax on them 1.07.
+reward of an epoch on 10 Rapd is 60.84 of the smallest unit, the tax on them 3.22.
 
 The network enforces the tax with a ring signature of its own kind (`RCTTypeTax`), in the form of
 Monero's CLSAG with three keys for every ring member: it proves that a transaction's outputs are
@@ -173,30 +179,31 @@ mother wallet's outputs are recognised from their form alone, without a list.
 ### When blocks are full: the coin-age rule
 
 There are no fees to bid with, so the coins' age decides. A part of every block is free for any
-transaction: at first 20 kB, about eight payments a second. Past it a transaction must show that
+transaction: at first 60 kB, about eight payments a second. Past it a transaction must show that
 the tax it pays is at least a certain amount: 0.000001 Rapd per kilobyte of the transaction,
-doubled with every further 10 kB of the block. Its signature proves this without telling the
+doubled with every further 30 kB of the block. Its signature proves this without telling the
 tax: the transaction names a power of two, and its range proof covers the tax less that amount.
 A block puts the transactions that show the least per byte first.
 
 The free part follows use. When blocks hold more than it, which takes coins that have rested, it
 grows; when they do not, it sinks back. It takes about a week to follow upwards and four weeks to
-go back, so an hour of full blocks moves it by less than 2 kB, and a flood of payments whose coins
-have not rested never raises it. With use it can grow to 300 kB, about 125 payments a second.
+go back, so an hour of full blocks moves it by 5 kB, and a flood of payments whose coins
+have not rested never raises it. With use it can grow to 900 kB, about 125 payments a second.
 Every block names the free part of the next one, and every node checks it.
 
 How many payments a block takes past its free part depends on the coins that pay: 10 to 100 Rapd
-that have rested for a day can claim places up to 100 to 130 kB past it. So when more people want
-to pay than fit in, a block holds 50 to 65 payments at first, and about 125 after one to two weeks
-of that. These are payments that spend one output of a wallet (2.4 kB). One that has to combine two
-outputs takes 3.2 kB, so if all did that, a block would hold 38 to 47 at first and about 90 later.
+that have rested for a day can claim places up to 300 to 400 kB past it. So when more people want
+to pay than fit in, a block holds 150 to 190 payments at first, 50 to 65 a second, and about 375
+after one to two weeks of that, 125 a second. These are payments that spend one output of a wallet
+(2.4 kB). One that has to combine two outputs takes 3.2 kB, so if all did that, it would be 38 to 47
+a second at first and about 90 later.
 
 The tax grows with the amount and with the time since the coins last moved, so the coins that
 have rested longest go first, and a sender's rate is tied to what they hold. For example, a
 minimum of 0.0001 Rapd means that 10 Rapd have to rest 50 minutes between payments, and 1,000
 Rapd half a minute. In quiet times nothing changes: nobody needs to show anything. The wallet
 asks its node what a transaction needs, shows it before sending, and when the coins have not
-accrued enough yet, says how long to wait. A transaction weighs at most 20 kB, so a payment
+accrued enough yet, says how long to wait. A transaction weighs at most 60 kB, so a payment
 with many inputs is split into more transactions. The mother wallet's own outputs pay no tax,
 so its transactions use the free part of a block only.
 
@@ -212,7 +219,7 @@ a fifth of the space for each of them, and when blocks are full needs one claim 
 - Wallet RPC: `transfer` with up to 13 `destinations`, `transfer_split` with any number.
 
 Every transaction spends outputs of its own, and the change of one can be spent again when it is
-final, after about a minute and a half. Whoever pays hundreds of people at once therefore keeps
+final, after about five minutes. Whoever pays hundreds of people at once therefore keeps
 the balance in several outputs: one transaction that sends several amounts to an address of their
 own splits it. If there are too few, the wallet says so.
 
@@ -254,6 +261,13 @@ A library for other programs is built from `src/wallet/api`.
   restricted port for the public, and limits on connections and on the size of answers;
 - ZeroMQ RPC and publishing of new blocks and transactions ([docs/ZMQ.md](docs/ZMQ.md));
 - the validator service of proof of stake (`--pos-validator-keys`);
+- **deleting what is not needed any more**: the signatures of blocks and votes two weeks after they
+  have become final, and the signatures and proofs of payments after a day, but for one eighth that
+  every node draws for itself (`--pos-keep-signatures` and `--keep-all-proofs` keep more; see "What
+  a node keeps" in [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md));
+- **names first**: nodes tell each other the names of new payments, votes and blocks, and send
+  them to those who ask;
+- starting from a recent block that its owner trusts (`--trusted-block`);
 - programs to run on a new block or a reorganisation (`--block-notify`, `--reorg-notify`);
 - `--offline`, `--testnet`, `--stagenet`, and `--regtest` for a private test chain.
 
@@ -264,7 +278,7 @@ A library for other programs is built from `src/wallet/api`.
 | `rapidlyd` | the node |
 | `rapidly-wallet-cli` | the command line wallet |
 | `rapidly-wallet-rpc` | the wallet as a JSON RPC service |
-| `rapidly-blockchain-import`, `rapidly-blockchain-export` | read and write a chain as a file |
+| `rapidly-blockchain-import`, `rapidly-blockchain-export` | read and write a chain as a file (the export needs the database of a node that keeps all proofs and signatures) |
 | `rapidly-blockchain-stats`, `-usage`, `-ancestry`, `-depth` | figures about a chain |
 | `rapidly-blockchain-prune-known-spent-data` | removes data of outputs that are known to be spent |
 | `rapidly-gen-ssl-cert` | makes a key and a certificate for RPC over TLS |
@@ -302,6 +316,12 @@ Without them the wallet builds without the swaps.
 ```
 
 Every program lists its options with `--help`; the wallet lists its commands with `help`.
+
+Once a network is older than two weeks, a new node is started with `--trusted-block <id>`: the id
+of a block that has become final within the last day, from somebody whom you trust. The command
+`pos_info` in the console of any running node prints one. A node that was away for longer than two
+weeks needs it as well. "A new node, or one that was away" in
+[docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md) says why.
 
 To try proof of stake, the end of fees and the tax on a private chain on one machine, start
 the node with `--regtest --offline --regtest-pos deposit_start_height=1`. That chain uses small
@@ -381,6 +401,8 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
   signature is not part of their protocols.
 - Under the tax a payment has at most 13 receivers, and must reach a block within 10 minutes.
   With cold signing: make, sign and send within those 10 minutes.
+- Who is connected with many nodes can tell with some certainty which of them a payment came from
+  first, unless that node sends its payments over Tor or I2P (`--tx-proxy`).
 - The owner of the mother wallet sees every tax amount, and so learns of each payment roughly
   its amount times the age of its coins.
 - Anyone can tell the outputs that only the mother wallet can spend (the tax outputs, and what
@@ -390,28 +412,32 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
 - When blocks are full, a sender with many coins can still fill them for longer than one with
   few, at the cost of the tax on them; a payment of a few coins that have just arrived waits
   until they have rested (the wallet says how long). The free part of a block can be filled by
-  anyone for free, 20 kB or, after weeks of heavy use, up to 300 kB.
-- Much use asks more of every node. At 300 kB in every block a node's database grows by 33 to
-  41 GB a day, and a node keeps all of it: Monero's pruning is newer than the code that Rapidly
-  started from. Checking the payments keeps about two cores of a 2.1 GHz server processor busy,
-  and each connection to another node carries up to 0.3 MB a second in each direction. A node
-  sends 8 MB a second at most, enough for about 25 connections then, unless `--limit-rate-up`
-  allows more. More nodes do not share this work: every node checks every payment and stores
-  every block.
-- The votes and blocks of the validators take disk space too: about 0.16 GB a day with five
-  validators, 1.4 GB (about 500 GB a year) with 512 or more.
+  anyone for free, 60 kB or, after weeks of heavy use, up to 900 kB.
+- Much use asks more of every node. At 900 kB in every block a node's database grows by 28 GB a
+  day, of which 12 to 15 GB stay when the day is over; with `--keep-all-proofs` all 28 stay.
+  Checking the payments keeps about two cores of a 2.1 GHz server processor busy, and a node
+  receives and sends about 50 to 60 GB a day then. It sends 8 MB a second at most, unless
+  `--limit-rate-up` allows more. More nodes do not share this work: every node checks every payment
+  and stores every block.
+- The votes and blocks of the validators take disk space too: 0.05 GB a day with five validators,
+  0.42 GB with 512 or more. After two weeks most of it goes, and 5 to 6 GB a year stay.
+- Nodes delete most old signatures and proofs, and what no node keeps is lost: at least two nodes of
+  a network should keep everything (`--keep-all-proofs --pos-keep-signatures 0`). Otherwise nobody
+  could check the old payments again if a fault was found in them one day.
+- A new node has to trust somebody for one block (`--trusted-block`), as on Ethereum. With a wrong
+  one it would follow another chain.
 - A coin-age claim is public: it tells that the payment's tax is at least that amount, and so
   something of its coins' amount and age. The wallet claims what its node advises, so a node
   that is not your own can make it claim more than it needs.
-- A validator's node needs a clock that is right to within 20 milliseconds, and a block has a
-  third of a second to reach the other validators.
+- A validator's node needs a clock that is right to within 60 milliseconds, and a block has one
+  second to reach the other validators.
 - Addresses still start with `XCA`, as X-Cash's do, and the main network's and the test
   network's addresses look alike.
 - The programs do not look for updates and have no DNS checkpoints: both used X-Cash's names.
 - Staking is public: a validator's public key, its payout address and its node's network address.
   Relay nodes hide the last of the three. With the command line wallet the payout address is
   that of the validator's staking wallet, not the wallet's own. Everybody can also work out who
-  makes the next blocks, up to about a minute ahead.
+  makes the next blocks, up to about three minutes ahead.
 - The wallet's swaps between Rapd and Monero are trades on a Haveno network, and no Haveno
   network lists Rapd yet. They were tested against Haveno on a local test network on one
   computer, not on a public one ([docs/SAVINGS.md](docs/SAVINGS.md)).
@@ -437,8 +463,8 @@ build/release/tests/unit_tests/unit_tests --gtest_filter='pos_*:tax*'
 ## Documentation
 
 - [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md): proof of stake, how a network starts, relay
-  nodes in front of a validator, rewards, the network tax, the RPC calls and wallet commands
-  that belong to them
+  nodes in front of a validator, what nodes send each other and what they keep, how a new node
+  starts, rewards, the network tax, the RPC calls and wallet commands that belong to them
 - [docs/STAKING_WALLET.md](docs/STAKING_WALLET.md): the wallet of its own that the command line
   wallet makes for every validator
 - [docs/SAVINGS.md](docs/SAVINGS.md): the wallet's Monero savings account and the swaps between

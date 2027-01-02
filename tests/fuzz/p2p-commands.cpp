@@ -105,7 +105,21 @@ public:
   cryptonote::blockchain_storage &get_blockchain_storage() { throw std::runtime_error("Called invalid member function: please never call get_blockchain_storage on the TESTING class test_core."); }
   bool get_test_drop_download() const {return true;}
   bool get_test_drop_download_height() const {return true;}
-  bool prepare_handle_incoming_blocks(const std::vector<cryptonote::block_complete_entry>  &blocks) { return true; }
+  bool prepare_handle_incoming_blocks(const std::vector<cryptonote::block_complete_entry>  &blocks, bool vouched = false) { return true; }
+  bool handle_vouched_block(const cryptonote::block_complete_entry &entry, cryptonote::block_verification_context &bvc) { return true; }
+  void get_kept_data(cryptonote::CORE_SYNC_DATA &data) const {}
+  uint32_t get_pruning_seed() const { return 0; }
+  uint64_t get_vouched_height() const { return 0; }
+  bool vouches_for(const cryptonote::block &b, const crypto::hash &id) const { return false; }
+  crypto::hash get_trusted_block() const { return crypto::null_hash; }
+  bool is_before_trusted_block() const { return false; }
+  bool wants_history_proof() const { return false; }
+  bool take_history_proof(const cryptonote::history_proof &p, std::string &err) { return false; }
+  bool get_history_proof(const crypto::hash &id, cryptonote::history_proof &p) { return false; }
+  size_t settle_block_ids(uint64_t first, const std::vector<crypto::hash> &ids, bool &other_chain) { other_chain = false; return ids.size(); }
+  const pos::known_paths &get_known_vote_paths() const { static const pos::known_paths none; return none; }
+  bool fill_in_pos_votes(cryptonote::block &b, std::vector<uint64_t> &not_here) const { return true; }
+  std::vector<crypto::hash> find_transactions(uint64_t name) const { return {}; }
   bool cleanup_handle_incoming_blocks(bool force_sync = false) { return true; }
   uint64_t get_target_blockchain_height() const { return 1; }
   size_t get_block_sync_size(uint64_t height, const uint64_t max_average_of_blocksize_in_queue = 0) const { return BLOCKS_SYNCHRONIZING_DEFAULT_COUNT; }
@@ -132,7 +146,7 @@ public:
   bool pos_may_have_started() const { return false; }
   bool pos_may_be_ahead(uint64_t height) const { return false; }
   bool pos_cannot_take(const crypto::hash &id, const crypto::hash &prev_id) const { return false; }
-  bool pos_top_is_recent() const { return false; }
+  bool pos_top_is_recent(uint64_t = 2) const { return false; }
   bool state_is_lost() const { return false; }
   uint64_t pos_seconds_per_slot() const { return 0; }
   crypto::hash get_pos_anchor_id() const { return crypto::null_hash; }

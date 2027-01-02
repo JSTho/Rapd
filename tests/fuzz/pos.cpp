@@ -433,6 +433,7 @@ namespace
       cryptonote::txin_gen in;
       in.height = slot;
       b.miner_tx.vin.push_back(in);
+      cryptonote::set_pos_signatures_hash(b);
       b.invalidate_hashes();
       const crypto::hash id = cryptonote::get_block_hash(b);
       if (!chain.sign_block(b, id, keys, b.pos_signature))
@@ -460,7 +461,7 @@ namespace
         return NOT_DONE;
       cryptonote::block b;
       cryptonote::pos_chain::block_meta meta;
-      if (!chain.make_block_body(parent, slot, *keys, deposits, b.pos_proposer_index, b.pos_body, b.pos_state_root, meta, err))
+      if (!chain.make_block_body(parent, slot, *keys, deposits, b, meta, err))
         return NOT_DONE;
       const crypto::hash id = finish_block(b, parent, slot, *keys);
       if (made)
@@ -504,6 +505,7 @@ namespace
       info.slot = slot;
       info.proposer_index = pos::get_beacon_proposer_index(*s, c);
       info.parent_root = parent;
+      info.history = b.pos_history = pos::get_block_history(*s, c);
       info.body = &body;
       // a chain that does not know what the block is signed with gets to know it from the block
       const pos::registered_keys *known = pos::get_registered_keys(*s, info.proposer_index, s->current_epoch(c), c);

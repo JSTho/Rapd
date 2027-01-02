@@ -27,9 +27,13 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <lmdb.h>
+#include <map>
+#include <memory>
 #include <boost/algorithm/string.hpp>
 #include <boost/range/adaptor/transformed.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/thread/lock_guard.hpp>
+#include <boost/thread/mutex.hpp>
 #include "common/util.h"
 #include "crypto/hash-ops.h"
 #include "misc_log_ex.h"
@@ -198,6 +202,77 @@ static size_t get_ring_data_size(size_t n_entries)
 namespace tools
 {
 
+// A database that wallets of this process have open. LMDB does not allow a process to have one open twice: the lock on its
+// lock file belongs to the process, and closing one of the two gives up the lock of the other as well. The next program that
+// opens the database then takes itself for the only one and makes the locks inside anew, while somebody here may be writing.
+// That ended wallets with a crash, and a lock that nobody gives back any more, so that all other wallets stood still. A process can
+// well have two wallets open: the wallet RPC server does for a moment whenever it changes from one to another. So all
+// that use the same database share it.
+struct ringdb::environment
+{
+  std::string path;
+  size_t users;
+  MDB_env *env;
+  // One at a time: the size of the map may change only while nobody in this process reads or writes. (Every access is a
+  // write transaction, so nobody waits longer than before.)
+  boost::mutex mutex;
+};
+
+namespace
+{
+  boost::mutex environments_mutex;
+
+  // (made when it is needed first, so that it outlives every ring database)
+  template<typename T> std::map<std::string, std::unique_ptr<T>> &environments()
+  {
+    static std::map<std::string, std::unique_ptr<T>> all;
+    return all;
+  }
+}
+
+ringdb::environment *ringdb::take_environment(const std::string &path)
+{
+  boost::system::error_code ec;
+  const boost::filesystem::path canonical = boost::filesystem::canonical(path, ec);
+  const std::string name = ec ? path : canonical.string();
+
+  // (opened and closed under this lock, so that the two never overlap)
+  const boost::lock_guard<boost::mutex> lock(environments_mutex);
+  std::unique_ptr<environment> &e = environments<environment>()[name];
+  if (!e)
+  {
+    std::unique_ptr<environment> opened(new environment());
+    opened->path = name;
+    opened->users = 0;
+    int dbr = mdb_env_create(&opened->env);
+    if (dbr)
+      environments<environment>().erase(name);
+    THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to create LMDB environment: " + std::string(mdb_strerror(dbr)));
+    // one for each network whose wallets use this database at a time
+    dbr = mdb_env_set_maxdbs(opened->env, 16);
+    if (!dbr)
+      dbr = mdb_env_open(opened->env, path.c_str(), 0, 0664);
+    if (dbr)
+    {
+      mdb_env_close(opened->env);
+      environments<environment>().erase(name);
+    }
+    THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to open rings database file '" + path + "': " + std::string(mdb_strerror(dbr)));
+    e = std::move(opened);
+  }
+  ++e->users;
+  return e.get();
+}
+
+void ringdb::leave_environment(environment *e)
+{
+  const boost::lock_guard<boost::mutex> lock(environments_mutex);
+  if (--e->users)
+    return;
+  mdb_env_close(e->env);
+  environments<environment>().erase(std::string(e->path));
+}
+
 ringdb::ringdb(std::string filename, const std::string &genesis):
   filename(filename),
   env(NULL)
@@ -207,17 +282,12 @@ ringdb::ringdb(std::string filename, const std::string &genesis):
   int dbr;
 
   tools::create_directories_if_necessary(filename);
+  env = take_environment(get_rings_filename(filename));
+  bool opened = false;
+  const epee::scope_guard env_dtor([&](){if (!opened) close();});
 
-  dbr = mdb_env_create(&env);
-  THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to create LMDB environment: " + std::string(mdb_strerror(dbr)));
-  dbr = mdb_env_set_maxdbs(env, 2);
-  THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to set max env dbs: " + std::string(mdb_strerror(dbr)));
-  const std::string actual_filename = get_rings_filename(filename); 
-  dbr = mdb_env_open(env, actual_filename.c_str(), 0, 0664);
-  THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to open rings database file '"
-      + actual_filename + "': " + std::string(mdb_strerror(dbr)));
-
-  dbr = mdb_txn_begin(env, NULL, 0, &txn);
+  const boost::lock_guard<boost::mutex> lock(env->mutex);
+  dbr = mdb_txn_begin(env->env, NULL, 0, &txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to create LMDB transaction: " + std::string(mdb_strerror(dbr)));
   const epee::scope_guard txn_dtor([&](){if (tx_active) mdb_txn_abort(txn);});
   tx_active = true;
@@ -226,9 +296,10 @@ ringdb::ringdb(std::string filename, const std::string &genesis):
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to open LMDB dbi: " + std::string(mdb_strerror(dbr)));
   mdb_set_compare(txn, dbi_rings, compare_hash32);
 
+  tx_active = false; // (a commit ends the transaction, also if it fails)
   dbr = mdb_txn_commit(txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to commit txn creating/opening database: " + std::string(mdb_strerror(dbr)));
-  tx_active = false;
+  opened = true;
 }
 
 ringdb::~ringdb()
@@ -238,12 +309,10 @@ ringdb::~ringdb()
 
 void ringdb::close()
 {
+  // (the table is closed with the database: others here may use it)
   if (env)
-  {
-    mdb_dbi_close(env, dbi_rings);
-    mdb_env_close(env);
-    env = NULL;
-  }
+    leave_environment(env);
+  env = NULL;
 }
 
 bool ringdb::add_rings(const crypto::chacha_key &chacha_key, const cryptonote::transaction_prefix &tx)
@@ -252,9 +321,10 @@ bool ringdb::add_rings(const crypto::chacha_key &chacha_key, const cryptonote::t
   int dbr;
   bool tx_active = false;
 
-  dbr = resize_env(env, filename.c_str(), get_ring_data_size(tx.vin.size()));
+  const boost::lock_guard<boost::mutex> lock(env->mutex);
+  dbr = resize_env(env->env, filename.c_str(), get_ring_data_size(tx.vin.size()));
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to set env map size");
-  dbr = mdb_txn_begin(env, NULL, 0, &txn);
+  dbr = mdb_txn_begin(env->env, NULL, 0, &txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to create LMDB transaction: " + std::string(mdb_strerror(dbr)));
   const epee::scope_guard txn_dtor([&](){if (tx_active) mdb_txn_abort(txn);});
   tx_active = true;
@@ -271,9 +341,9 @@ bool ringdb::add_rings(const crypto::chacha_key &chacha_key, const cryptonote::t
     store_relative_ring(txn, dbi_rings, txin.k_image, txin.key_offsets, chacha_key);
   }
 
+  tx_active = false;
   dbr = mdb_txn_commit(txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to commit txn adding ring to database: " + std::string(mdb_strerror(dbr)));
-  tx_active = false;
   return true;
 }
 
@@ -283,9 +353,10 @@ bool ringdb::remove_rings(const crypto::chacha_key &chacha_key, const std::vecto
   int dbr;
   bool tx_active = false;
 
-  dbr = resize_env(env, filename.c_str(), 0);
+  const boost::lock_guard<boost::mutex> lock(env->mutex);
+  dbr = resize_env(env->env, filename.c_str(), 0);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to set env map size");
-  dbr = mdb_txn_begin(env, NULL, 0, &txn);
+  dbr = mdb_txn_begin(env->env, NULL, 0, &txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to create LMDB transaction: " + std::string(mdb_strerror(dbr)));
   const epee::scope_guard txn_dtor([&](){if (tx_active) mdb_txn_abort(txn);});
   tx_active = true;
@@ -308,9 +379,9 @@ bool ringdb::remove_rings(const crypto::chacha_key &chacha_key, const std::vecto
     THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to remove ring to database: " + std::string(mdb_strerror(dbr)));
   }
 
+  tx_active = false;
   dbr = mdb_txn_commit(txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to commit txn removing ring to database: " + std::string(mdb_strerror(dbr)));
-  tx_active = false;
   return true;
 }
 
@@ -340,9 +411,10 @@ bool ringdb::get_rings(const crypto::chacha_key &chacha_key, const std::vector<c
   all_outs.clear();
   all_outs.reserve(key_images.size());
 
-  dbr = resize_env(env, filename.c_str(), 0);
+  const boost::lock_guard<boost::mutex> lock(env->mutex);
+  dbr = resize_env(env->env, filename.c_str(), 0);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to set env map size: " + std::string(mdb_strerror(dbr)));
-  dbr = mdb_txn_begin(env, NULL, 0, &txn);
+  dbr = mdb_txn_begin(env->env, NULL, 0, &txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to create LMDB transaction: " + std::string(mdb_strerror(dbr)));
   const epee::scope_guard txn_dtor([&](){if (tx_active) mdb_txn_abort(txn);});
   tx_active = true;
@@ -382,9 +454,9 @@ bool ringdb::get_rings(const crypto::chacha_key &chacha_key, const std::vector<c
 
   }
 
+  tx_active = false;
   dbr = mdb_txn_commit(txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to commit txn getting ring from database: " + std::string(mdb_strerror(dbr)));
-  tx_active = false;
   return true;
 }
 
@@ -406,9 +478,10 @@ bool ringdb::set_rings(const crypto::chacha_key &chacha_key, const std::vector<s
   size_t n_outs = 0;
   for (const auto &e: rings)
     n_outs += e.second.size();
-  dbr = resize_env(env, filename.c_str(), n_outs * 64);
+  const boost::lock_guard<boost::mutex> lock(env->mutex);
+  dbr = resize_env(env->env, filename.c_str(), n_outs * 64);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to set env map size: " + std::string(mdb_strerror(dbr)));
-  dbr = mdb_txn_begin(env, NULL, 0, &txn);
+  dbr = mdb_txn_begin(env->env, NULL, 0, &txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to create LMDB transaction: " + std::string(mdb_strerror(dbr)));
   const epee::scope_guard txn_dtor([&](){if (tx_active) mdb_txn_abort(txn);});
   tx_active = true;
@@ -416,9 +489,9 @@ bool ringdb::set_rings(const crypto::chacha_key &chacha_key, const std::vector<s
   for (const auto &e: rings)
     store_relative_ring(txn, dbi_rings, e.first, relative ? e.second : cryptonote::absolute_output_offsets_to_relative(e.second), chacha_key);
 
+  tx_active = false;
   dbr = mdb_txn_commit(txn);
   THROW_WALLET_EXCEPTION_IF(dbr, tools::error::wallet_internal_error, "Failed to commit txn setting ring to database: " + std::string(mdb_strerror(dbr)));
-  tx_active = false;
   return true;
 }
 

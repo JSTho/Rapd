@@ -53,8 +53,12 @@ namespace tools
     bool set_rings(const crypto::chacha_key &chacha_key, const std::vector<std::pair<crypto::key_image, std::vector<uint64_t>>> &rings, bool relative);
 
   private:
+    struct environment;
+    static environment *take_environment(const std::string &path);
+    static void leave_environment(environment *e);
+
     std::string filename;
-    MDB_env *env;
+    environment *env;
     MDB_dbi dbi_rings;
   };
 }

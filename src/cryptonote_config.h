@@ -139,7 +139,9 @@
 
 
 #define BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT          100  //by default, blocks ids count in synchronizing
+#define BLOCKS_IDS_SYNCHRONIZING_POS_COUNT              4096 //the same where the blocks are proof of stake blocks: a trusted block vouches for their ids in groups of 1,024
 #define BLOCKS_IDS_SYNCHRONIZING_MAX_COUNT              25000  //max blocks ids count in synchronizing
+#define BLOCKS_RESPONSE_SIZE_LIMIT                      (32 * 1024 * 1024) //an answer with blocks holds no further one when it has got to this size
 #define BLOCKS_SYNCHRONIZING_DEFAULT_COUNT_PRE_V4       100    //by default, blocks count in blocks downloading
 #define BLOCKS_SYNCHRONIZING_DEFAULT_COUNT              100    //by default, blocks count in blocks downloading
 #define BATCH_MAX_WEIGHT                                10     //by default, maximum size of batch in [mB]
@@ -204,6 +206,8 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 #define P2P_POS_NOTIFICATION_MAX_VOTES                  4096
 #define P2P_POS_NOTIFICATION_MAX_EXITS                  4096
 #define P2P_POS_NOTIFICATION_MAX_PROOFS                 256                 // of each of the two kinds
+// how often nodes tell each other the names of what is new, and ask somebody else for what has not come
+#define P2P_NAMES_INTERVAL                              50                  // milliseconds
 #define P2P_IDLE_CONNECTION_KILL_INTERVAL               (5*60) //5 minutes
 
 #define P2P_SUPPORT_FLAG_FLUFFY_BLOCKS                  0x01
@@ -214,6 +218,10 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 #define CRYPTONOTE_NAME                         "Rapidly"
 #define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "data.mdb"   // the names of the files that LMDB writes
 #define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "lock.mdb"
+// How long a node keeps the signatures of proof of stake blocks (those of the blocks and of the votes in them): for so many
+// epochs after a block has become final, 13 days and 16 hours. A node that was away for longer needs a trusted block
+// (cryptonote_core/trusted_history.h).
+#define POS_KEEP_SIGNATURES_EPOCHS              12288
 // Which payments keep their signatures and proofs (common/pruning.h): of the blocks older than a day those in one stripe of
 // eight, and every node chooses its stripe at random
 #define CRYPTONOTE_PRUNING_STRIPE_SIZE          4096    // the blocks of a stripe: about 3 hours and a half

@@ -33,6 +33,7 @@
 #include <atomic>
 #include <string>
 #include <exception>
+#include <functional>
 #include <boost/program_options.hpp>
 #include "common/command_line.h"
 #include "crypto/hash.h"
@@ -40,6 +41,7 @@
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/difficulty.h"
 #include "cryptonote_basic/hardfork.h"
+#include "pos/signature_pack.h"
 
 /** \file
  * Cryptonote Blockchain Database Interface
@@ -381,6 +383,7 @@ private:
    * @param cumulative_difficulty the accumulated difficulty after this block
    * @param coins_generated the number of coins generated total after this block
    * @param blk_hash the hash of the block
+   * @param signers who made the signatures of a proof of stake block, or NULL: see the other add_block()
    */
   virtual void add_block( const block& blk
                 , size_t block_weight
@@ -388,6 +391,7 @@ private:
                 , const uint64_t& coins_generated
                 , uint64_t num_rct_outs
                 , const crypto::hash& blk_hash
+                , const pos::block_signers *signers
                 ) = 0;
 
   /**
@@ -419,10 +423,9 @@ private:
    * @param blk_hash the hash of the block containing the transaction
    * @param tx the transaction to be added
    * @param tx_hash the hash of the transaction
-   * @param tx_prunable_hash the hash of the prunable part of the transaction
    * @return the transaction ID
    */
-  virtual uint64_t add_transaction_data(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash& tx_hash, const crypto::hash& tx_prunable_hash) = 0;
+  virtual uint64_t add_transaction_data(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash& tx_hash) = 0;
 
   /**
    * @brief remove data about a transaction
@@ -540,10 +543,9 @@ protected:
    * @param blk_hash hash of the block which has the transaction
    * @param tx the transaction to add
    * @param tx_hash_ptr the hash of the transaction, if already calculated
-   * @param tx_prunable_hash_ptr the hash of the prunable part of the transaction, if already calculated
    * @param miner_commitment for a miner transaction: the index of the one output whose commitment is not that of the identity mask, and that commitment (a proof of stake block's output with the tax on the coins at stake)
    */
-  void add_transaction(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash* tx_hash_ptr = NULL, const crypto::hash* tx_prunable_hash_ptr = NULL, const std::pair<size_t, rct::key>* miner_commitment = NULL);
+  void add_transaction(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash* tx_hash_ptr = NULL, const std::pair<size_t, rct::key>* miner_commitment = NULL);
 
   mutable std::atomic<uint64_t> time_tx_exists{0};  //!< a performance metric
   uint64_t time_commit1 = 0;  //!< a performance metric
@@ -787,7 +789,9 @@ public:
    * @param block_weight the size of the block (transactions and all)
    * @param cumulative_difficulty the accumulated difficulty after this block
    * @param coins_generated the number of coins generated total after this block
-   * @param txs the transactions in the block
+   * @param txs the transactions in the block: those that are pruned have to know the hash of their proofs
+   * @param signers who made the signatures of a proof of stake block: then what they share with earlier signatures is stored
+   *        once (pos::pack_signatures). NULL: not known, they are stored as they are
    *
    * @return the height of the chain post-addition
    */
@@ -796,6 +800,7 @@ public:
                             , const difficulty_type& cumulative_difficulty
                             , const uint64_t& coins_generated
                             , const std::vector<transaction>& txs
+                            , const pos::block_signers *signers = NULL
                             );
 
   /**
@@ -874,6 +879,59 @@ public:
    * @return the block blob
    */
   virtual cryptonote::blobdata get_block_blob_from_height(const uint64_t& height) const = 0;
+
+  /**
+   * @brief fetch a block blob by height, without the signatures of a proof of stake block
+   *
+   * get_block_blob_from_height() and everything else here that gives a block adds them if the database still has them.
+   * With or without them, it is a whole block with the same id (cryptonote::has_pos_signatures()).
+   *
+   * @param height the height to look for
+   *
+   * @return the block blob
+   */
+  virtual cryptonote::blobdata get_bare_block_blob_from_height(const uint64_t& height) const = 0;
+
+  /**
+   * @brief from which height on the database has the signatures of all proof of stake blocks
+   *
+   * It is 0 as long as none is missing. They go from the oldest block on (remove_pos_signatures()), and if a block is
+   * added without its signatures, those of the blocks before it are of no use any more.
+   */
+  virtual uint64_t get_pos_signatures_height() const = 0;
+
+  /**
+   * @brief remove the signatures of old proof of stake blocks
+   *
+   * @param height the first height whose signatures stay
+   * @param tree the lowest number of a tree of one-time keys (pos::tree_number()) that signatures from that height on can be of
+   * @param max_count how many records are removed at most
+   *
+   * @return true if there may be more to remove
+   */
+  virtual bool remove_pos_signatures(uint64_t height, uint64_t tree, size_t max_count) = 0;
+
+  /**
+   * @brief the proofs of old transactions that this database goes without
+   *
+   * @param seed receives which of the blocks below `height` keep theirs (tools::has_unpruned_block()), 0 if nothing is pruned
+   * @param height receives the height from which on all blocks have their proofs: prune_proofs() has got there, or a block
+   *        before it was added without its proofs
+   */
+  virtual void get_pruning_state(uint32_t &seed, uint64_t &height) const = 0;
+  virtual void set_pruning_state(uint32_t seed, uint64_t height) = 0;
+
+  /**
+   * @brief remove the proofs of the transactions of old blocks, apart from their hashes
+   *
+   * @param from the height to start with
+   * @param to the first height whose proofs stay, whatever `keep` says
+   * @param max_count how many blocks are pruned at most
+   * @param keep says for a height whether its block keeps its proofs
+   *
+   * @return the height to go on from: `to` if all is done
+   */
+  virtual uint64_t prune_proofs(uint64_t from, uint64_t to, size_t max_count, const std::function<bool(uint64_t)> &keep) = 0;
 
   /**
    * @brief fetch a block by height
@@ -1130,12 +1188,24 @@ public:
   virtual bool get_tx(const crypto::hash& h, transaction &tx) const;
 
   /**
+   * @brief fetches the transaction with the given hash, without its signatures and proofs
+   *
+   * It knows the hash of its proofs (and so its own hash can be worked out).
+   *
+   * @param h the hash to look for
+   *
+   * @return true iff the transaction was found
+   */
+  bool get_pruned_tx(const crypto::hash& h, transaction &tx) const;
+
+  /**
    * @brief fetches the transaction blob with the given hash
    *
    * The subclass should return the transaction stored which has the given
    * hash.
    *
-   * If the transaction does not exist, the subclass should return false.
+   * If the transaction does not exist, or only without its proofs (see
+   * prune_proofs()), the subclass should return false.
    *
    * @param h the hash to look for
    *
@@ -1185,7 +1255,7 @@ public:
    * @param max_tx_count the maximum number of txes to return
    * @param max_size the maximum size of block/transaction data to return (will be exceeded by one blocks's worth at most, if min_count is met)
    * @param blocks the returned block/transaction data
-   * @param pruned whether to return full or pruned tx data
+   * @param pruned whether to return full or pruned tx data. The blocks come without the signatures of proof of stake blocks
    * @param get_miner_tx_hash whether to calculate and return the miner (coinbase) tx hash
    *
    * @return true iff the blocks and transactions were found
@@ -1193,7 +1263,7 @@ public:
   virtual bool get_blocks_from(uint64_t start_height, size_t min_block_count, size_t max_block_count, size_t max_tx_count, size_t max_size, std::vector<std::pair<std::pair<cryptonote::blobdata, crypto::hash>, std::vector<std::pair<crypto::hash, cryptonote::blobdata>>>>& blocks, bool pruned, bool get_miner_tx_hash) const = 0;
 
   /**
-   * @brief fetches the prunable transaction hash
+   * @brief fetches the prunable transaction hash, of a transaction whose proofs are here or not
    *
    * The subclass should return the hash of the prunable transaction data.
    *

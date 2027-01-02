@@ -39,7 +39,7 @@
 #include "net/i2p_address.h"
 #include "p2p/p2p_protocol_defs.h"
 
-BOOST_CLASS_VERSION(nodetool::peerlist_entry, 1)
+BOOST_CLASS_VERSION(nodetool::peerlist_entry, 2)
 
 namespace boost
 {
@@ -222,9 +222,16 @@ namespace boost
       {
         if (!typename Archive::is_saving())
           pl.rpc_port = 0;
+      }
+      else
+        a & pl.rpc_port;
+      if (ver < 2)
+      {
+        if (!typename Archive::is_saving())
+          pl.pruning_seed = 0;
         return;
       }
-      a & pl.rpc_port;
+      a & pl.pruning_seed;
     }
 
     template <class Archive, class ver_type>

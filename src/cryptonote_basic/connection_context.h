@@ -65,6 +65,15 @@ namespace cryptonote
         case 2008: return 1024 * 1024 * 4;    // fluffy block
         case 2009: return 1024 * 1024;        // request fluffy missing tx
         case 2050: return P2P_POS_NOTIFICATION_MAX_SIZE;  // proof of stake messages
+        case 2051: return 4096;               // request history proof
+        case 2052: return 1024 * 1024 * 16;   // response history proof
+        case 2053: return 256 * 1024;         // names of votes
+        case 2054: return 256 * 1024;         // request votes
+        case 2055: return P2P_POS_NOTIFICATION_MAX_SIZE;  // response votes
+        case 2056: return 4096;               // name of a block
+        case 2057: return 4096;               // blocks at once
+        case 2058: return 64 * 1024;          // names of transactions
+        case 2059: return 64 * 1024;          // request transactions by their names
         default:   return static_cast<std::size_t>(-1); // bounded by the 100 MB global cap
       }
     }
@@ -78,35 +87,37 @@ namespace cryptonote
     };
 
     /*
-      This class was originally from the EPEE module. It is identical in function to std::atomic<uint32_t> except
+      This class was originally from the EPEE module. It is identical in function to std::atomic<T> except
       that it has copy-construction and copy-assignment defined, which means that earlier devs didn't have to write
       custom copy-constructors and copy-assignment operators for the outer class, cryptonote_connection_context.
       cryptonote_connection_context should probably be refactored because it is both trying to be POD-like while
       also (very loosely) controlling access to its atomic members.
     */
-    class copyable_atomic: public std::atomic<uint32_t>
+    template<typename T>
+    class copyable_atomic_of: public std::atomic<T>
     {
     public:
-      copyable_atomic()
+      copyable_atomic_of()
       {};
-      copyable_atomic(uint32_t value)
-      { store(value); }
-      copyable_atomic(const copyable_atomic& a):std::atomic<uint32_t>(a.load())
+      copyable_atomic_of(T value)
+      { this->store(value); }
+      copyable_atomic_of(const copyable_atomic_of& a):std::atomic<T>(a.load())
       {}
-      copyable_atomic& operator= (const copyable_atomic& a)
+      copyable_atomic_of& operator= (const copyable_atomic_of& a)
       {
-        store(a.load());
+        this->store(a.load());
         return *this;
       }
-      uint32_t operator++()
+      T operator++()
       {
-        return std::atomic<uint32_t>::operator++();
+        return std::atomic<T>::operator++();
       }
-      uint32_t operator++(int fake)
+      T operator++(int fake)
       {
-        return std::atomic<uint32_t>::operator++(fake);
+        return std::atomic<T>::operator++(fake);
       }
     };
+    typedef copyable_atomic_of<uint32_t> copyable_atomic;
 
     //! Use this instead of `m_state = state_normal`.
     void set_state_normal()
@@ -145,6 +156,22 @@ namespace cryptonote
     // the peer's chain does not build on this node's final checkpoint (proof of stake): its validators may be other ones,
     // and what it passes on from them is of no use here. (The thread of another connection can find that out)
     copyable_atomic m_pos_apart = 0;
+    // What the peer has of its proof of stake blocks, as it says (CORE_SYNC_DATA)
+    copyable_atomic_of<uint64_t> m_pos_height = 0;
+    copyable_atomic_of<uint64_t> m_signatures_height = 0;
+    copyable_atomic_of<uint64_t> m_proofs_height = 0;
+    copyable_atomic m_pruning_seed = 0;
+    // The peer is ahead of this node, and it does not have what this node needs of the next block
+    enum lack : uint32_t { lacks_nothing = 0, lacks_signatures = 1, lacks_proofs = 2 };
+    copyable_atomic m_lacks = 0;
+    // what the blocks were asked for with, see NOTIFY_REQUEST_GET_OBJECTS
+    bool m_asked_for_signatures = true;
+    bool m_asked_for_proofs = true;
+    // how many transactions the peer has named in the current minute, and when that began (misc_utils::get_tick_count())
+    uint64_t m_tx_names = 0, m_tx_names_since = 0;
+    copyable_atomic m_blocks_at_once = 0;   // the peer wants to have new blocks at once, and not just their names (NOTIFY_BLOCKS_AT_ONCE)
+    uint64_t m_history_proof_sent = 0;      // when the peer was shown a trusted block's history last (misc_utils::get_tick_count()),
+    uint64_t m_history_proof_asked = 0;     // and when it was asked for one
     // The peer has announced this block (null_hash: more than one) while none could be added here, which had nothing to do
     // with the peer. If the block is not here by then, it is asked for its chain as soon as blocks can be added again. (Else
     // that would take until the next block, or until it tells its height again.) Only the flag is read by other threads

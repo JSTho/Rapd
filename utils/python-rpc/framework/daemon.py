@@ -288,11 +288,12 @@ class Daemon(object):
         }
         return self.rpc.send_request('/get_public_nodes', get_public_nodes)
 
-    def get_transactions(self, txs_hashes = [], decode_as_json = False, prune = False):
+    def get_transactions(self, txs_hashes = [], decode_as_json = False, prune = False, split = False):
         get_transactions = {
             'txs_hashes': txs_hashes,
             'decode_as_json': decode_as_json,
             'prune': prune,
+            'split': split,
         }
         return self.rpc.send_request('/get_transactions', get_transactions)
     gettransactions = get_transactions

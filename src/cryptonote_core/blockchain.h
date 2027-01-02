@@ -63,6 +63,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "blockchain_db/blockchain_db.h"
 #include "pos_chain.h"
+#include "trusted_history.h"
 #include "common/data_cache.h"
 #include "common/recursive_shared_mutex.h"
 
@@ -124,6 +125,7 @@ namespace cryptonote
       difficulty_type cumulative_difficulty; //!< the accumulated difficulty after that block
       uint64_t already_generated_coins; //!< the total coins minted after that block
       std::vector<crypto::hash> txs_brought; //!< those of its transactions that the pool has because of this block
+      std::shared_ptr<const std::vector<transaction>> own_txs; //!< its transactions, if they came with it and not through the pool (see add_new_block())
     };
 
     /**
@@ -260,7 +262,7 @@ namespace cryptonote
      *
      * @return false on erroneous blocks, else true
      */
-    bool prepare_handle_incoming_blocks(const std::vector<block_complete_entry>  &blocks);
+    bool prepare_handle_incoming_blocks(const std::vector<block_complete_entry>  &blocks, bool vouched = false);
 
     /**
      * @brief incoming blocks post-processing, cleanup, and disk sync
@@ -353,10 +355,12 @@ namespace cryptonote
      *
      * @param bl_ the block to be added
      * @param bvc metadata about the block addition's success/failure
+     * @param own_txs for a block that the trusted block vouches for (vouches_for()): its transactions, in its order, with the
+     *     ids that it names. They do not go through the pool, they can lack their proofs, and their proofs are not checked
      *
      * @return true on successful addition to the blockchain, else false
      */
-    bool add_new_block(const block& bl_, block_verification_context& bvc);
+    bool add_new_block(const block& bl_, block_verification_context& bvc, const std::shared_ptr<const std::vector<transaction>> &own_txs = nullptr);
 
     /**
      * @brief clears the blockchain and starts a new one
@@ -846,6 +850,17 @@ namespace cryptonote
     template<class t_ids_container, class t_tx_container, class t_missed_container>
     bool get_transactions(const t_ids_container& txs_ids, t_tx_container& txs, t_missed_container& missed_txs, bool pruned = false) const;
 
+    /**
+     * @brief gets transactions of the chain in two parts, also those whose proofs this node has deleted
+     *
+     * @param txs_ids the transactions to get
+     * @param txs return-by-reference those of them that are on the chain, in the same order
+     * @param missed_txs return-by-reference the ids of the others
+     *
+     * @return false if the database fails
+     */
+    bool get_split_transactions(const std::vector<crypto::hash> &txs_ids, std::vector<split_transaction> &txs, std::vector<crypto::hash> &missed_txs) const;
+
     //debug functions
 
     /**
@@ -987,8 +1002,10 @@ namespace cryptonote
      *
      * If it is, this node's chain is not behind, whatever its peers say about theirs. False while
      * proof of stake has not started.
+     *
+     * @param slots how many of the newest slots count, if not just these two
      */
-    bool pos_top_is_recent() const;
+    bool pos_top_is_recent(uint64_t slots = 2) const;
 
     /**
      * @brief how long a slot of the validator proof of stake takes, in seconds
@@ -1027,6 +1044,98 @@ namespace cryptonote
      */
     bool check_block_maker(const block &bl, const crypto::hash &id, const std::vector<blobdata> &txs, block_verification_context &bvc);
 
+    // ---- a trusted block, and what it vouches for (trusted_history.h) ----
+
+    /**
+     * @brief names the block that the operator trusts. Before init() or after it
+     *
+     * While it is not on the chain, no proof of stake block is taken until a peer has shown the chain that it stands on. Then
+     * that chain is the only one that is taken up to its height, and its blocks need no signatures.
+     *
+     * @param id the block, null_hash for none
+     */
+    void set_trusted_block(const crypto::hash &id);
+
+    crypto::hash get_trusted_block() const;
+
+    /**
+     * @brief whether a peer has to show first what the trusted block stands on
+     */
+    bool wants_history_proof() const { return m_history_wanted; }
+
+    /**
+     * @brief whether there is a trusted block that the chain does not have yet: then it is behind, whatever the peers say
+     */
+    bool is_before_trusted_block() const { return m_before_trusted_block; }
+
+    /**
+     * @brief takes what a peer shows of the trusted block's chain
+     *
+     * @return false if it does not hold, or none is needed
+     */
+    bool take_history_proof(const history_proof &p, std::string &err);
+
+    /**
+     * @brief shows what a block of this chain stands on
+     *
+     * @return false if the block is not on the chain or not final, or if it cannot be shown now
+     */
+    bool get_history_proof(const crypto::hash &id, history_proof &p);
+
+    /**
+     * @brief looks which of the blocks that a peer names are on the trusted block's chain, see trusted_history::settle()
+     */
+    size_t settle_block_ids(uint64_t first, const std::vector<crypto::hash> &ids, bool &other_chain);
+
+    /**
+     * @brief up to which height the blocks to come are those of the trusted block's chain. 0: there are no such
+     */
+    uint64_t get_vouched_height() const { return m_vouched_height; }
+
+    /**
+     * @brief whether the trusted block vouches for this one: it can come without its signatures
+     */
+    bool vouches_for(const block &bl, const crypto::hash &id) const;
+
+    /**
+     * @brief for how many epochs after it has become final a proof of stake block keeps its signatures here (0: for ever)
+     */
+    void set_kept_signatures(uint64_t epochs) { m_pos_keep_signatures = epochs; }
+
+    /**
+     * @brief has proof of stake go by another clock than the system's: for tests, which cannot wait for the slots
+     *
+     * To be called before init().
+     *
+     * @param now_ms the milliseconds since 1970 by that clock
+     */
+    void set_pos_clock(std::function<uint64_t()> now_ms) { m_pos_clock = std::move(now_ms); }
+
+    /**
+     * @brief whether the payments in old proof of stake blocks lose their signatures and proofs, apart from those of one
+     *     stripe of eight (common/pruning.h). To be said before init()
+     */
+    void set_pruning(bool prune) { m_prune = prune; }
+
+    /**
+     * @brief the stripe whose payments keep their proofs here, as a seed (tools::get_pruning_stripe()). 0: all do
+     */
+    uint32_t get_pruning_seed() const { return m_pruning_seed; }
+
+    /**
+     * @brief fills in what this node has of its proof of stake blocks, for its peers
+     */
+    void get_kept_data(CORE_SYNC_DATA &data) const;
+
+    /**
+     * @brief a part of the regular work on old blocks: the signatures and the proofs that are not kept any more are removed
+     *
+     * To be called regularly.
+     *
+     * @return true if more of it waits
+     */
+    bool clean_up_old_blocks();
+
     /**
      * @brief decides what becomes of the transactions that a block has brought into the pool
      *
@@ -1049,6 +1158,20 @@ namespace cryptonote
       CRITICAL_REGION_LOCAL(m_blockchain_lock);
       return f(m_pos);
     }
+
+    /**
+     * @brief what the validators' votes have shown of their trees, see pos::known_paths. (Not under the chain's lock: it has its own)
+     */
+    const pos::known_paths &get_known_vote_paths() const { return m_pos.known_paths(); }
+    /**
+     * @brief puts those signatures of votes into a new block that this node has had before
+     *
+     * @param b a block that has come without the signatures of its votes, or without some of them
+     * @param not_here receives the numbers of the votes that this node has not had itself
+     *
+     * @return false if no block can have so many votes
+     */
+    bool fill_in_pos_votes(block &b, std::vector<uint64_t> &not_here) const;
 
     /**
      * @brief lets time pass for the fork choice and moves the chain to the block that it names
@@ -1412,6 +1535,15 @@ namespace cryptonote
     crypto::hash m_pos_stored_block;        // the block whose state that file holds, or the null hash
     uint64_t m_pos_stored_slot;             // and its slot
     bool m_pos_store_failed;                // the last write of the file failed (it is said once)
+    trusted_history m_trusted;              // the block that the operator trusts, and what it vouches for
+    std::atomic<bool> m_before_trusted_block; // there is one, and the chain does not have it (yet)
+    std::atomic<bool> m_history_wanted;     // m_trusted.wanted(), and
+    std::atomic<uint64_t> m_vouched_height; // its height if it has been shown what it stands on: readable without the lock
+    std::vector<crypto::hash> m_history_groups; // the ids of the final blocks as groups, from the block on that proof of stake started from
+    uint64_t m_pos_keep_signatures;         // for so many epochs after it has become final (0: for ever)
+    uint64_t m_pos_signatures_cut;          // the epoch up to which everything of that kind is removed
+    bool m_prune;                           // old payments lose their proofs, but for those of the stripe
+    std::atomic<uint32_t> m_pruning_seed;   // that this names
     uint64_t m_sync_counter;
     uint64_t m_bytes_to_sync;
     std::vector<uint64_t> m_timestamps;
@@ -1617,10 +1749,11 @@ namespace cryptonote
      * @brief removes the most recent block from the blockchain
      *
      * @param keep_txs whether to place popped non-coinbase transactions back into the mempool
+     * @param bare_txs receives the transactions if that is not possible, because some of them have lost their proofs here
      *
      * @return the block removed
      */
-    block pop_block_from_blockchain(bool keep_txs);
+    block pop_block_from_blockchain(bool keep_txs, std::shared_ptr<const std::vector<transaction>> *bare_txs = NULL);
 
     /**
      * @brief validate and add a new block to the end of the blockchain
@@ -1646,10 +1779,11 @@ namespace cryptonote
      * @param bl the block to be added
      * @param id the hash of the block
      * @param bvc metadata concerning the block's validity
+     * @param own_txs its transactions if the pool does not have them, see add_new_block()
      *
      * @return true if the block was added successfully, otherwise false
      */
-    bool handle_block_to_main_chain(const block& bl, const crypto::hash& id, block_verification_context& bvc);
+    bool handle_block_to_main_chain(const block& bl, const crypto::hash& id, block_verification_context& bvc, const std::vector<transaction> *own_txs = NULL);
 
     /**
      * @brief validate and add a new block to an alternate blockchain
@@ -1788,6 +1922,7 @@ namespace cryptonote
 
     // the time for the fork choice, in milliseconds
     uint64_t pos_now_ms() const;
+    std::function<uint64_t()> m_pos_clock;      // set_pos_clock()
 
     // the deposits that transactions make, in their order
     void get_pos_deposits(const std::vector<transaction> &txs, std::vector<pos::deposit> &deposits) const;
@@ -1879,7 +2014,31 @@ namespace cryptonote
      *
      * Called by add_new_block() with the pool's and the chain's lock held.
      */
-    bool handle_pos_block(const block &bl, const crypto::hash &id, block_verification_context &bvc);
+    bool handle_pos_block(const block &bl, const crypto::hash &id, block_verification_context &bvc, const std::shared_ptr<const std::vector<transaction>> &own_txs);
+
+    /**
+     * @brief looks whether the chain has the trusted block. To be called when blocks have joined or left it, with the chain's lock held
+     */
+    void look_for_trusted_block();
+
+    /**
+     * @brief works out more groups of block ids for get_history_proof(), see pos::block_history
+     *
+     * @param count the number of ids from the block on that proof of stake started from: those of final blocks
+     * @param max_groups how many groups at most
+     *
+     * @return whether there are all groups that these ids fill
+     */
+    bool extend_history_groups(uint64_t count, size_t max_groups);
+
+    // The lowest height from `low` on (below `high`, or `high` itself) with a proof of stake block of this slot or a later one.
+    uint64_t get_pos_height_at_slot(uint64_t slot, uint64_t low, uint64_t high) const;
+
+    // Chooses the stripe of the payments that keep their proofs, or goes on with the one of the database.
+    void init_pruning();
+
+    // Runs f() in a database transaction of its own. False if that could not be written. To be called with the pool's and the chain's lock held.
+    bool in_own_batch(const char *what, const std::function<void()> &f);
 
     /**
      * @brief moves the main chain to the block that the fork choice names

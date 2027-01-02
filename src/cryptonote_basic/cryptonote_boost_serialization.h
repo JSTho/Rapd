@@ -195,14 +195,23 @@ namespace boost
       a & b.pos_slot;
       a & b.pos_proposer_index;
       a & b.pos_state_root;
+      a & b.pos_txs_weight;
       a & b.pos_free_weight;
-      std::string body;
+      a & b.pos_history;
+      std::string body, signatures;
       if (typename Archive::is_saving() && !::serialization::dump_binary(b.pos_body, body))
         throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "block: bad proof of stake body");
       a & body;
       if (!typename Archive::is_saving() && !::serialization::parse_binary(body, b.pos_body))
         throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "block: bad proof of stake body");
+      a & b.pos_signatures_hash;
       a & b.pos_signature.data;
+      // the signatures in the body, as they stand in the block
+      if (typename Archive::is_saving() && !b.pos_signature.data.empty() && !pos::signatures_to_blob(b.pos_body, signatures))
+        throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "block: bad proof of stake signatures");
+      a & signatures;
+      if (!typename Archive::is_saving() && !b.pos_signature.data.empty() && !pos::signatures_from_blob(signatures, b.pos_body))
+        throw boost::archive::archive_exception(boost::archive::archive_exception::other_exception, "block: bad proof of stake signatures");
     }
   }
 

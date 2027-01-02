@@ -35,7 +35,9 @@
 #include <unordered_map>
 #include <cstring>
 #include <iterator>
+#include <sstream>
 #include <openssl/sha.h>
+#include "serialization/binary_archive.h"
 #include "pos_state.h"
 #include "pos_tax.h"
 #include "validator_keys.h"
@@ -198,6 +200,83 @@ namespace pos
   }
 
   //---------------------------------------------------------------------------
+  crypto::hash block_history::add(const crypto::hash &sum, const crypto::hash &next)
+  {
+    unsigned char buf[64];
+    memcpy(buf, sum.data, 32);
+    memcpy(buf + 32, next.data, 32);
+    return sha256(buf, sizeof(buf));
+  }
+
+  void block_history::add(const crypto::hash &id)
+  {
+    group = add(group, id);
+    if (++count % HISTORY_GROUP_BLOCKS == 0)
+    {
+      groups = add(groups, group);
+      group = crypto::null_hash;
+    }
+  }
+
+  crypto::hash block_history::root() const
+  {
+    unsigned char buf[72];
+    for (int i = 0; i < 8; ++i)
+      buf[i] = (unsigned char)(count >> (8 * i));
+    memcpy(buf + 8, groups.data, 32);
+    memcpy(buf + 40, group.data, 32);
+    return sha256(buf, sizeof(buf));
+  }
+
+  void block_body::drop_signatures()
+  {
+    for (key_announcement &a: key_announcements)
+      a.keys.signature.data.clear();
+    for (proposer_slashing &s: proposer_slashings)
+    {
+      for (signed_block_proposal *p: {&s.signed_header_1, &s.signed_header_2})
+      {
+        p->signature.data.clear();
+        p->keys.clear();
+      }
+    }
+    for (attester_slashing &s: attester_slashings)
+    {
+      for (signed_vote *v: {&s.vote_1, &s.vote_2})
+      {
+        v->signature.data.clear();
+        v->keys.clear();
+      }
+    }
+    for (attestation &a: attestations)
+      a.signatures.clear();
+    for (signed_voluntary_exit &e: voluntary_exits)
+      e.signature.data.clear();
+  }
+
+  bool signatures_to_blob(const block_body &body, std::string &blob)
+  {
+    std::ostringstream oss;
+    binary_archive<true> ar(oss);
+    // (this fails only for a list that does not fit its body: a vote with fewer signatures than bits)
+    if (!serialize_signatures(ar, const_cast<block_body&>(body)))
+      return false;
+    blob = oss.str();
+    return true;
+  }
+
+  bool signatures_from_blob(const std::string &blob, block_body &body)
+  {
+    binary_archive<false> ar{epee::strspan<std::uint8_t>(blob)};
+    return serialize_signatures(ar, body) && ar.remaining_bytes() == 0;
+  }
+
+  crypto::hash signatures_hash(const block_body &body)
+  {
+    std::string blob;
+    return signatures_to_blob(body, blob) ? sha256(blob.data(), blob.size()) : crypto::null_hash;
+  }
+
   uint64_t bitlist::popcount() const
   {
     uint64_t n = 0;
@@ -661,7 +740,8 @@ namespace pos
     for (size_t i = first; i < last; ++i)
       if (a.aggregation_bits.get(i - first))
         indices.push_back(committees.shuffled[i]);
-    return !indices.empty() && a.signatures.size() == indices.size();
+    // (a block that is taken without its signatures has none: whoever checks them looks at that first)
+    return !indices.empty() && (a.signatures.empty() || a.signatures.size() == indices.size());
   }
 
   const registered_keys *get_registered_keys(const state &s, uint64_t validator_index, uint64_t epoch, const config &c)
@@ -669,16 +749,16 @@ namespace pos
     return s.keys().find(validator_index, key_period(s.genesis_time, epoch, c));
   }
 
-  bool is_valid_vote_signature(const state &s, uint64_t validator_index, uint64_t target_epoch, const crypto::hash &signing_root, const hash_signature &signature, const config &c)
+  bool is_valid_vote_signature(const state &s, uint64_t validator_index, uint64_t target_epoch, const crypto::hash &signing_root, const hash_signature &signature, const config &c, std::vector<lms::node> *way)
   {
     const registered_keys *keys = get_registered_keys(s, validator_index, target_epoch, c);
     return keys && validator_index < s.validators().size()
-        && verify_vote(s.validators()[validator_index].pubkey, keys->votes, s.genesis_time, target_epoch, signing_root, signature, c);
+        && verify_vote(s.validators()[validator_index].pubkey, keys->votes, s.genesis_time, target_epoch, signing_root, signature, c, way);
   }
 
-  bool is_valid_vote(const state &s, const single_attestation &vote, const config &c)
+  bool is_valid_vote(const state &s, const single_attestation &vote, const config &c, std::vector<lms::node> *way)
   {
-    return is_valid_vote_signature(s, vote.attester_index, vote.data.target.epoch, attestation_signing_root(vote.data, c, s.genesis_root), vote.signature, c);
+    return is_valid_vote_signature(s, vote.attester_index, vote.data.target.epoch, attestation_signing_root(vote.data, c, s.genesis_root), vote.signature, c, way);
   }
 
   bool is_slashable_attestation_data(const attestation_data &d1, const attestation_data &d2)
@@ -1512,6 +1592,11 @@ namespace pos
       POS_CHECK(b.proposer_index < s.validators().size(), "the proposer index is not a validator");
       // Verify that the parent matches
       POS_CHECK(b.parent_root == s.latest_block_root, "the block's parent is not the state's latest block");
+      // Not in Ethereum's block (its state has historical_summaries): the ids of all blocks before this one
+      const bool starts_epoch = c.epoch_at_slot(b.slot) > c.epoch_at_slot(s.latest_block_slot);
+      s.history.add(b.parent_root);
+      POS_CHECK(b.history.size() == (starts_epoch ? 1 : 0), "the first block of an epoch names the blocks before it, and no other block does");
+      POS_CHECK(!starts_epoch || b.history[0] == s.history.root(), "the block does not name the blocks before it as they are");
       // Cache current block as the new latest block
       s.latest_block_root = b.root;
       s.latest_block_slot = b.slot;
@@ -1795,6 +1880,7 @@ namespace pos
     // Verify signatures
     if (verify)
     {
+      POS_CHECK(a.signatures.size() == attesting_indices.size(), "attestation: without its signatures");
       const crypto::hash signing_root = attestation_signing_root(a.data, c, s.genesis_root);
       for (size_t i = 0; i < attesting_indices.size(); ++i)
         POS_CHECK(is_valid_vote_signature(s, attesting_indices[i], a.data.target.epoch, signing_root, a.signatures[i], c), "attestation: bad signature");
@@ -1829,7 +1915,7 @@ namespace pos
     std::vector<uint64_t> attesting_indices;
     uint8_t earned;
     std::string err;
-    if (!check_attestation_data(s, a, c, err, attesting_indices, earned))
+    if (!check_attestation_data(s, a, c, err, attesting_indices, earned) || a.signatures.size() != attesting_indices.size())
       return false;
     const std::vector<uint8_t> &epoch_participation = get_participation(s, a, c);
     const crypto::hash signing_root = attestation_signing_root(a.data, c, s.genesis_root);
@@ -1968,6 +2054,18 @@ namespace pos
     if (verify)
       POS_CHECK(b.state_root == state_root_for_block(s), "the block's state root is not the root of the state after the block");
     return true;
+  }
+
+  std::vector<crypto::hash> get_block_history(const state &s, const config &c)
+  {
+    std::vector<crypto::hash> history;
+    if (s.current_epoch(c) > c.epoch_at_slot(s.latest_block_slot))
+    {
+      block_history h = s.history;
+      h.add(s.latest_block_root);
+      history.push_back(h.root());
+    }
+    return history;
   }
 
   const announced_keys *get_proposers_announcement(const block_info &b, uint64_t genesis_time, const config &c)

@@ -119,6 +119,7 @@ namespace pos
     uint64_t slot;
     crypto::hash latest_block_root;
     uint64_t latest_block_slot;
+    block_history history;                // not in Ethereum: the ids of all blocks before the latest one
     std::vector<crypto::hash> block_roots;        // ring: block_roots[slot % slots_per_historical_root]
     std::vector<uint64_t> balances;
     // Not in Ethereum. Rewards, and the penalties of the same size, are counted exactly: what they
@@ -128,7 +129,7 @@ namespace pos
     std::vector<uint64_t> balance_fractions;
     std::vector<crypto::hash> randao_mixes;       // ring: randao_mixes[epoch % epochs_per_historical_vector]
     // The ring slashings[epoch % epochs_per_slashings_vector] of the specification without its zeros:
-    // sorted by index, every amount above 0. (The ring has 98,304 places on the main network.)
+    // sorted by index, every amount above 0. (The ring has 32,768 places on the main network.)
     std::vector<slashed_amount> slashings;
     std::vector<uint8_t> previous_epoch_participation;
     std::vector<uint8_t> current_epoch_participation;
@@ -166,6 +167,7 @@ namespace pos
       VARINT_FIELD(slot)
       FIELD(latest_block_root)
       VARINT_FIELD(latest_block_slot)
+      FIELD(history)
       FIELD(block_roots)
       FIELD(balances)
       FIELD(balance_fractions)
@@ -311,10 +313,10 @@ namespace pos
   // The keys that the validator signs with in that epoch as far as this chain knows them. NULL: it knows none.
   const registered_keys *get_registered_keys(const state &s, uint64_t validator_index, uint64_t epoch, const config &c);
   // Whether the signature is the validator's, by the keys that this chain knows. `signing_root` is that of the vote,
-  // `target_epoch` the epoch that the vote is for.
-  bool is_valid_vote_signature(const state &s, uint64_t validator_index, uint64_t target_epoch, const crypto::hash &signing_root, const hash_signature &signature, const config &c);
+  // `target_epoch` the epoch that the vote is for. `way`: see lms::verify().
+  bool is_valid_vote_signature(const state &s, uint64_t validator_index, uint64_t target_epoch, const crypto::hash &signing_root, const hash_signature &signature, const config &c, std::vector<lms::node> *way = NULL);
   // the same for a vote on its own
-  bool is_valid_vote(const state &s, const single_attestation &vote, const config &c);
+  bool is_valid_vote(const state &s, const single_attestation &vote, const config &c, std::vector<lms::node> *way = NULL);
   bool is_slashable_attestation_data(const attestation_data &d1, const attestation_data &d2);
   // the base reward of an epoch: what a validator earns in it when it does every duty
   uint64_t get_base_reward(const state &s, uint64_t index, const config &c);
@@ -344,7 +346,8 @@ namespace pos
   void process_epoch(state &s, const config &c, bool draw_proposers = true);
 
   // Applies a block to the state of its parent, moved to the block's slot. With verify false the
-  // signatures and the state root are taken as checked (blocks from the node's own database).
+  // signatures and the state root are taken as checked (blocks from the node's own database, and
+  // blocks that a trusted one vouches for): the block may be one whose signatures are gone.
   // The signature of the block itself is not part of this, nor is that the body's randao_reveal is
   // the one-time key that it is made with: verify_block_signature() looks at both.
   // `payouts`, if given, receives what the block's miner transaction has to pay out.
@@ -363,6 +366,10 @@ namespace pos
   // the state root that the block names, so it cannot be part of it. (Ethereum leaves the state
   // root out of the block header that it keeps in the state for the same reason.)
   crypto::hash state_root_for_block(state &s);
+
+  // Not in Ethereum's block: what a block that is made on top of the state, moved to the block's slot, has to say of
+  // the blocks before it (block_info::history). Nothing, if it is not the first one of an epoch.
+  std::vector<crypto::hash> get_block_history(const state &s, const config &c);
 
   // Parts of the transition that the fork choice and the block producer use on their own.
   void process_justification_and_finalization(state &s, const config &c);

@@ -66,6 +66,7 @@ namespace cryptonote
     bool m_pos_side_block;      // a valid proof of stake block that is not on the main chain (now): to be passed on like one that is
     bool m_pos_conflicts_with_final; // a proof of stake block that does not build on this node's final checkpoint: never taken, and no offence of its sender
     bool m_not_now;             // a block that this node cannot take now: its slot has not started by this node's clock. It can come again, and it is no offence of its sender
+    bool m_pos_no_signatures;   // set together with m_not_now: a proof of stake block that came without its signatures, as nodes give out old blocks. It is taken only if the trusted block vouches for it
     bool m_node_failed;         // this node could not judge the block, because of an error of its own: its database has failed, or it does not know the state of its chain's end. Says nothing about the block
     bool m_state_lost;          // set together with m_node_failed: it was the state of its chain's end, see Blockchain::state_is_lost(). The block can come again as soon as that is known
     bool m_pos_bad_txs;         // set together with m_verifivation_failed: a proof of stake block that was dropped when it should join the main chain, because of what its transactions (or those of a block below it) or its miner transaction do. An honest node may have passed it on: they are not looked at while it is beside the main chain

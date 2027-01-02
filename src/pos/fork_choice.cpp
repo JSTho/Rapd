@@ -742,10 +742,11 @@ namespace pos
     {
       // Each vote on its own: signatures do not add up here, and one that does not hold is no reason to drop
       // the others. The keys are those that the chain of the named block knows.
+      // (in a block whose signatures are gone they cannot be checked any more, and do not count here)
       const state &named = *voted->second.post_state;
       const crypto::hash signing_root = attestation_signing_root(a.data, m_config, named.genesis_root);
       std::vector<uint64_t> valid;
-      for (size_t i = 0; i < indices.size(); ++i)
+      for (size_t i = 0; i < indices.size() && a.signatures.size() == indices.size(); ++i)
         if (is_valid_vote_signature(named, indices[i], target.epoch, signing_root, a.signatures[i], m_config))
           valid.push_back(indices[i]);
       if (valid.empty())

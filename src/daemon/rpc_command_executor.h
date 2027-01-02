@@ -124,6 +124,8 @@ public:
 
   bool hard_fork_info(uint8_t version);
 
+  bool pos_info();
+
   bool print_bans();
 
   bool ban(const std::string &address, time_t seconds);

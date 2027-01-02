@@ -35,17 +35,25 @@
 // (may contain code and/or modifications by other developers)
 // developer rfree: this code is caller of our new network code, and is modded; e.g. for rate limiting
 
+#include <boost/functional/hash.hpp>
 #include <boost/optional/optional.hpp>
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_generators.hpp>
+#include <boost/uuid/uuid_io.hpp>
+#include <algorithm>
 #include <exception>
 #include <list>
+#include <numeric>
 #include <sstream>
 #include <ctime>
+#include <unordered_map>
+#include <unordered_set>
 
 #include <cryptonote_core/cryptonote_core.h>
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
+#include "cryptonote_protocol/levin_notify.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
+#include "common/pruning.h"
 #include "profile_tools.h"
 #include "net/http_protocol_handler.h"
 #include "net/network_throttle-detail.hpp"
@@ -83,6 +91,25 @@
 #define SURPLUS_BLOCKS_TIME (10 * 60 * 1000) // milliseconds; after this time count_surplus_block begins from zero
 #define SURPLUS_BLOCKS_PER_HOST 100 // how many are taken from one address in this time, not counting the first one of each proposer for each slot
 #define DROP_PEERS_ON_SCORE -2
+#define HISTORY_PROOF_INTERVAL (20 * 1000) // milliseconds; a peer may not ask for a trusted block's history again sooner
+#define NO_HELP_TIME (60 * 1000) // milliseconds; after so long without a peer that has what this node needs of the next blocks it says so and looks for others
+#define NO_HELP_TELL_INTERVAL (10 * 60 * 1000) // milliseconds; how often it says so
+#define BLOCK_SENDERS 4 // so many peers are asked to send their new blocks at once
+#define BLOCK_WAIT_FIRST 200 // milliseconds; after the name of a new block, before a peer is asked for it: one of those may send it
+#define BLOCK_WAIT_NEXT 500 // milliseconds; after that, before the next peer is asked
+#define BLOCK_ANSWER_TIME (20 * 1000) // milliseconds
+#define BLOCK_MEMORY (3 * 60 * 1000) // milliseconds; for how long it is remembered who has a block
+#define BLOCK_MAX_OPEN 64 // so many blocks that are not here may a peer name
+#define BLOCK_MAX_DONE 1024 // of so many blocks that are here, or are not wanted, this is remembered
+#define TX_NAMES_INTERVAL 250 // milliseconds; how often peers are told the names of the payments that have come meanwhile
+#define TX_WAIT_NEXT (2 * 1000) // milliseconds; after a peer was asked for a payment, before the next one is
+#define TX_ANSWER_TIME (30 * 1000) // milliseconds
+#define TX_MEMORY (2 * 60 * 1000) // milliseconds; for how long it is remembered who has a payment
+#define TX_MAX_OPEN 2048 // so many payments that are not here may a peer name
+#define TX_MAX_DONE 8192 // of so many payments that are here, or are not wanted, this is remembered
+#define TX_MAX_NAMES 4096 // in one message
+#define TX_MAX_NAMES_PER_MINUTE 65536 // of one peer; a name more is not looked at
+#define TX_ANSWER_SIZE (1024 * 1024) // payments that were asked for come in messages of about this size
 
 namespace cryptonote
 {
@@ -108,7 +135,10 @@ namespace cryptonote
                                                                                                               m_synchronized(offline),
                                                                                                               m_ask_for_txpool_complement(true),
                                                                                                               m_stopping(false),
-                                                                                                              m_no_sync(false)
+                                                                                                              m_no_sync(false),
+                                                                                                              m_vote_relay([&rcore]() -> const pos::known_paths& { return rcore.get_known_vote_paths(); }),
+                                                                                                              m_wanted_blocks(wanted_blocks::settings{BLOCK_WAIT_FIRST, BLOCK_WAIT_NEXT, BLOCK_ANSWER_TIME, BLOCK_MEMORY, BLOCK_MAX_OPEN, BLOCK_MAX_DONE}),
+                                                                                                              m_wanted_txs(wanted_txs::settings{0, TX_WAIT_NEXT, TX_ANSWER_TIME, TX_MEMORY, TX_MAX_OPEN, TX_MAX_DONE})
 
   {
     if(!m_p2p)
@@ -372,6 +402,20 @@ namespace cryptonote
 
     if(context.m_state == cryptonote_connection_context::state_before_handshake && !is_inital)
       return true;
+
+    if (hshd.pruning_seed)
+    {
+      const uint32_t log_stripes = tools::get_pruning_log_stripes(hshd.pruning_seed);
+      if (log_stripes != CRYPTONOTE_PRUNING_LOG_STRIPES || tools::get_pruning_stripe(hshd.pruning_seed) > (1u << log_stripes))
+      {
+        MWARNING(context << " peer claims an unexpected pruning seed, " << hshd.pruning_seed << ", disconnecting");
+        return false;
+      }
+    }
+    context.m_pos_height = hshd.pos_height;
+    context.m_signatures_height = hshd.signatures_height;
+    context.m_proofs_height = hshd.proofs_height;
+    context.m_pruning_seed = hshd.pruning_seed;
  
     if(context.m_state == cryptonote_connection_context::state_synchronizing)
       return true;
@@ -576,19 +620,21 @@ namespace cryptonote
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
-  bool t_cryptonote_protocol_handler<t_core>::get_payload_sync_data(CORE_SYNC_DATA& hshd)
+  bool t_cryptonote_protocol_handler<t_core>::get_payload_sync_data(CORE_SYNC_DATA& hshd, bool what_is_kept)
   {
     m_core.get_blockchain_top(hshd.current_height, hshd.top_id, hshd.cumulative_difficulty);
     hshd.top_version = m_core.get_ideal_hard_fork_version(hshd.current_height);
     hshd.current_height +=1;
+    if (what_is_kept)
+      m_core.get_kept_data(hshd);
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------
     template<class t_core>
-    bool t_cryptonote_protocol_handler<t_core>::get_payload_sync_data(epee::byte_slice& data)
+    bool t_cryptonote_protocol_handler<t_core>::get_payload_sync_data(epee::byte_slice& data, bool what_is_kept)
   {
     CORE_SYNC_DATA hsd = {};
-    get_payload_sync_data(hsd);
+    get_payload_sync_data(hsd, what_is_kept);
     epee::serialization::store_t_to_binary(hsd, data);
     return true;
   }
@@ -636,6 +682,17 @@ namespace cryptonote
       return 1;
     }
     const crypto::hash new_block_id = get_block_hash(new_block);
+    if (!arg.b.proofs.empty() || (new_block.major_version >= HF_VERSION_ETH_POS && !has_pos_signatures(new_block)))
+    {
+      LOG_ERROR_CCONTEXT("sent wrong block: the new block " << new_block_id << " has come without its signatures or proofs, dropping connection");
+      drop_connection(context, true, false);
+      return 1;
+    }
+    bool was_asked = false;
+    {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+      was_asked = m_wanted_blocks.came_from(context.m_connection_id, new_block_id, epee::misc_utils::get_tick_count());
+    }
     const auto fetch_later = [&]() {
       // (if the peer announces more than one meanwhile, any of them can be the one that is missing)
       const bool another = context.m_fetch_later && context.m_later_id != new_block_id;
@@ -650,10 +707,16 @@ namespace cryptonote
       return 1;
     }
     if(m_core.have_block(new_block_id))
+    {
+      no_block_wanted(new_block_id);
       return 1;
-    // On the chain of the delegates the core takes a block whose parent it does not have for a bad one. But then this node has
-    // got behind, or it has just come to the end of a download, and its peer can tell what is missing.
-    if(!m_core.pos_started() && !m_core.have_block(new_block.prev_id))
+    }
+    if(was_asked)
+      prefer_as_block_sender(context);
+    // If its parent is not here, this node has got behind, or it has just come to the end of a download, and its peer can tell
+    // what is missing. Nothing else of this block matters before that. (On the chain of the delegates the core takes such a
+    // block for a bad one. Once proof of stake has started there is none of the old kind that could be missing.)
+    if((new_block.major_version >= HF_VERSION_ETH_POS || !m_core.pos_started()) && !m_core.have_block(new_block.prev_id))
     {
       context.m_state = cryptonote_connection_context::state_synchronizing;
       send_initial_chain_request(context);
@@ -700,10 +763,43 @@ namespace cryptonote
       }
     }
 
+    // A new block comes without the signatures of the votes in it: the votes have come one by one already. `need_signatures`:
+    // the numbers of those that this node has not had itself.
+    std::vector<uint64_t> need_signatures;
+    bool signatures_left_out = false;
+    const uint64_t vote_count = count_pos_votes(new_block, signatures_left_out);
+    const bool all_came = !signatures_left_out;
+    if(vote_count > 0)
+    {
+      if(!m_core.fill_in_pos_votes(new_block, need_signatures))
+      {
+        LOG_ERROR_CCONTEXT("sent wrong block: " << new_block_id << " has more votes than any block can have, dropping connection");
+        drop_connection(context, true, false);
+        return 1;
+      }
+      count_pos_votes(new_block, signatures_left_out);
+    }
+    if(!signatures_left_out && new_block.major_version >= HF_VERSION_ETH_POS && !are_pos_signatures_the_blocks(new_block))
+    {
+      if(all_came)
+      {
+        LOG_ERROR_CCONTEXT("sent wrong block: " << new_block_id << " has come with other signatures than those that it stands for, dropping connection");
+        drop_connection(context, true, false);
+        return 1;
+      }
+      // a validator has signed one of its votes twice, and this node has got the other signature
+      MDEBUG("Not all signatures of votes that are here are those of block " << new_block_id << ", asking for all of them");
+      signatures_left_out = true;
+      need_signatures.resize(vote_count);
+      std::iota(need_signatures.begin(), need_signatures.end(), 0);
+    }
+    if(!signatures_left_out && !all_came)
+      arg.b.block = block_to_blob(new_block);
+
     // All of its transactions are needed. The peer is asked for those that are neither in the pool nor
     // on the chain, unless they have all come with the block. (If only some of them have, nothing is done
     // with those: they have to come again. And nothing of the block is checked before all are here: to
-    // name some that nobody has costs a peer next to nothing.)
+    // name some that nobody has costs a peer next to nothing.) It is the same with the signatures.
     //
     // Instead of requesting missing transactions by hash like BTC,
     // we do it by index (thanks to a suggestion from rapidlymooo) because
@@ -711,10 +807,10 @@ namespace cryptonote
     //
     // Also, remember to pepper some whitespace changes around to bother
     // rapidlymooo ... only because I <3 him.
-    const auto ask_for_missing_txs = [&]() -> bool
+    const auto ask_for_missing_parts = [&]() -> bool
     {
       std::vector<uint64_t> need_tx_indices;
-      bool complete = true;
+      bool complete = !signatures_left_out;
       for(size_t tx_idx = 0; tx_idx < new_block.tx_hashes.size(); ++tx_idx)
       {
         // (only by its hash: a small message can name very many big transactions of the chain.
@@ -731,22 +827,37 @@ namespace cryptonote
         return false;
 
       // request non-mempool txs
-      MDEBUG("We are missing " << need_tx_indices.size() << " txes for this fluffy block");
+      MDEBUG("We are missing " << need_tx_indices.size() << " txes and " << need_signatures.size() << " of " << vote_count << " signatures of votes for this fluffy block");
       for (auto txidx: need_tx_indices)
         MDEBUG("  tx " << new_block.tx_hashes[txidx]);
+      {
+        const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+        if(!m_wanted_blocks.ask_rest(context.m_connection_id, new_block_id, epee::misc_utils::get_tick_count()))
+        {
+          MDEBUG("They are to come from another peer, or this one was asked for them often enough");
+          return true;
+        }
+      }
       NOTIFY_REQUEST_FLUFFY_MISSING_TX::request missing_tx_req;
       missing_tx_req.block_hash = new_block_id;
       missing_tx_req.current_blockchain_height = arg.current_blockchain_height;
       missing_tx_req.missing_tx_indices = std::move(need_tx_indices);
+      missing_tx_req.missing_signatures = need_signatures;
 
       post_notify<NOTIFY_REQUEST_FLUFFY_MISSING_TX>(missing_tx_req, context);
       return true;
     };
-    if(ask_for_missing_txs()) // drats, we don't have everything..
+    if(ask_for_missing_parts()) // drats, we don't have everything..
       return 1;
 
     // whoo-hoo we've got em all ..
-    MDEBUG("We have all needed txes for this fluffy block");
+    MDEBUG("We have all needed txes and signatures for this fluffy block");
+
+    // others are asked for it
+    const auto block_is_useless = [&]() {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+      m_wanted_blocks.useless(context.m_connection_id, new_block_id, epee::misc_utils::get_tick_count());
+    };
 
     // What the block has brought into the pool leaves it again if nothing comes of the block. (This runs last.)
     std::vector<crypto::hash> txs_brought;
@@ -766,6 +877,7 @@ namespace cryptonote
         if(failed)
         {
           LOG_PRINT_CCONTEXT_L1("Block verification failed: transaction verification failed, dropping connection");
+          block_is_useless();
           drop_connection(context, true, false);
           return 1;
         }
@@ -802,9 +914,14 @@ namespace cryptonote
       }
     }
 
+    if( bvc.m_added_to_main_chain || bvc.m_pos_side_block || bvc.m_already_exists || bvc.m_pos_conflicts_with_final || bvc.m_pos_bad_txs || m_core.have_block(new_block_id) )
+      no_block_wanted(new_block_id);
+    if( bvc.m_added_to_main_chain )
+      no_transactions_wanted(new_block.tx_hashes);
     if( bvc.m_verifivation_failed && !bvc.m_missing_txs && !bvc.m_pos_bad_txs )
     {
       LOG_PRINT_CCONTEXT_L0("Block verification failed, dropping connection");
+      block_is_useless();
       drop_connection(context, true, false);
       return 1;
     }
@@ -851,7 +968,7 @@ namespace cryptonote
         m_core.settle_block_txs(new_block_id, txs_brought);
         txs_brought.clear();
         txs_came.clear();
-        if(ask_for_missing_txs())
+        if(ask_for_missing_parts())
           return 1;
       }
       context.m_state = cryptonote_connection_context::state_synchronizing;
@@ -870,7 +987,7 @@ namespace cryptonote
       drop_connection(context, false, false);
       return 1;
     }
-    MLOG_P2P_MESSAGE("Received NOTIFY_REQUEST_FLUFFY_MISSING_TX (" << arg.missing_tx_indices.size() << " txes), block hash " << arg.block_hash);
+    MLOG_P2P_MESSAGE("Received NOTIFY_REQUEST_FLUFFY_MISSING_TX (" << arg.missing_tx_indices.size() << " txes, " << arg.missing_signatures.size() << " signatures), block hash " << arg.block_hash);
     
     std::vector<std::pair<cryptonote::blobdata, block>> local_blocks;
     std::vector<cryptonote::blobdata> local_txs;
@@ -893,10 +1010,21 @@ namespace cryptonote
       return 1;
     }
 
+    if (b.major_version >= HF_VERSION_ETH_POS && !has_pos_signatures(b))
+    {
+      LOG_PRINT_CCONTEXT_L1("Block " << arg.block_hash << " is an old one whose signatures are gone here, request for it ignored");
+      return 1;
+    }
+
     std::vector<crypto::hash> txids;
     txids.reserve(b.tx_hashes.size());
     NOTIFY_NEW_FLUFFY_BLOCK::request fluffy_response;
-    fluffy_response.b.block = t_serializable_object_to_blob(b);
+    if (!block_to_blob_without_vote_signatures(b, arg.missing_signatures, fluffy_response.b.block))
+    {
+      LOG_ERROR_CCONTEXT("Failed to handle request NOTIFY_REQUEST_FLUFFY_MISSING_TX, request is asking for the signature of a vote that block " << arg.block_hash << " does not have, dropping connection");
+      drop_connection(context, false, false);
+      return 1;
+    }
     fluffy_response.current_blockchain_height = arg.current_blockchain_height;
     std::vector<bool> seen(b.tx_hashes.size(), false);
     for(auto& tx_idx: arg.missing_tx_indices)
@@ -1050,6 +1178,26 @@ namespace cryptonote
     }
     for (const auto &blob: arg.txs)
       MLOGIF_P2P_MESSAGE(cryptonote::transaction tx; crypto::hash hash; bool ret = cryptonote::parse_and_validate_tx_from_blob(blob, tx, hash);, ret, "Including transaction " << hash);
+
+    std::vector<crypto::hash> ids(arg.txs.size());
+    for (size_t i = 0; i < arg.txs.size(); ++i)
+    {
+      cryptonote::transaction tx;
+      if (!cryptonote::parse_unexpanded_tx_from_blob(arg.txs[i], tx, ids[i]))
+      {
+        LOG_PRINT_CCONTEXT_L1("Transaction in notification cannot be read, dropping connection");
+        drop_connection(context, false, false);
+        return 1;
+      }
+    }
+    {
+      const uint64_t now = epee::misc_utils::get_tick_count();
+      const boost::unique_lock<boost::mutex> lock{m_wanted_txs_mutex};
+      for (const crypto::hash &id: ids)
+        m_wanted_txs.came_from(context.m_connection_id, cryptonote::get_tx_name(id), now);
+    }
+    // (whatever becomes of them, no other peer is asked for them for a while)
+    const epee::scope_guard no_more([&]() { no_transactions_wanted(ids); });
 
     std::vector<cryptonote::blobdata> newtxs;
     newtxs.reserve(arg.txs.size());
@@ -1254,6 +1402,14 @@ namespace cryptonote
         drop_connection(context, false, false);
         return 1;
       }
+      const bool pos_block = b.major_version >= HF_VERSION_ETH_POS;
+      if ((pos_block && context.m_asked_for_signatures && !has_pos_signatures(b))
+          || (!block_entry.proofs.empty() && (!pos_block || context.m_asked_for_proofs || block_entry.proofs.size() != block_entry.txs.size())))
+      {
+        LOG_ERROR_CCONTEXT("sent wrong NOTIFY_RESPONSE_GET_OBJECTS: block with id=" << block_hash << " has come without the signatures or proofs that were asked for, dropping connection");
+        drop_connection(context, true, false);
+        return 1;
+      }
 
       // if first block
       if (start_height == std::numeric_limits<uint64_t>::max())
@@ -1310,10 +1466,20 @@ namespace cryptonote
 
     if(context.m_requested_objects.size())
     {
-      MERROR("returned not all requested objects (context.m_requested_objects.size()="
-        << context.m_requested_objects.size() << "), dropping connection");
-      drop_connection(context, false, false);
-      return 1;
+      // An answer that would get too large ends early, with the first ones of the blocks. Nothing is missing then, and the
+      // others are asked for again.
+      const uint64_t next_height = start_height + arg.blocks.size();
+      if (!arg.missed_ids.empty() || start_height != context.m_expect_height || !context.get_expected_hash(next_height))
+      {
+        MERROR("returned not all requested objects (context.m_requested_objects.size()="
+          << context.m_requested_objects.size() << "), dropping connection");
+        drop_connection(context, false, false);
+        return 1;
+      }
+      MDEBUG(context << " sent " << arg.blocks.size() << " blocks of " << blocks_size << " bytes, " << context.m_requested_objects.size() << " are to be asked for again");
+      context.m_requested_objects.clear();
+      context.m_needed_objects.assign(context.m_expected_heights.begin() + (next_height - context.m_expected_heights_start), context.m_expected_heights.end());
+      context.m_last_response_height = context.m_expected_heights_start + context.m_expected_heights.size() - 1;
     }
 
     // get the last parsed block, which should be the highest one
@@ -1415,13 +1581,19 @@ skip:
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::next_blocks_are_due(boost::uuids::uuid &connection_id) const
   {
+    uint64_t height = 0;
     blobdata blob;
-    if (!m_block_queue.get_next_block(blob, connection_id))
+    if (!m_block_queue.get_next_block(height, blob, connection_id))
       return false;
     // (a parent that is in the queue as well comes after them there, or they would not be the next: so they are bad)
     block b;
-    return !parse_and_validate_block_from_blob(blob, b) || m_core.have_block(b.prev_id)
-        || !m_block_queue.requested(b.prev_id) || m_block_queue.have_height(b.prev_id) != std::numeric_limits<uint64_t>::max();
+    if (!parse_and_validate_block_from_blob(blob, b) || m_core.have_block(b.prev_id))
+      return true;
+    if (m_block_queue.requested(b.prev_id))
+      return m_block_queue.have_height(b.prev_id) != std::numeric_limits<uint64_t>::max();
+    // (their peer did not have what is needed of the blocks before them, and another one brings those)
+    const uint64_t gap = m_block_queue.get_next_needed_height(m_core.get_current_blockchain_height());
+    return gap >= height || !somebody_has(gap, get_block_needs(), boost::uuids::nil_uuid());
   }
 
   template<class t_core>
@@ -1533,6 +1705,21 @@ skip:
             bool parent_requested = m_block_queue.requested(new_block.prev_id);
             if (!parent_requested)
             {
+              // Nobody has been asked for the blocks before them, if their peer did not have what is needed of those. Then
+              // another one brings them, or this one does.
+              const uint64_t gap = m_block_queue.get_next_needed_height(previous_height);
+              if (gap < start_height)
+              {
+                const block_needs needs = get_block_needs();
+                const bool has_it = gap < context.m_remote_blockchain_height && !needs.get_lack(context, gap);
+                if (has_it ? gap <= context.m_last_response_height && gap + context.m_needed_objects.size() > context.m_last_response_height
+                    : somebody_has(gap, needs, context.m_connection_id))
+                {
+                  MDEBUG(context << " blocks " << gap << " to " << (start_height - 1) << " come first, and nobody has been asked for them yet. Going back to download");
+                  goto skip;
+                }
+              }
+
               // this can happen if a connection was sicced onto a late span, if it did not have those blocks,
               // since we don't know that at the sic time
               LOG_ERROR_CCONTEXT("Got block with unknown parent which was not requested - querying block hashes");
@@ -1567,7 +1754,9 @@ skip:
           const boost::posix_time::ptime start = boost::posix_time::microsec_clock::universal_time();
           const uint64_t started = epee::misc_utils::get_tick_count();
 
-          m_core.prepare_handle_incoming_blocks(blocks);
+          // (see cryptonote_core/trusted_history.h)
+          const uint64_t vouched_height = m_core.get_vouched_height();
+          m_core.prepare_handle_incoming_blocks(blocks, new_block.major_version >= HF_VERSION_ETH_POS && start_height + blocks.size() - 1 <= vouched_height);
 
           // false if the database could not take the span's blocks
           const auto end_of_span = [&]()
@@ -1623,16 +1812,25 @@ skip:
             // what the block brings into the pool leaves it again if nothing comes of the block
             crypto::hash block_id = crypto::null_hash;
             std::vector<crypto::hash> txs_brought;
-            bool wanted = true;
+            bool wanted = true, vouched = false;
             std::vector<tx_verification_context> tvc;
-            if (!block_entry.txs.empty())
+            if (!block_entry.txs.empty() || start_height <= vouched_height)
             {
               block b;
               if (parse_and_validate_block_from_blob(block_entry.block, b))
               {
                 block_id = get_block_hash(b);
+                vouched = m_core.vouches_for(b, block_id);
+                if (!vouched && !block_entry.proofs.empty())
+                {
+                  // (it did when the block was asked for)
+                  LOG_PRINT_CCONTEXT_L0("Block " << block_id << " has come without the proofs in its transactions, and the trusted block does not vouch for it any more");
+                  bvc.m_not_now = true;
+                  wanted = false;
+                }
                 // (who has made a proof of stake block is looked at before its transactions)
-                wanted = m_core.check_block_maker(b, block_id, block_entry.txs, bvc);
+                if (!vouched && wanted && !block_entry.txs.empty())
+                  wanted = m_core.check_block_maker(b, block_id, block_entry.txs, bvc);
               }
               else
               {
@@ -1640,7 +1838,7 @@ skip:
                 bvc.m_verifivation_failed = true;
                 wanted = false;
               }
-              if (wanted)
+              if (wanted && !vouched && !block_entry.txs.empty())
               {
                 m_core.handle_block_txs(b, block_entry.txs, tvc, txs_brought);
                 if (tvc.size() != block_entry.txs.size())
@@ -1690,7 +1888,9 @@ skip:
 
             TIME_MEASURE_START(block_process_time);
 
-            if (wanted)
+            if (vouched)
+              m_core.handle_vouched_block(block_entry, bvc);
+            else if (wanted)
               m_core.handle_incoming_block(block_entry.block, bvc, false); // <--- process block
             m_core.settle_block_txs(block_id, txs_brought);
 
@@ -1876,8 +2076,373 @@ skip:
     m_idle_peer_kicker.do_call(boost::bind(&t_cryptonote_protocol_handler<t_core>::kick_idle_peers, this));
     m_standby_checker.do_call(boost::bind(&t_cryptonote_protocol_handler<t_core>::check_standby_peers, this));
     m_sync_search_checker.do_call(boost::bind(&t_cryptonote_protocol_handler<t_core>::update_sync_search, this));
+    m_help_checker.do_call(boost::bind(&t_cryptonote_protocol_handler<t_core>::look_for_help, this));
     see_if_synchronized();
     return m_core.on_idle();
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::on_tick()
+  {
+    std::vector<vote_relay::connection> connections;
+    std::vector<peer> peers;
+    m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+    {
+      if (context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
+      {
+        connections.push_back(vote_relay::connection{context.m_connection_id, peer_id != 0});
+        peers.push_back(peer{context.m_connection_id, !context.m_is_income, peer_id != 0, peer_id != 0 && context.m_state == cryptonote_connection_context::state_normal && !context.m_pos_apart});
+      }
+      return true;
+    });
+    look_after_blocks(peers, epee::misc_utils::get_tick_count());
+    look_after_transactions(peers, epee::misc_utils::get_tick_count());
+    std::vector<boost::uuids::uuid> useless;
+    send_vote_messages(m_vote_relay.tick(connections, epee::misc_utils::get_tick_count(), useless));
+    for (const boost::uuids::uuid &id: useless)
+      m_p2p->for_connection(id, [this](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+      {
+        LOG_PRINT_CCONTEXT_L1("The peer names votes and does not send most of them, dropping connection");
+        drop_connection(context, false, false);
+        return true;
+      });
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::look_after_blocks(const std::vector<peer>& peers, uint64_t now)
+  {
+    std::vector<boost::uuids::uuid> new_senders, useless;
+    wanted_blocks::requests requests;
+    {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+      if (now - m_blocks_last_look >= 1000)
+      {
+        m_blocks_last_look = now;
+        std::unordered_map<boost::uuids::uuid, bool, boost::hash<boost::uuids::uuid>> usable;
+        for (const peer& p: peers)
+        {
+          usable.emplace(p.id, p.usable);
+          if (m_wanted_blocks.is_useless(p.id))
+            useless.push_back(p.id);
+        }
+        for (const boost::uuids::uuid& id: m_wanted_blocks.peers())
+          if (!usable.count(id))
+            m_wanted_blocks.forget_peer(id, now);
+        m_block_senders.erase(std::remove_if(m_block_senders.begin(), m_block_senders.end(), [&usable](const boost::uuids::uuid& id) { const auto u = usable.find(id); return u == usable.end() || !u->second; }), m_block_senders.end());
+        // (those that this node has chosen itself come first: anybody can make many connections to it)
+        for (const bool chosen_by_us: {true, false})
+        {
+          std::vector<boost::uuids::uuid> candidates;
+          for (const peer& p: peers)
+            if (p.usable && p.chosen_by_us == chosen_by_us && std::find(m_block_senders.begin(), m_block_senders.end(), p.id) == m_block_senders.end())
+              candidates.push_back(p.id);
+          std::shuffle(candidates.begin(), candidates.end(), crypto::random_device{});
+          for (size_t i = 0; i < candidates.size() && m_block_senders.size() < BLOCK_SENDERS; ++i)
+          {
+            m_block_senders.push_back(candidates[i]);
+            new_senders.push_back(candidates[i]);
+          }
+        }
+      }
+      requests = m_wanted_blocks.due(now);
+    }
+    for (const boost::uuids::uuid& id: new_senders)
+      ask_for_blocks_at_once(id, true);
+    for (const auto& r: requests)
+    {
+      for (const crypto::hash& id: r.second)
+      {
+        MCINFO("net.p2p.msg", "-->>NOTIFY_REQUEST_FLUFFY_MISSING_TX: block " << id << " from connection " << r.first);
+        NOTIFY_REQUEST_FLUFFY_MISSING_TX::request request = AUTO_VAL_INIT(request);
+        request.block_hash = id;
+        request.current_blockchain_height = m_core.get_current_blockchain_height();
+        send_to_peer<NOTIFY_REQUEST_FLUFFY_MISSING_TX>(r.first, request);
+      }
+    }
+    for (const boost::uuids::uuid& id: useless)
+      m_p2p->for_connection(id, [this](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+      {
+        LOG_PRINT_CCONTEXT_L1("The peer names blocks and does not send most of them, dropping connection");
+        drop_connection(context, false, false);
+        return true;
+      });
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::look_after_transactions(const std::vector<peer>& peers, uint64_t now)
+  {
+    std::vector<boost::uuids::uuid> useless;
+    std::vector<std::pair<boost::uuids::uuid, std::vector<uint64_t>>> names;
+    wanted_txs::requests requests;
+    {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_txs_mutex};
+      if (now - m_txs_last_look >= 1000)
+      {
+        m_txs_last_look = now;
+        std::unordered_set<boost::uuids::uuid, boost::hash<boost::uuids::uuid>> there;
+        for (const peer& p: peers)
+        {
+          there.insert(p.id);
+          if (m_wanted_txs.is_useless(p.id))
+            useless.push_back(p.id);
+        }
+        for (const boost::uuids::uuid& id: m_wanted_txs.peers())
+          if (!there.count(id))
+            m_wanted_txs.forget_peer(id, now);
+      }
+      requests = m_wanted_txs.due(now);
+      if (!m_new_tx_names.empty() && now - m_txs_last_names >= TX_NAMES_INTERVAL)
+      {
+        m_txs_last_names = now;
+        for (const peer& p: peers)
+        {
+          if (!p.shaken_hands)
+            continue;
+          std::vector<uint64_t> unknown;
+          for (const uint64_t name: m_new_tx_names)
+            if (!m_wanted_txs.has(p.id, name))
+              unknown.push_back(name);
+          if (!unknown.empty())
+            names.emplace_back(p.id, std::move(unknown));
+        }
+        m_new_tx_names.clear();
+      }
+    }
+    ask_for_transactions(requests);
+    for (const auto& n: names)
+    {
+      for (size_t i = 0; i < n.second.size(); i += TX_MAX_NAMES)
+      {
+        NOTIFY_TRANSACTION_NAMES::request request = AUTO_VAL_INIT(request);
+        request.names.assign(n.second.begin() + i, n.second.begin() + std::min<size_t>(n.second.size(), i + TX_MAX_NAMES));
+        send_to_peer<NOTIFY_TRANSACTION_NAMES>(n.first, request);
+      }
+    }
+    for (const boost::uuids::uuid& id: useless)
+      m_p2p->for_connection(id, [this](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+      {
+        LOG_PRINT_CCONTEXT_L1("The peer names transactions and does not send most of them, dropping connection");
+        drop_connection(context, false, false);
+        return true;
+      });
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::ask_for_transactions(const wanted_txs::requests& requests)
+  {
+    for (const auto& r: requests)
+    {
+      for (size_t i = 0; i < r.second.size(); i += TX_MAX_NAMES)
+      {
+        NOTIFY_REQUEST_TRANSACTIONS::request request = AUTO_VAL_INIT(request);
+        request.names.assign(r.second.begin() + i, r.second.begin() + std::min<size_t>(r.second.size(), i + TX_MAX_NAMES));
+        MCINFO("net.p2p.msg", "-->>NOTIFY_REQUEST_TRANSACTIONS: " << request.names.size() << " txes from connection " << r.first);
+        send_to_peer<NOTIFY_REQUEST_TRANSACTIONS>(r.first, request);
+      }
+    }
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::no_transactions_wanted(const std::vector<crypto::hash>& ids)
+  {
+    const uint64_t now = epee::misc_utils::get_tick_count();
+    const boost::unique_lock<boost::mutex> lock{m_wanted_txs_mutex};
+    for (const crypto::hash& id: ids)
+      m_wanted_txs.done(get_tx_name(id), now);
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::name_transactions(const std::vector<blobdata>& txs)
+  {
+    std::vector<crypto::hash> ids;
+    for (const blobdata& blob: txs)
+    {
+      transaction tx;
+      crypto::hash id;
+      if (parse_unexpanded_tx_from_blob(blob, tx, id))
+        ids.push_back(id);
+      else
+        MERROR("A transaction that is to be passed on cannot be read");
+    }
+    no_transactions_wanted(ids);
+    const boost::unique_lock<boost::mutex> lock{m_wanted_txs_mutex};
+    for (const crypto::hash& id: ids)
+      m_new_tx_names.push_back(get_tx_name(id));
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_notify_transaction_names(int command, NOTIFY_TRANSACTION_NAMES::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_TRANSACTION_NAMES (" << arg.names.size() << " txes)");
+    if (context.m_state != cryptonote_connection_context::state_normal || context.m_remote_address.get_zone() != epee::net_utils::zone::public_)
+      return 1;
+    if (arg.names.size() > TX_MAX_NAMES)
+    {
+      LOG_ERROR_CCONTEXT("Too many names of transactions in one message, dropping connection");
+      drop_connection(context, true, false);
+      return 1;
+    }
+    if (!is_synchronized() || m_no_sync)
+    {
+      LOG_DEBUG_CC(context, "Received names of transactions while syncing, ignored");
+      return 1;
+    }
+    uint64_t now = epee::misc_utils::get_tick_count();
+    if (now - context.m_tx_names_since >= 60 * 1000)
+    {
+      context.m_tx_names_since = now;
+      context.m_tx_names = 0;
+    }
+    context.m_tx_names += arg.names.size();
+    if (context.m_tx_names > TX_MAX_NAMES_PER_MINUTE)
+    {
+      LOG_DEBUG_CC(context, "The peer names too many transactions, ignored");
+      return 1;
+    }
+
+    std::vector<uint64_t> unknown;
+    {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_txs_mutex};
+      for (const uint64_t name: arg.names)
+      {
+        const bool is_new = m_wanted_txs.is_new(name);
+        if (!m_wanted_txs.named(context.m_connection_id, name, now))
+          break;      // (of a peer that names more than there can be the rest does not count)
+        if (is_new)
+          unknown.push_back(name);
+      }
+    }
+    std::vector<uint64_t> here;
+    for (const uint64_t name: unknown)
+      if (!m_core.find_transactions(name).empty())
+        here.push_back(name);
+    wanted_txs::requests requests;
+    {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_txs_mutex};
+      now = epee::misc_utils::get_tick_count();
+      for (const uint64_t name: here)
+        m_wanted_txs.done(name, now);
+      requests = m_wanted_txs.due(now);
+    }
+    ask_for_transactions(requests);
+    return 1;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_request_transactions(int command, NOTIFY_REQUEST_TRANSACTIONS::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_REQUEST_TRANSACTIONS (" << arg.names.size() << " txes)");
+    if (context.m_state == cryptonote_connection_context::state_before_handshake || context.m_remote_address.get_zone() != epee::net_utils::zone::public_ || arg.names.size() > TX_MAX_NAMES)
+    {
+      LOG_ERROR_CCONTEXT("Requested transactions before handshake, over a hidden network, or too many, dropping connection");
+      drop_connection(context, false, false);
+      return 1;
+    }
+    std::sort(arg.names.begin(), arg.names.end());
+    arg.names.erase(std::unique(arg.names.begin(), arg.names.end()), arg.names.end());
+
+    std::vector<blobdata> txs;
+    size_t size = 0;
+    const auto send = [&]()
+    {
+      if (txs.empty())
+        return;
+      MLOG_P2P_MESSAGE("-->>NOTIFY_NEW_TRANSACTIONS: txs.size()=" << txs.size());
+      m_p2p->invoke_notify_to_peer(NOTIFY_NEW_TRANSACTIONS::ID, levin::make_tx_message(std::move(txs), m_core.pad_transactions()), context);
+      txs.clear();
+      size = 0;
+    };
+    for (const uint64_t name: arg.names)
+    {
+      for (const crypto::hash& id: m_core.find_transactions(name))
+      {
+        // (those on the chain are not in the pool)
+        blobdata tx;
+        if (!m_core.get_pool_transaction(id, tx))
+          continue;
+        size += tx.size();
+        txs.push_back(std::move(tx));
+        if (size >= TX_ANSWER_SIZE)
+          send();
+      }
+    }
+    send();
+    return 1;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::ask_for_blocks_at_once(const boost::uuids::uuid& peer, bool at_once)
+  {
+    MCINFO("net.p2p.msg", "-->>NOTIFY_BLOCKS_AT_ONCE: " << at_once << " to connection " << peer);
+    NOTIFY_BLOCKS_AT_ONCE::request request = AUTO_VAL_INIT(request);
+    request.at_once = at_once;
+    send_to_peer<NOTIFY_BLOCKS_AT_ONCE>(peer, request);
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::prefer_as_block_sender(const cryptonote_connection_context& context)
+  {
+    if (context.m_pos_apart || context.m_remote_address.get_zone() != epee::net_utils::zone::public_)
+      return;
+    boost::optional<boost::uuids::uuid> replaced;
+    {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+      if (std::find(m_block_senders.begin(), m_block_senders.end(), context.m_connection_id) != m_block_senders.end())
+        return;
+      if (m_block_senders.size() >= BLOCK_SENDERS)
+      {
+        const auto place = m_block_senders.begin() + crypto::rand_idx(m_block_senders.size());
+        replaced = *place;
+        m_block_senders.erase(place);
+      }
+      m_block_senders.push_back(context.m_connection_id);
+    }
+    if (replaced)
+      ask_for_blocks_at_once(*replaced, false);
+    ask_for_blocks_at_once(context.m_connection_id, true);
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::no_block_wanted(const crypto::hash& id)
+  {
+    const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+    m_wanted_blocks.done(id, epee::misc_utils::get_tick_count());
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_notify_new_block_name(int command, NOTIFY_NEW_BLOCK_NAME::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_NEW_BLOCK_NAME " << arg.id);
+    if (context.m_state != cryptonote_connection_context::state_normal || context.m_remote_address.get_zone() != epee::net_utils::zone::public_)
+      return 1;
+    if (!is_synchronized() || m_no_sync)
+    {
+      LOG_DEBUG_CC(context, "Received the name of a new block while syncing, ignored");
+      return 1;
+    }
+    bool is_new = false;
+    {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+      is_new = m_wanted_blocks.is_new(arg.id);
+    }
+    // (that can take a while, if blocks are added now)
+    const bool here = is_new && m_core.have_block(arg.id);
+    const uint64_t now = epee::misc_utils::get_tick_count();
+    const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+    if (here)
+      m_wanted_blocks.done(arg.id, now);
+    if (!m_wanted_blocks.named(context.m_connection_id, arg.id, now))
+      LOG_DEBUG_CC(context, "The peer has named too many blocks that are not here, block " << arg.id << " is ignored");
+    return 1;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_notify_blocks_at_once(int command, NOTIFY_BLOCKS_AT_ONCE::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_BLOCKS_AT_ONCE: " << arg.at_once);
+    context.m_blocks_at_once = arg.at_once;
+    return 1;
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
@@ -1980,6 +2545,156 @@ skip:
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
+  typename t_cryptonote_protocol_handler<t_core>::block_needs t_cryptonote_protocol_handler<t_core>::get_block_needs() const
+  {
+    block_needs needs;
+    needs.vouched_height = m_core.get_vouched_height();
+    needs.pruning_seed = m_core.get_pruning_seed();
+    needs.without_proofs_to = m_without_proofs_to;
+    const uint64_t height = std::max<uint64_t>(m_core.get_target_blockchain_height(), m_core.get_current_blockchain_height());
+    const uint64_t tip_blocks = tools::get_pruning_tip_blocks();
+    needs.newest_height = height > tip_blocks ? height - tip_blocks : 0;
+    return needs;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  uint32_t t_cryptonote_protocol_handler<t_core>::block_needs::get_lack(const cryptonote_connection_context& context, uint64_t height) const
+  {
+    if (context.m_pos_height == 0 || height < context.m_pos_height)
+      return cryptonote_connection_context::lacks_nothing;
+    if (signatures(height) && height < context.m_signatures_height)
+      return cryptonote_connection_context::lacks_signatures;
+    if (proofs(height) && height < context.m_proofs_height && (!context.m_pruning_seed || !tools::has_unpruned_block(height, CRYPTONOTE_MAX_BLOCK_NUMBER, context.m_pruning_seed)))
+      return cryptonote_connection_context::lacks_proofs;
+    return cryptonote_connection_context::lacks_nothing;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::somebody_has(uint64_t height, const block_needs& needs, const boost::uuids::uuid& except) const
+  {
+    bool found = false;
+    m_p2p->for_each_connection([&](const cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+    {
+      found = (context.m_state == cryptonote_connection_context::state_synchronizing || context.m_state == cryptonote_connection_context::state_standby)
+          && context.m_connection_id != except && context.m_remote_address.get_zone() == epee::net_utils::zone::public_
+          && height < context.m_remote_blockchain_height && !needs.get_lack(context, height);
+      return !found;
+    });
+    return found;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  uint32_t t_cryptonote_protocol_handler<t_core>::get_next_needed_pruning_stripe() const
+  {
+    if (m_synchronized)
+      return 0;
+    const block_needs needs = get_block_needs();
+    uint64_t height = m_block_queue.get_next_needed_height(m_core.get_current_blockchain_height());
+    // that of the next block, or if there are peers with it that of the blocks after it
+    for (int i = 0; i < 2; ++i)
+    {
+      // (the trusted block vouches for these, and this node keeps those of its own stripe only)
+      if (height <= needs.vouched_height && needs.pruning_seed)
+        height = std::min(tools::get_next_unpruned_block_height(height, CRYPTONOTE_MAX_BLOCK_NUMBER, needs.pruning_seed), needs.vouched_height + 1);
+      if (height >= needs.newest_height)
+        return 0;
+      unsigned int peers = 0;
+      m_p2p->for_each_connection([&](const cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+      {
+        if (context.m_state >= cryptonote_connection_context::state_synchronizing && context.m_remote_address.get_zone() == epee::net_utils::zone::public_
+            && height < context.m_remote_blockchain_height && !needs.get_lack(context, height))
+          ++peers;
+        return true;
+      });
+      const uint32_t stripe = tools::get_pruning_stripe(height, CRYPTONOTE_MAX_BLOCK_NUMBER, CRYPTONOTE_PRUNING_LOG_STRIPES);
+      if (peers < 2)
+        return stripe;
+      height = tools::get_next_pruned_block_height(height, CRYPTONOTE_MAX_BLOCK_NUMBER, tools::make_pruning_seed(stripe, CRYPTONOTE_PRUNING_LOG_STRIPES));
+    }
+    return 0;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::look_for_help()
+  {
+    const uint64_t now = epee::misc_utils::get_tick_count(), height = m_core.get_current_blockchain_height();
+    unsigned int n_out = 0;
+    bool any = false, helpful = false;
+    uint32_t lacks = 0;
+    boost::uuids::uuid useless = boost::uuids::nil_uuid();
+    time_t useless_since = 0;
+    m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+    {
+      if (context.m_remote_address.get_zone() != epee::net_utils::zone::public_ || context.m_state == cryptonote_connection_context::state_before_handshake)
+        return true;
+      any = true;
+      if (!context.m_is_income)
+        ++n_out;
+      if (context.m_state == cryptonote_connection_context::state_normal)
+        return true;
+      const uint32_t lack = context.m_lacks;
+      if (!lack)
+        helpful = true;
+      lacks |= lack;
+      if (lack && !context.m_is_income && (useless.is_nil() || context.m_started < useless_since))
+      {
+        useless = context.m_connection_id;
+        useless_since = context.m_started;
+      }
+      return true;
+    });
+    const bool wants_history = m_core.wants_history_proof();
+    if (height != m_no_help_height || !any || (!wants_history && (helpful || !lacks)))
+    {
+      m_no_help_height = height;
+      m_no_help_since = now;
+      return true;
+    }
+    if (now - m_no_help_since < NO_HELP_TIME)
+      return true;
+
+    const block_needs needs = get_block_needs();
+    const uint64_t next = m_block_queue.get_next_needed_height(height);
+    if (!wants_history && !(lacks & cryptonote_connection_context::lacks_signatures) && needs.pruning_seed && next <= needs.vouched_height)
+    {
+      // The blocks are in the stripe that this node keeps (or among the newest ones), and the trusted block vouches for
+      // them: they can be taken without the proofs. What nobody has any more must not keep this node from the rest.
+      const uint64_t end = std::min(needs.vouched_height + 1, next >= needs.newest_height ? needs.vouched_height + 1
+          : std::max(next + 1, tools::get_next_pruned_block_height(next, CRYPTONOTE_MAX_BLOCK_NUMBER, needs.pruning_seed)));
+      MGINFO_YELLOW("No connected node has the signatures and proofs in the payments of the blocks " << next << " to " << (end - 1) << ", which this node is to keep. It takes the blocks without them");
+      m_without_proofs_to = end;
+      m_no_help_since = now;
+      return true;
+    }
+    if (!m_no_help_told || now - m_no_help_told >= NO_HELP_TELL_INTERVAL)
+    {
+      m_no_help_told = now;
+      if (wants_history)
+        MGINFO_YELLOW("No connected node has shown yet what the trusted block " << m_core.get_trusted_block() << " stands on. A node can do that when it has the block on its chain and the block is final there");
+      else if (lacks & cryptonote_connection_context::lacks_signatures)
+        MGINFO_YELLOW("The next blocks, from height " << next << " on, are so old that no connected node has their signatures any more, and without them this node cannot tell whether they are the right ones. "
+            "Start it with --trusted-block and the id of a block that has become final not long ago, from a source that you trust");
+      else if (next > needs.vouched_height)
+        MGINFO_YELLOW("No connected node has the signatures and proofs in the payments of all of the next blocks, from height " << next << " on, and without them this node cannot check the payments. "
+            "It waits for one that does. (Or start it with --trusted-block and the id of a block that has become final within the last day, from a source that you trust)");
+      else
+        MGINFO_YELLOW("This node is to keep the signatures and proofs of all payments, and no connected node has those of the next blocks, from height " << next << " on. It waits for one that does");
+    }
+    // room for others
+    if (!useless.is_nil() && n_out >= get_max_out_peers(epee::net_utils::zone::public_))
+    {
+      m_no_help_since = now;
+      m_p2p->for_connection(useless, [this](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool
+      {
+        MINFO(context << "closing a connection to a node that does not have what this one needs of the next blocks, to find others");
+        drop_connection(context, false, false);
+        return true;
+      });
+    }
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::check_standby_peers()
   {
     // A connection that has nothing to do can be called as well. (But a chain is never fetched over a hidden network)
@@ -2063,8 +2778,72 @@ skip:
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_request_history_proof(int command, NOTIFY_REQUEST_HISTORY_PROOF::request& arg, cryptonote_connection_context& context)
+  {
+    if (context.m_state == cryptonote_connection_context::state_before_handshake)
+    {
+      LOG_ERROR_CCONTEXT("Requested a block's history before handshake, dropping connection");
+      drop_connection(context, false, false);
+      return 1;
+    }
+    MLOG_P2P_MESSAGE("Received NOTIFY_REQUEST_HISTORY_PROOF (" << arg.block << ")");
+    const uint64_t now = epee::misc_utils::get_tick_count();
+    if (context.m_history_proof_sent && now - context.m_history_proof_sent < HISTORY_PROOF_INTERVAL)
+    {
+      LOG_ERROR_CCONTEXT("Requested a block's history too often, dropping connection");
+      drop_connection(context, false, false);
+      return 1;
+    }
+    context.m_history_proof_sent = now;
+    NOTIFY_RESPONSE_HISTORY_PROOF::request r;
+    if (!m_core.get_history_proof(arg.block, r.proof))
+      r.proof = history_proof();
+    LOG_PRINT_CCONTEXT_L2("-->>NOTIFY_RESPONSE_HISTORY_PROOF: blocks.size()=" << r.proof.blocks.size() << ", groups.size()=" << r.proof.groups.size());
+    post_notify<NOTIFY_RESPONSE_HISTORY_PROOF>(r, context);
+    return 1;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_response_history_proof(int command, NOTIFY_RESPONSE_HISTORY_PROOF::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_RESPONSE_HISTORY_PROOF (" << arg.proof.blocks.size() << " blocks)");
+    if (context.m_expect_response != NOTIFY_RESPONSE_HISTORY_PROOF::ID)
+    {
+      LOG_ERROR_CCONTEXT("Got NOTIFY_RESPONSE_HISTORY_PROOF out of the blue, dropping connection");
+      drop_connection(context, true, false);
+      return 1;
+    }
+    context.m_expect_response = 0;
+    context.m_last_request_time = boost::date_time::not_a_date_time;
+    std::string err;
+    // (another peer can have shown it meanwhile)
+    if (m_core.wants_history_proof() && arg.proof.blocks.empty())
+    {
+      // It does not have the trusted block, or the block is not final there yet. It is asked again after it has told its height again.
+      LOG_PRINT_CCONTEXT_L1("The peer cannot show what the trusted block stands on");
+      context.set_state_normal();
+      return 1;
+    }
+    if (m_core.wants_history_proof() && !m_core.take_history_proof(arg.proof, err) && m_core.wants_history_proof())
+    {
+      LOG_ERROR_CCONTEXT("What the peer has shown of the trusted block's history does not hold: " << err << ", dropping connection");
+      drop_connection_with_score(context, 5, false);
+      return 1;
+    }
+    send_initial_chain_request(context);
+    return 1;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::should_download_next_span(cryptonote_connection_context& context) const
   {
+    const auto cannot_serve = [this, &context](uint64_t height)
+    {
+      if (!get_block_needs().get_lack(context, height))
+        return false;
+      MDEBUG(context << " we should not download it as this peer does not have it");
+      return true;
+    };
     std::vector<crypto::hash> hashes;
     boost::uuids::uuid span_connection_id;
     boost::posix_time::ptime request_time;
@@ -2073,6 +2852,8 @@ skip:
     span = m_block_queue.get_start_gap_span();
     if (span.second > 0)
     {
+      if (cannot_serve(span.first))
+        return false;
       MDEBUG(context << " we should download it as there is a gap");
       return true;
     }
@@ -2090,13 +2871,15 @@ skip:
         return false;
       if (height > m_core.get_current_blockchain_height())
       {
+        if (cannot_serve(m_core.get_current_blockchain_height()))
+          return false;
         MDEBUG(context << " we should download it as the next block isn't scheduled");
         return true;
       }
       return false;
     }
     // if it was scheduled by this particular peer
-    if (span_connection_id == context.m_connection_id)
+    if (span_connection_id == context.m_connection_id || cannot_serve(span.first))
       return false;
 
     float span_speed = m_block_queue.get_speed(span_connection_id);
@@ -2142,6 +2925,25 @@ skip:
     handler_request_blocks_history(request.block_ids);
     context.m_last_request_time = boost::posix_time::microsec_clock::universal_time();
     context.m_last_request_timeout = boost::date_time::not_a_date_time;
+    if (m_core.wants_history_proof())
+    {
+      // First somebody has to show what the trusted block stands on.
+      const uint64_t now = epee::misc_utils::get_tick_count();
+      if (context.m_history_proof_asked && now - context.m_history_proof_asked < HISTORY_PROOF_INTERVAL + 5000)
+      {
+        // (this one could not a moment ago, and it does not take the question again so soon)
+        context.m_last_request_time = boost::date_time::not_a_date_time;
+        context.set_state_normal();
+        return;
+      }
+      context.m_history_proof_asked = now;
+      NOTIFY_REQUEST_HISTORY_PROOF::request proof_request;
+      proof_request.block = m_core.get_trusted_block();
+      context.m_expect_response = NOTIFY_RESPONSE_HISTORY_PROOF::ID;
+      LOG_PRINT_CCONTEXT_L1("-->>NOTIFY_REQUEST_HISTORY_PROOF: " << proof_request.block);
+      post_notify<NOTIFY_REQUEST_HISTORY_PROOF>(proof_request, context);
+      return;
+    }
     context.m_expect_response = NOTIFY_RESPONSE_CHAIN_ENTRY::ID;
     LOG_PRINT_CCONTEXT_L1("-->>NOTIFY_REQUEST_CHAIN: m_block_ids.size()=" << request.block_ids.size());
     post_notify<NOTIFY_REQUEST_CHAIN>(request, context);
@@ -2157,6 +2959,16 @@ skip:
       return true;
     });
     m_block_queue.flush_stale_spans(live_connections);
+
+    // In what form a block is asked for, or -1 if the peer does not have what this node needs of it.
+    const block_needs needs = get_block_needs();
+    const auto form = [&context, &needs](uint64_t height) {
+      return needs.get_lack(context, height) ? -1 : (needs.signatures(height) ? 1 : 0) + (needs.proofs(height) ? 2 : 0);
+    };
+    {
+      const uint64_t next_height = m_block_queue.get_next_needed_height(m_core.get_current_blockchain_height());
+      context.m_lacks = next_height < context.m_remote_blockchain_height ? needs.get_lack(context, next_height) : 0;
+    }
 
     enum class span_match { matches, missing_history, different_chain };
     const auto match_span = [&context](uint64_t start_height, const std::vector<crypto::hash>& hashes) {
@@ -2206,7 +3018,7 @@ skip:
     // a span scheduled for another peer can be asked from this one only if this peer's chain entry has it
     // (and the block before it): its blocks are checked against that chain entry when they arrive
     enum class borrow_result { request, wait, refresh };
-    const auto check_borrowed_span = [&context, &match_span](const std::pair<uint64_t, uint64_t> &span, const std::vector<crypto::hash> &hashes) {
+    const auto check_borrowed_span = [&context, &match_span, &form](const std::pair<uint64_t, uint64_t> &span, const std::vector<crypto::hash> &hashes) {
       const auto match = match_span(span.first, hashes);
       if (match == span_match::missing_history)
       {
@@ -2225,6 +3037,15 @@ skip:
         MDEBUG(context << "Span " << span.first << " - " << (span.first + span.second - 1) << " does not match peer history, going to standby");
         context.m_state = cryptonote_connection_context::state_standby;
         return borrow_result::wait;
+      }
+      for (uint64_t height = span.first; height < span.first + span.second; ++height)
+      {
+        if (form(height) < 0)
+        {
+          MDEBUG(context << "Peer does not have what is needed of the span " << span.first << " - " << (span.first + span.second - 1) << ", going to standby");
+          context.m_state = cryptonote_connection_context::state_standby;
+          return borrow_result::wait;
+        }
       }
       return borrow_result::request;
     };
@@ -2282,8 +3103,10 @@ skip:
 
         // this one triggers if all threads are in standby, which should not happen,
         // but happened at least once, so we unblock at least one thread if so
+        // (Not if the next blocks are some that this peer does not have what is needed of. What comes after them would only
+        // fill the memory. In standby the thread adds the blocks that are here, and another peer brings the next ones.)
         const boost::unique_lock<boost::mutex> sync{m_sync_lock, boost::try_to_lock};
-        if (sync.owns_lock())
+        if (sync.owns_lock() && form(m_block_queue.get_next_needed_height(m_core.get_current_blockchain_height())) >= 0)
         {
           LOG_DEBUG_CC(context, "No other thread is adding blocks, resuming");
           break;
@@ -2434,8 +3257,27 @@ skip:
         }
 
         const uint64_t first_block_height = context.m_last_response_height - context.m_needed_objects.size() + 1;
-        span = m_block_queue.reserve_span(first_block_height, context.m_last_response_height, count_limit, context.m_connection_id, context.m_needed_objects);
+        // The first of these blocks that nobody has been asked for, if this peer does not have what is needed of it. It can go on
+        // with later ones if somebody else has it and is going to bring it.
+        uint64_t others_block = 0;
+        for (size_t i = 0; i < context.m_needed_objects.size() && !others_block; ++i)
+        {
+          if (m_block_queue.requested(context.m_needed_objects[i]))
+            continue;
+          if (form(first_block_height + i) >= 0)
+            break;
+          others_block = first_block_height + i;
+        }
+        if (!others_block || somebody_has(others_block, needs, context.m_connection_id))
+          span = m_block_queue.reserve_span(first_block_height, context.m_last_response_height, count_limit, context.m_connection_id, context.m_needed_objects,
+              boost::posix_time::microsec_clock::universal_time(), form);
         MDEBUG(context << " span from " << first_block_height << ": " << span.first << "/" << span.second);
+        if (span.second == 0 && others_block)
+        {
+          MDEBUG(context << " does not have what is needed of block " << others_block << ", going to standby");
+          context.m_state = cryptonote_connection_context::state_standby;
+          return true;
+        }
       }
       if (span.second == 0 && !force_next_span)
       {
@@ -2504,6 +3346,14 @@ skip:
         //epee::net_utils::network_throttle_manager::get_global_throttle_inreq().logger_handle_net("log/dr-rapidly/net/req-all.data", sec, get_avg_block_size());
 
         context.m_num_requested += req.blocks.size();
+        context.m_asked_for_signatures = context.m_asked_for_proofs = false;
+        for (uint64_t height = span.first; height < span.first + span.second; ++height)
+        {
+          context.m_asked_for_signatures |= needs.signatures(height);
+          context.m_asked_for_proofs |= needs.proofs(height);
+        }
+        req.no_signatures = !context.m_asked_for_signatures;
+        req.no_proofs = !context.m_asked_for_proofs;
         post_notify<NOTIFY_REQUEST_GET_OBJECTS>(req, context);
         return true;
       }
@@ -2576,6 +3426,13 @@ skip:
     const uint64_t now = epee::misc_utils::get_tick_count();
     const uint64_t passed = m_last_look == 0 ? 0 : now - m_last_look;
     m_last_look = now;
+    if (m_core.is_before_trusted_block())
+    {
+      // (it is behind, whatever its peers say)
+      m_stands_still = false;
+      m_still_for = 0;
+      return;
+    }
     if (m_synchronized || !m_core.pos_started() || m_core.state_is_lost())
     {
       m_stands_still = false;
@@ -2594,17 +3451,19 @@ skip:
     // blocks, there are some. And the time in which it did not know the state of its chain's end is
     // taken off: a moment does not matter, but after a long time it has to wait for two slots again.
     // So is the time since the last look if that was long ago: this thread can have worked out the
-    // state in the meantime, and no block could be taken.)
+    // state in the meantime, and no block could be taken. And nothing comes as well if the next blocks
+    // are so old that the peers do not have any more what this node needs of them, see look_for_help().)
     uint64_t top_height = 0;
     crypto::hash top_id = crypto::null_hash;
     m_core.get_blockchain_top(top_height, top_id);
-    bool has_peer = false;
+    bool has_peer = false, lacks = false;
     m_p2p->for_each_connection([&](cryptonote_connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)->bool{
-      has_peer = context.m_state != cryptonote_connection_context::state_before_handshake;
-      return !has_peer;
+      has_peer |= context.m_state != cryptonote_connection_context::state_before_handshake;
+      lacks |= context.m_lacks && (context.m_state == cryptonote_connection_context::state_synchronizing || context.m_state == cryptonote_connection_context::state_standby);
+      return true;
     });
     const uint64_t two_slots = 2000 * m_core.pos_seconds_per_slot();
-    if (!has_peer || top_id != m_still_top_id || adding_blocks_pauses())
+    if (!has_peer || top_id != m_still_top_id || adding_blocks_pauses() || (lacks && !m_core.pos_top_is_recent(tools::get_pruning_tip_blocks())))
     {
       m_still_top_id = top_id;
       m_still_for = 0;
@@ -2619,6 +3478,8 @@ skip:
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::no_peer_ahead() const
   {
+    if (m_core.is_before_trusted_block())
+      return false;
     // No peer has said that it has a block which this node lacks: every connection whose
     // handshake is done is in the normal state.
     bool behind = false;
@@ -2635,6 +3496,8 @@ skip:
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::on_connection_synchronized()
   {
+    if (m_core.is_before_trusted_block())
+      return false;
     bool val_expected = false;
     uint64_t current_blockchain_height = m_core.get_current_blockchain_height();
     if(!m_core.is_within_compiled_block_hash_area(current_blockchain_height) && m_synchronized.compare_exchange_strong(val_expected, true))
@@ -2768,6 +3631,26 @@ skip:
       drop_connection(context, !nothing_to_check, false);
       return 1;
     }
+    // Up to the height of a trusted block only its chain is taken (cryptonote_core/trusted_history.h).
+    bool other_chain = false;
+    const uint64_t n_settled_blocks = m_core.settle_block_ids(arg.start_height, arg.m_block_ids, other_chain);
+    if (other_chain)
+    {
+      LOG_ERROR_CCONTEXT("The chain of the peer is not the one that the trusted block stands on, dropping connection");
+      drop_connection(context, true, false);
+      return 1;
+    }
+    // The list of a peer that is itself behind ends before the next blocks that can be judged together.
+    const bool unsettled = n_settled_blocks < n_use_blocks;
+    n_use_blocks = std::min(n_use_blocks, n_settled_blocks);
+    const auto nothing_to_take = [&context]()
+    {
+      LOG_PRINT_CCONTEXT_L1("The chain of the peer ends before the next blocks for which the trusted block can vouch");
+      context.set_state_normal();
+      return 1;
+    };
+    if (n_use_blocks == 0)
+      return nothing_to_take();
 
     context.m_expected_heights_start = arg.start_height;
     // we asked from the last known hash, or from our top block when there is none, and the entry is full.
@@ -2809,6 +3692,12 @@ skip:
         // stays connected and can fetch this node's chain, and nothing is asked of it.
         LOG_PRINT_CCONTEXT_L1("The peer's chain leaves this node's chain at height " << (arg.start_height + i - 1)
             << ", before the final checkpoint: nothing is fetched from it");
+        if (m_core.is_before_trusted_block() && (!m_no_help_told || epee::misc_utils::get_tick_count() - m_no_help_told >= NO_HELP_TELL_INTERVAL))
+        {
+          m_no_help_told = epee::misc_utils::get_tick_count();
+          MGINFO_YELLOW("The chain of the trusted block leaves this node's chain at height " << (arg.start_height + i - 1) << ", and this node's chain is final beyond that. "
+              "It cannot change over by itself: start it with an empty data directory, or remove the blocks above that height");
+        }
         context.m_pos_apart = true;
         context.set_state_normal();
         if (no_peer_ahead())
@@ -2888,6 +3777,8 @@ skip:
     }
     context.m_last_response_height -= arg.m_block_ids.size() - n_use_blocks;
     context.m_pos_apart = false;
+    if (unsettled && std::all_of(context.m_needed_objects.begin(), context.m_needed_objects.end(), [this](const crypto::hash &id) { return m_block_queue.requested(id) || m_core.have_block(id); }))
+      return nothing_to_take();
 
     bool force_next_span = false;
     if (refresh_for_next_span && should_download_next_span(context))
@@ -2951,19 +3842,38 @@ skip:
     if (!may_pass_on(arg.b.block))
       return true;
 
+    block b;
+    if (!parse_and_validate_block_from_blob(arg.b.block, b))
+      return false;
+    const crypto::hash id = get_block_hash(b);
     NOTIFY_NEW_FLUFFY_BLOCK::request fluffy_arg = AUTO_VAL_INIT(fluffy_arg);
     fluffy_arg.current_blockchain_height = arg.current_blockchain_height;    
-    std::vector<blobdata> fluffy_txs;
-    fluffy_arg.b = arg.b;
-    fluffy_arg.b.txs = fluffy_txs;
+    if (!block_to_blob_without_vote_signatures(b, {}, fluffy_arg.b.block))
+      return false;
 
-    // sort peers between fluffy ones and others
-    std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> fullConnections, fluffyConnections;
-    m_p2p->for_each_connection([this, &exclude_context, &fullConnections, &fluffyConnections](connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)
+    // (the peers that have sent it or named it get nothing)
+    std::unordered_set<boost::uuids::uuid, boost::hash<boost::uuids::uuid>> have_it;
     {
+      const boost::unique_lock<boost::mutex> lock{m_wanted_blocks_mutex};
+      m_wanted_blocks.done(id, epee::misc_utils::get_tick_count());
+      for (const boost::uuids::uuid &peer: m_wanted_blocks.who_has(id))
+        have_it.insert(peer);
+    }
+
+    // sort peers between fluffy ones and others, and those that get just its name
+    std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> fullConnections, fluffyConnections, nameConnections;
+    m_p2p->for_each_connection([&](connection_context& context, nodetool::peerid_type peer_id, uint32_t support_flags)
+    {
+      if (have_it.count(context.m_connection_id))
+        return true;
       if (peer_id && exclude_context.m_connection_id != context.m_connection_id && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
       {
-        if(m_core.fluffy_blocks_enabled() && (support_flags & P2P_SUPPORT_FLAG_FLUFFY_BLOCKS))
+        if(m_core.fluffy_blocks_enabled() && (support_flags & P2P_SUPPORT_FLAG_FLUFFY_BLOCKS) && !context.m_blocks_at_once)
+        {
+          LOG_DEBUG_CC(context, "RELAYING THE NAME OF THE BLOCK");
+          nameConnections.push_back({context.m_remote_address.get_zone(), context.m_connection_id});
+        }
+        else if(m_core.fluffy_blocks_enabled() && (support_flags & P2P_SUPPORT_FLAG_FLUFFY_BLOCKS))
         {
           LOG_DEBUG_CC(context, "PEER SUPPORTS FLUFFY BLOCKS - RELAYING THIN/COMPACT WHATEVER BLOCK");
           fluffyConnections.push_back({context.m_remote_address.get_zone(), context.m_connection_id});
@@ -2984,10 +3894,17 @@ skip:
       epee::serialization::store_t_to_binary(fluffy_arg, fluffyBlob.buffer);
       m_p2p->relay_notify_to_list(NOTIFY_NEW_FLUFFY_BLOCK::ID, std::move(fluffyBlob), std::move(fluffyConnections));
     }
+    if (!nameConnections.empty())
+    {
+      NOTIFY_NEW_BLOCK_NAME::request name_arg = AUTO_VAL_INIT(name_arg);
+      name_arg.id = id;
+      epee::levin::message_writer nameBlob{1024};
+      epee::serialization::store_t_to_binary(name_arg, nameBlob.buffer);
+      m_p2p->relay_notify_to_list(NOTIFY_NEW_BLOCK_NAME::ID, std::move(nameBlob), std::move(nameConnections));
+    }
     // (A transaction may not have been found any more. A peer that takes no blocks without their transactions would take
     // this one for a bad block: it gets it from somebody else, or asks for it.)
-    block b;
-    if (!fullConnections.empty() && parse_and_validate_block_from_blob(arg.b.block, b) && b.tx_hashes.size() == arg.b.txs.size())
+    if (!fullConnections.empty() && b.tx_hashes.size() == arg.b.txs.size())
     {
       epee::levin::message_writer fullBlob{128 * 1024};
       epee::serialization::store_t_to_binary(arg, fullBlob.buffer);
@@ -3014,6 +3931,9 @@ skip:
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::relay_pos_messages(NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& exclude_context)
   {
+    // (the peers get the names of votes, see vote_relay.h)
+    m_vote_relay.add(arg.attestations, epee::misc_utils::get_tick_count());
+    arg.attestations.clear();
     if (arg.empty())
       return true;
     std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>> connections;
@@ -3033,26 +3953,127 @@ skip:
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
-  int t_cryptonote_protocol_handler<t_core>::handle_notify_pos_messages(int command, NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& context)
+  bool t_cryptonote_protocol_handler<t_core>::takes_pos_messages(const cryptonote_connection_context& context)
   {
-    MLOG_P2P_MESSAGE("Received NOTIFY_POS_MESSAGES (" << arg.key_announcements.size() << " key announcements, " << arg.attestations.size() << " votes, " << arg.voluntary_exits.size() << " exits, "
-        << arg.proposer_slashings.size() << " + " << arg.attester_slashings.size() << " proofs)");
-
     if(context.m_state != cryptonote_connection_context::state_normal)
-      return 1;
+      return false;
 
     // a node that is behind cannot check them
     if(!is_synchronized() || m_no_sync)
     {
       LOG_DEBUG_CC(context, "Received proof of stake messages while syncing, ignored");
-      return 1;
+      return false;
     }
 
     if(context.m_pos_apart)
     {
       LOG_DEBUG_CC(context, "Received proof of stake messages of another chain, ignored");
+      return false;
+    }
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::send_vote_messages(std::vector<vote_relay::message> messages)
+  {
+    for (vote_relay::message& m: messages)
+    {
+      if (m.is_request)
+      {
+        NOTIFY_REQUEST_POS_VOTES::request r = AUTO_VAL_INIT(r);
+        r.names = std::move(m.data);
+        send_to_peer<NOTIFY_REQUEST_POS_VOTES>(m.to, r);
+      }
+      else
+      {
+        NOTIFY_POS_VOTE_NAMES::request r = AUTO_VAL_INIT(r);
+        r.names = std::move(m.data);
+        send_to_peer<NOTIFY_POS_VOTE_NAMES>(m.to, r);
+      }
+    }
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  bool t_cryptonote_protocol_handler<t_core>::take_votes(const std::vector<vote_relay::vote>& votes, cryptonote_connection_context& context)
+  {
+    for (const vote_relay::vote& v: votes)
+    {
+      NOTIFY_POS_MESSAGES::request one = AUTO_VAL_INIT(one), relay = AUTO_VAL_INIT(relay);
+      one.attestations.push_back(v.blob);
+      const bool good = m_core.handle_incoming_pos_messages(one, relay);
+      m_vote_relay.on_judged(context.m_connection_id, v, good, epee::misc_utils::get_tick_count());
+      relay_pos_messages(relay, context);
+      // (if a part of the signature was from here, that may be what is wrong)
+      if (!good && v.whole)
+        return false;
+    }
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_notify_pos_vote_names(int command, NOTIFY_POS_VOTE_NAMES::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_POS_VOTE_NAMES (" << arg.names.size() << " bytes)");
+    if (!takes_pos_messages(context))
+      return 1;
+    std::vector<vote_relay::message> requests;
+    const bool good = m_vote_relay.on_names(context.m_connection_id, arg.names, epee::misc_utils::get_tick_count(), requests);
+    send_vote_messages(std::move(requests));
+    if (!good)
+    {
+      LOG_PRINT_CCONTEXT_L1("Names of votes that cannot be read, dropping connection");
+      drop_connection(context, true, false);
+    }
+    return 1;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_request_pos_votes(int command, NOTIFY_REQUEST_POS_VOTES::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_REQUEST_POS_VOTES (" << arg.names.size() << " bytes)");
+    if (context.m_state == cryptonote_connection_context::state_before_handshake || context.m_remote_address.get_zone() != epee::net_utils::zone::public_)
+    {
+      LOG_ERROR_CCONTEXT("Requested votes before handshake, or over a hidden network, dropping connection");
+      drop_connection(context, false, false);
       return 1;
     }
+    NOTIFY_RESPONSE_POS_VOTES::request response = AUTO_VAL_INIT(response);
+    if (!m_vote_relay.on_request(context.m_connection_id, arg.names, epee::misc_utils::get_tick_count(), response.votes))
+    {
+      LOG_PRINT_CCONTEXT_L1("A request for votes that cannot be read, dropping connection");
+      drop_connection(context, true, false);
+      return 1;
+    }
+    MLOG_P2P_MESSAGE("-->>NOTIFY_RESPONSE_POS_VOTES: " << response.votes.size() << " bytes");
+    if (!response.votes.empty())
+      post_notify<NOTIFY_RESPONSE_POS_VOTES>(response, context);
+    return 1;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_response_pos_votes(int command, NOTIFY_RESPONSE_POS_VOTES::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_RESPONSE_POS_VOTES (" << arg.votes.size() << " bytes)");
+    if (!takes_pos_messages(context))
+      return 1;
+    std::vector<vote_relay::vote> votes;
+    const bool good = m_vote_relay.on_votes(context.m_connection_id, arg.votes, epee::misc_utils::get_tick_count(), votes);
+    if (!take_votes(votes, context) || !good)
+    {
+      LOG_PRINT_CCONTEXT_L1("Votes that cannot be read, or verification of one has failed, dropping connection");
+      drop_connection(context, true, false);
+    }
+    return 1;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  int t_cryptonote_protocol_handler<t_core>::handle_notify_pos_messages(int command, NOTIFY_POS_MESSAGES::request& arg, cryptonote_connection_context& context)
+  {
+    MLOG_P2P_MESSAGE("Received NOTIFY_POS_MESSAGES (" << arg.key_announcements.size() << " key announcements, " << arg.attestations.size() << " votes, " << arg.voluntary_exits.size() << " exits, "
+        << arg.proposer_slashings.size() << " + " << arg.attester_slashings.size() << " proofs)");
+
+    if (!takes_pos_messages(context))
+      return 1;
 
     // more than a node ever sends at once
     if (arg.key_announcements.size() > P2P_POS_NOTIFICATION_MAX_KEYS || arg.attestations.size() > P2P_POS_NOTIFICATION_MAX_VOTES || arg.voluntary_exits.size() > P2P_POS_NOTIFICATION_MAX_EXITS
@@ -3063,10 +4084,26 @@ skip:
       return 1;
     }
 
-    NOTIFY_POS_MESSAGES::request relay = AUTO_VAL_INIT(relay);
-    const bool good = m_core.handle_incoming_pos_messages(arg, relay);
-    // what was taken before a bad message is as good as it would be without that message
-    relay_pos_messages(relay, context);
+    // (what was taken before a bad message is as good as it would be without that message)
+    const auto take = [&](NOTIFY_POS_MESSAGES::request& messages)
+    {
+      NOTIFY_POS_MESSAGES::request relay = AUTO_VAL_INIT(relay);
+      const bool good = m_core.handle_incoming_pos_messages(messages, relay);
+      relay_pos_messages(relay, context);
+      return good;
+    };
+    // the keys first: votes are signed with them
+    NOTIFY_POS_MESSAGES::request keys = AUTO_VAL_INIT(keys);
+    keys.key_announcements.swap(arg.key_announcements);
+    std::vector<blobdata> whole_votes;
+    whole_votes.swap(arg.attestations);
+    bool good = take(keys);
+    if (good)
+    {
+      std::vector<vote_relay::vote> votes;
+      const bool readable = m_vote_relay.on_whole_votes(context.m_connection_id, whole_votes, epee::misc_utils::get_tick_count(), votes);
+      good = take_votes(votes, context) && readable && take(arg);
+    }
     if (!good)
     {
       // a message that no node can take: it counts against the sender's address, as an invalid block does

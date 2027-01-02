@@ -44,6 +44,7 @@ using namespace epee;
 #include "common/download.h"
 #include "common/threadpool.h"
 #include "common/command_line.h"
+#include "common/pruning.h"
 #include "cryptonote_basic/events.h"
 #include "warnings.h"
 #include "crypto/crypto.h"
@@ -201,6 +202,26 @@ namespace cryptonote
   , "File with the keys of the validators that this node proposes blocks and votes for, one validator per line. A key must never be used by two nodes at once"
   , ""
   };
+  static const command_line::arg_descriptor<std::string> arg_trusted_block = {
+    "trusted-block"
+  , "The id of a proof of stake block that has become final not long ago, from a source that you trust (the command pos_info of a running node shows the newest one). Nodes delete the signatures of old blocks, so a new node, or one that was away for longer than two weeks, cannot check them. With this option it takes the blocks that this one stands on, and no others"
+  , ""
+  };
+  static const command_line::arg_descriptor<uint64_t> arg_keep_signatures = {
+    "pos-keep-signatures"
+  , "For how many epochs (of 96 seconds) after it has become final the signatures of a proof of stake block are kept. 0: for ever"
+  , POS_KEEP_SIGNATURES_EPOCHS
+  };
+  static const command_line::arg_descriptor<bool> arg_keep_all_proofs = {
+    "keep-all-proofs"
+  , "Keep the signatures and proofs of all payments. Without this option those in proof of stake blocks that are older than a day are deleted, apart from one eighth that the node chooses at random. Some nodes of the network have to keep everything, or what no node has chosen is lost"
+  , false
+  };
+  static const command_line::arg_descriptor<std::string> arg_regtest_pruning = {
+    "regtest-pruning"
+  , "With --regtest: <blocks>,<blocks>[,<eighth>]: how many blocks in a row keep the signatures and proofs of their payments or lose them, how many of the newest blocks always keep them, and which eighth of the others (1 to 8) a new node chooses"
+  , ""
+  };
   static const command_line::arg_descriptor<std::string> arg_block_notify = {
     "block-notify"
   , "Run a program for each new block, '%s' will be replaced by the block hash"
@@ -346,6 +367,10 @@ namespace cryptonote
     command_line::add_arg(desc, arg_regtest_pos_parent);
     command_line::add_arg(desc, arg_regtest_block_hashes);
     command_line::add_arg(desc, arg_pos_validator_keys);
+    command_line::add_arg(desc, arg_trusted_block);
+    command_line::add_arg(desc, arg_keep_signatures);
+    command_line::add_arg(desc, arg_keep_all_proofs);
+    command_line::add_arg(desc, arg_regtest_pruning);
 
     miner::init_options(desc);
     BlockchainDB::init_options(desc);
@@ -742,6 +767,29 @@ namespace cryptonote
           pos_start_options = get_regtest_pos_start_options();
       }
       CHECK_AND_ASSERT_MES(m_blockchain_storage.set_pos_config(pos_config, start_parent_id, start_validators), false, "Failed to set the proof of stake rules");
+    }
+
+    {
+      const std::string trusted_block = command_line::get_arg(vm, arg_trusted_block);
+      crypto::hash id = crypto::null_hash;
+      CHECK_AND_ASSERT_MES(trusted_block.empty() || (trusted_block.size() == 2 * sizeof(crypto::hash) && epee::string_tools::hex_to_pod(trusted_block, id) && id != crypto::null_hash),
+          false, "--trusted-block is not the id of a block (64 hex characters)");
+      m_blockchain_storage.set_trusted_block(id);
+      m_blockchain_storage.set_kept_signatures(command_line::get_arg(vm, arg_keep_signatures));
+      m_blockchain_storage.set_pruning(!command_line::get_arg(vm, arg_keep_all_proofs));
+      const std::string sizes = command_line::get_arg(vm, arg_regtest_pruning);
+      if (!sizes.empty())
+      {
+        std::vector<std::string> numbers;
+        boost::split(numbers, sizes, boost::is_any_of(","));
+        uint64_t stripe_size = 0, tip_blocks = 0;
+        uint32_t stripe = 0;
+        CHECK_AND_ASSERT_MES(regtest, false, "--regtest-pruning is only for --regtest");
+        CHECK_AND_ASSERT_MES((numbers.size() == 2 || numbers.size() == 3) && boost::conversion::try_lexical_convert(numbers[0], stripe_size)
+            && boost::conversion::try_lexical_convert(numbers[1], tip_blocks) && (numbers.size() == 2 || boost::conversion::try_lexical_convert(numbers[2], stripe))
+            && stripe_size > 0 && stripe <= (1u << CRYPTONOTE_PRUNING_LOG_STRIPES), false, "--regtest-pruning takes two numbers of blocks and the number of an eighth, <blocks>,<blocks>[,<eighth>]");
+        tools::set_pruning_sizes(stripe_size, tip_blocks, stripe);
+      }
     }
 
     // a test chain's block hash file (the public networks' is a part of the program)
@@ -2110,6 +2158,19 @@ namespace cryptonote
     return true;
   }
   //-----------------------------------------------------------------------------------------------
+  bool core::clean_up_old_blocks()
+  {
+    try
+    {
+      m_blockchain_storage.clean_up_old_blocks();
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Exception in the regular work on old blocks: " << e.what());
+    }
+    return true;
+  }
+  //-----------------------------------------------------------------------------------------------
   void core::on_synchronized()
   {
     m_miner.on_synchronized();
@@ -2126,11 +2187,11 @@ namespace cryptonote
   }
 
   //-----------------------------------------------------------------------------------------------
-  bool core::prepare_handle_incoming_blocks(const std::vector<block_complete_entry> &blocks)
+  bool core::prepare_handle_incoming_blocks(const std::vector<block_complete_entry> &blocks, bool vouched)
   {
     m_incoming_tx_lock.lock();
     bool success = false;
-    try { success = m_blockchain_storage.prepare_handle_incoming_blocks(blocks); }
+    try { success = m_blockchain_storage.prepare_handle_incoming_blocks(blocks, vouched); }
     catch (const std::exception &e) { MERROR("Failed prepare handle incoming blocks: " << e.what()); }
     catch (...) { MERROR("Failed prepare handling incoming blocks"); }
     // every Rapidly caller runs cleanup_handle_incoming_blocks afterwards, which releases the lock
@@ -2191,6 +2252,60 @@ namespace cryptonote
     return true;
 
     CATCH_ENTRY_L0("core::handle_incoming_block()", false);
+  }
+  //-----------------------------------------------------------------------------------------------
+  bool core::handle_vouched_block(const block_complete_entry &entry, block_verification_context &bvc)
+  {
+    TRY_ENTRY();
+    bvc = {};
+    const bool pruned = !entry.proofs.empty();
+    block b = AUTO_VAL_INIT(b);
+    if (entry.block.size() > get_max_block_size() || !parse_and_validate_block_from_blob(entry.block, b))
+    {
+      LOG_PRINT_L1("Failed to parse and validate new block");
+      bvc.m_verifivation_failed = true;
+      return true;
+    }
+    if (entry.txs.size() != b.tx_hashes.size() || (pruned && entry.proofs.size() != entry.txs.size()))
+    {
+      LOG_PRINT_L1("Block " << get_block_hash(b) << " names " << b.tx_hashes.size() << " transaction(s), and has come with " << entry.txs.size() << " and " << entry.proofs.size() << " hash(es) of proofs");
+      bvc.m_verifivation_failed = true;
+      return true;
+    }
+    const auto txs = std::make_shared<std::vector<transaction>>(entry.txs.size());
+    for (size_t i = 0; i < entry.txs.size(); ++i)
+    {
+      transaction &tx = (*txs)[i];
+      bool good = entry.txs[i].size() <= get_max_tx_size()
+          && (pruned ? parse_and_validate_tx_base_from_blob(entry.txs[i], tx, true) : parse_and_validate_tx_from_blob(entry.txs[i], tx));
+      if (good && pruned)
+        tx.set_prunable_hash(entry.proofs[i]);
+      // (the id is all that the trusted block vouches for. What follows is that the database can take it.)
+      good = good && get_transaction_hash(tx) == b.tx_hashes[i] && tx.version == 2 && !tx.vin.empty() && check_inputs_types_supported(tx)
+          && tx.rct_signatures.outPk.size() == tx.vout.size();
+      for (size_t n = 0; good && n < tx.vout.size(); ++n)
+        good = tx.vout[n].target.type() == typeid(txout_to_key);
+      if (!good)
+      {
+        LOG_PRINT_L1("Transaction " << i << " that has come with block " << get_block_hash(b) << " is not the one that the block names, " << b.tx_hashes[i]);
+        bvc.m_verifivation_failed = true;
+        return true;
+      }
+    }
+    try
+    {
+      m_blockchain_storage.add_new_block(b, bvc, txs);
+    }
+    catch (...)
+    {
+      bvc = {};
+      bvc.m_node_failed = true;
+      bvc.m_state_lost = m_blockchain_storage.state_is_lost();
+      throw;
+    }
+    return true;
+
+    CATCH_ENTRY_L0("core::handle_vouched_block()", false);
   }
   //-----------------------------------------------------------------------------------------------
   // Used by the RPC server to check the size of an incoming
@@ -2267,6 +2382,11 @@ namespace cryptonote
   {
     m_mempool.get_transaction_stats(stats, include_sensitive_data);
     return true;
+  }
+  //-----------------------------------------------------------------------------------------------
+  std::vector<crypto::hash> core::find_transactions(uint64_t name) const
+  {
+    return m_blockchain_storage.get_db().get_txids_loose(get_tx_name_template(name), 64, false);
   }
   //-----------------------------------------------------------------------------------------------
   bool core::get_pool_transaction(const crypto::hash &id, cryptonote::blobdata& tx) const
@@ -2353,6 +2473,7 @@ namespace cryptonote
     // m_check_updates_interval.do_call(boost::bind(&core::check_updates, this));
     m_check_disk_space_interval.do_call(boost::bind(&core::check_disk_space, this));
     m_pos_idle_interval.do_call(boost::bind(&core::pos_idle, this));
+    m_clean_up_interval.do_call(boost::bind(&core::clean_up_old_blocks, this));
     m_miner.on_idle();
     m_mempool.on_idle();
     return true;

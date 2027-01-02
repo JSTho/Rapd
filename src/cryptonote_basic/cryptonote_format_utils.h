@@ -54,11 +54,18 @@ namespace cryptonote
   bool parse_and_validate_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx, crypto::hash& tx_hash, crypto::hash& tx_prefix_hash);
   bool parse_and_validate_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx, crypto::hash& tx_hash);
   bool parse_and_validate_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx);
-  bool parse_and_validate_tx_base_from_blob(const blobdata_ref& tx_blob, transaction& tx);
+  // `nothing_after`: refused if the blob goes on after that part of the transaction
+  bool parse_and_validate_tx_base_from_blob(const blobdata_ref& tx_blob, transaction& tx, bool nothing_after = false);
   // Parses a transaction and works out its hash, but leaves out the data that the blob does not have and that the checks of
   // the proofs need: expand_transaction_1(tx, false) adds it, which is nearly all of the work of
   // parse_and_validate_tx_from_blob(). For a transaction that may be known already.
   bool parse_unexpanded_tx_from_blob(const blobdata_ref& tx_blob, transaction& tx, crypto::hash& tx_hash);
+  // What nodes call a transaction by when they tell each other what they have: the last 8 bytes of its id. (Those because the
+  // database has the ids in the order of their last bytes. Two with the same name can be made, but not one with the name of
+  // another person's.)
+  uint64_t get_tx_name(const crypto::hash& tx_hash);
+  // an id with this name, otherwise zero: what BlockchainDB::get_txids_loose() takes
+  crypto::hash get_tx_name_template(uint64_t name);
   bool expand_transaction_1(transaction &tx, bool base_only);
   // Parses a transaction whose range proof has been checked, such as one of the pool: as parse_and_validate_tx_from_blob(), but
   // one of the tax type is left without the commitments that only that check reads (the V of its Bulletproof+).
@@ -159,7 +166,9 @@ namespace cryptonote
   bool check_inputs_types_supported(const transaction& tx);
   bool check_outs_valid(const transaction& tx);
   bool parse_amount(uint64_t& amount, const std::string& str_amount);
+  // (a pruned transaction gets the weight that it has with its proofs: nothing but its shape decides how large they are)
   uint64_t get_transaction_weight(const transaction &tx);
+  uint64_t get_pruned_transaction_weight(const transaction &tx);
   uint64_t get_transaction_weight(const transaction &tx, size_t blob_size);
   /**
    * @brief prune a transaction blob in-place to just its unprunable part
@@ -167,6 +176,16 @@ namespace cryptonote
    * @return true on success, false otherwise
    */
   bool prune_transaction_blob(cryptonote::blobdata &tx_blob);
+  // A transaction in two parts: a node may have deleted the second one
+  struct split_transaction
+  {
+    crypto::hash id;
+    cryptonote::blobdata base;        // without its signatures and proofs
+    cryptonote::blobdata proofs;      // these
+    crypto::hash proofs_hash;         // the hash that the id names them with (null_hash: version 1, which has none)
+    bool whole;                       // false: the proofs are gone
+  };
+  bool split_transaction_blob(const crypto::hash &id, const cryptonote::blobdata &tx_blob, split_transaction &tx);
 
   bool check_money_overflow(const transaction& tx);
   bool check_outs_overflow(const transaction& tx);
@@ -275,6 +294,21 @@ namespace cryptonote
   //---------------------------------------------------------------
   blobdata block_to_blob(const block& b);
   bool block_to_blob(const block& b, blobdata& b_blob);
+  // A proof of stake block with the signatures of its proposer, its votes and so on, or an old one without them: which of
+  // the two it is does not change its id.
+  bool has_pos_signatures(const block& b);
+  void drop_pos_signatures(block& b);
+  blobdata block_to_blob_without_pos_signatures(const block& b);
+  // A new block goes from node to node without the signatures of the votes in it (each of them is empty then): nearly all
+  // nodes have got these votes one by one before. Those with the numbers in `with` stay. The votes of a block are counted
+  // through for that, from 0 on. False if it has no vote with one of these numbers.
+  bool block_to_blob_without_vote_signatures(const block& b, const std::vector<uint64_t>& with, blobdata& blob);
+  // how many votes are in a block, and whether any of their signatures is left out
+  uint64_t count_pos_votes(const block& b, bool& left_out);
+  // whether the signatures in the body are those that the block's id stands for
+  bool are_pos_signatures_the_blocks(const block& b);
+  // makes the block's id stand for the signatures that are in its body now
+  void set_pos_signatures_hash(block& b);
   blobdata tx_to_blob(const transaction& b);
   bool tx_to_blob(const transaction& b, blobdata& b_blob);
   void get_tx_tree_hash(const std::vector<crypto::hash>& tx_hashes, crypto::hash& h);

@@ -33,6 +33,7 @@ set(pos_sources
   pos_config.cpp
   pos_state.cpp
   pos_tax.cpp
+  signature_pack.cpp
   validator_keys.cpp)
 
 set(pos_headers)

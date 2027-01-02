@@ -246,6 +246,18 @@ namespace rpc
     const core::state_lock lock(m_core);
     bool r = m_core.get_transactions(req.tx_hashes, found_txs_vec, missed_vec);
 
+    // those whose proofs this node has deleted come without them
+    std::vector<crypto::hash> not_on_chain;
+    for (const crypto::hash &h: missed_vec)
+    {
+      cryptonote::transaction tx;
+      if (r && m_core.get_blockchain_storage().get_db().get_pruned_tx(h, tx))
+        found_txs_vec.push_back(std::move(tx));
+      else
+        not_on_chain.push_back(h);
+    }
+    missed_vec = std::move(not_on_chain);
+
     // TODO: consider fixing core::get_transactions to not hide exceptions
     if (!r)
     {

@@ -50,6 +50,8 @@ void block_queue::add_blocks(uint64_t height, std::vector<cryptonote::block_comp
   boost::unique_lock<boost::recursive_mutex> lock(mutex);
   std::vector<crypto::hash> hashes;
   bool has_hashes = remove_span(height, &hashes);
+  if (hashes.size() > bcel.size())
+    hashes.resize(bcel.size());
   blocks.insert(span(height, std::move(bcel), connection_id, addr, rate, size));
   if (has_hashes)
   {
@@ -220,7 +222,7 @@ std::uint64_t block_queue::have_height(const crypto::hash &hash) const
   return elem->second;
 }
 
-std::pair<uint64_t, uint64_t> block_queue::reserve_span(uint64_t first_block_height, uint64_t last_block_height, uint64_t max_blocks, const boost::uuids::uuid &connection_id, const std::vector<crypto::hash> &block_hashes, boost::posix_time::ptime time)
+std::pair<uint64_t, uint64_t> block_queue::reserve_span(uint64_t first_block_height, uint64_t last_block_height, uint64_t max_blocks, const boost::uuids::uuid &connection_id, const std::vector<crypto::hash> &block_hashes, boost::posix_time::ptime time, const std::function<int(uint64_t)> &form)
 {
   boost::unique_lock<boost::recursive_mutex> lock(mutex);
 
@@ -238,14 +240,15 @@ std::pair<uint64_t, uint64_t> block_queue::reserve_span(uint64_t first_block_hei
 
   uint64_t span_start_height = last_block_height - block_hashes.size() + 1;
   std::vector<crypto::hash>::const_iterator i = block_hashes.begin();
-  while (i != block_hashes.end() && requested_internal(*i))
+  while (i != block_hashes.end() && (requested_internal(*i) || (form && form(span_start_height) < 0)))
   {
     ++i;
     ++span_start_height;
   }
   uint64_t span_length = 0;
   std::vector<crypto::hash> hashes;
-  while (i != block_hashes.end() && span_length < max_blocks && !requested_internal(*i))
+  while (i != block_hashes.end() && span_length < max_blocks && !requested_internal(*i)
+      && (!form || form(span_start_height + span_length) == form(span_start_height)))
   {
     hashes.push_back(*i);
     ++i;
@@ -346,12 +349,13 @@ bool block_queue::get_next_span(uint64_t &height, std::vector<cryptonote::block_
   return false;
 }
 
-bool block_queue::get_next_block(cryptonote::blobdata &blob, boost::uuids::uuid &connection_id) const
+bool block_queue::get_next_block(uint64_t &height, cryptonote::blobdata &blob, boost::uuids::uuid &connection_id) const
 {
   boost::unique_lock<boost::recursive_mutex> lock(mutex);
   const auto i = std::find_if(blocks.begin(), blocks.end(), [](const span &s) { return !s.blocks.empty(); });
   if (i == blocks.end())
     return false;
+  height = i->start_block_height;
   blob = i->blocks.front().block;
   connection_id = i->connection_id;
   return true;

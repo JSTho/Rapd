@@ -66,10 +66,10 @@ void BlockchainDB::init_options(boost::program_options::options_description& des
   command_line::add_arg(desc, arg_db_salvage);
 }
 
-void BlockchainDB::add_transaction(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash* tx_hash_ptr, const crypto::hash* tx_prunable_hash_ptr, const std::pair<size_t, rct::key>* miner_commitment)
+void BlockchainDB::add_transaction(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash* tx_hash_ptr, const std::pair<size_t, rct::key>* miner_commitment)
 {
   bool miner_tx = false;
-  crypto::hash tx_hash, tx_prunable_hash;
+  crypto::hash tx_hash;
   if (!tx_hash_ptr)
   {
     // should only need to compute hash for miner transactions
@@ -79,13 +79,6 @@ void BlockchainDB::add_transaction(const crypto::hash& blk_hash, const transacti
   else
   {
     tx_hash = *tx_hash_ptr;
-  }
-  if (tx.version >= 2)
-  {
-    if (!tx_prunable_hash_ptr)
-      tx_prunable_hash = get_transaction_prunable_hash(tx);
-    else
-      tx_prunable_hash = *tx_prunable_hash_ptr;
   }
 
   for (const txin_v& tx_input : tx.vin)
@@ -106,7 +99,7 @@ void BlockchainDB::add_transaction(const crypto::hash& blk_hash, const transacti
     }
   }
 
-  uint64_t tx_id = add_transaction_data(blk_hash, tx, tx_hash, tx_prunable_hash);
+  uint64_t tx_id = add_transaction_data(blk_hash, tx, tx_hash);
 
   std::vector<uint64_t> amount_output_indices(tx.vout.size());
 
@@ -139,6 +132,7 @@ uint64_t BlockchainDB::add_block( const block& blk
                                 , const difficulty_type& cumulative_difficulty
                                 , const uint64_t& coins_generated
                                 , const std::vector<transaction>& txs
+                                , const pos::block_signers *signers
                                 )
 {
   // sanity
@@ -166,7 +160,7 @@ uint64_t BlockchainDB::add_block( const block& blk
       && get_stake_tax_output_index(blk.miner_tx, stake_tax_commitment.first);
   if (stake_tax_output)
     stake_tax_commitment.second = get_stake_tax_output_commitment(prev_height, blk.miner_tx.vout[stake_tax_commitment.first].amount);
-  add_transaction(blk_hash, blk.miner_tx, NULL, NULL, stake_tax_output ? &stake_tax_commitment : NULL);
+  add_transaction(blk_hash, blk.miner_tx, NULL, stake_tax_output ? &stake_tax_commitment : NULL);
   if (blk.miner_tx.version == 2)
     num_rct_outs += blk.miner_tx.vout.size();
   int tx_i = 0;
@@ -187,7 +181,7 @@ uint64_t BlockchainDB::add_block( const block& blk
 
   // call out to subclass implementation to add the block & metadata
   time1 = epee::misc_utils::get_tick_count();
-  add_block(blk, block_weight, cumulative_difficulty, coins_generated, num_rct_outs, blk_hash);
+  add_block(blk, block_weight, cumulative_difficulty, coins_generated, num_rct_outs, blk_hash, signers);
   TIME_MEASURE_FINISH(time1);
   time_add_block1 += time1;
 
@@ -214,7 +208,12 @@ void BlockchainDB::pop_block(block& blk, std::vector<transaction>* txs)
   for (const auto& h : boost::adaptors::reverse(blk.tx_hashes))
   {
     if (txs)
-      txs->push_back(get_tx(h));
+    {
+      transaction tx;
+      if (!get_tx(h, tx) && !get_pruned_tx(h, tx))
+        throw TX_DNE(std::string("tx with hash ").append(epee::string_tools::pod_to_hex(h)).append(" not found in db").c_str());
+      txs->push_back(std::move(tx));
+    }
     remove_transaction(h);
   }
   remove_transaction(get_transaction_hash(blk.miner_tx));
@@ -227,7 +226,10 @@ bool BlockchainDB::is_open() const
 
 void BlockchainDB::remove_transaction(const crypto::hash& tx_hash)
 {
-  transaction tx = get_tx(tx_hash);
+  // (its proofs, which may not be here any more, are not needed for this)
+  transaction tx;
+  if (!get_pruned_tx(tx_hash, tx))
+    throw TX_DNE(std::string("tx with hash ").append(epee::string_tools::pod_to_hex(tx_hash)).append(" not found in db").c_str());
 
   for (const txin_v& tx_input : tx.vin)
   {
@@ -268,6 +270,20 @@ bool BlockchainDB::get_tx(const crypto::hash& h, cryptonote::transaction &tx) co
     return false;
   if (!parse_and_validate_tx_from_blob(bd, tx))
     throw DB_ERROR("Failed to parse transaction from blob retrieved from the db");
+
+  return true;
+}
+
+bool BlockchainDB::get_pruned_tx(const crypto::hash& h, cryptonote::transaction &tx) const
+{
+  blobdata bd;
+  if (!get_pruned_tx_blob(h, bd))
+    return false;
+  if (!parse_and_validate_tx_base_from_blob(bd, tx))
+    throw DB_ERROR("Failed to parse transaction base from blob retrieved from the db");
+  crypto::hash prunable_hash;
+  if (tx.version >= 2 && get_prunable_tx_hash(h, prunable_hash))
+    tx.set_prunable_hash(prunable_hash);
 
   return true;
 }

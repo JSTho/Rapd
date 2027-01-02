@@ -493,6 +493,16 @@ bool t_command_parser_executor::in_peers(const std::vector<std::string>& args)
 	return m_executor.in_peers(set, limit);
 }
 
+bool t_command_parser_executor::pos_info(const std::vector<std::string>& args)
+{
+  if (!args.empty()) {
+    std::cout << "Invalid syntax: No parameters expected. For more details, use the help command." << std::endl;
+    return true;
+  }
+
+  return m_executor.pos_info();
+}
+
 bool t_command_parser_executor::hard_fork_info(const std::vector<std::string>& args)
 {
   int version;

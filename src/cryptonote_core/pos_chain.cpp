@@ -32,6 +32,7 @@
 #include <utility>
 
 #include "pos_chain.h"
+#include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_config.h"
 #include "misc_log_ex.h"
 #include "string_tools.h"
@@ -84,6 +85,7 @@ namespace cryptonote
       info.parent_root = b.prev_id;
       info.root = id;
       info.state_root = b.pos_state_root;
+      info.history = b.pos_history;
       info.body = &b.pos_body;
       info.signature = b.pos_signature;
       return info;
@@ -122,6 +124,7 @@ namespace cryptonote
     if (!pos::check_config(c, err))
       return false;
     m_config = c;
+    m_known_paths.set_parameters(pos::vote_key_parameters(c));
     m_start_parent_id = crypto::null_hash;
     m_start_validators.clear();
     reset();
@@ -420,6 +423,7 @@ namespace cryptonote
     r.meta.proposer_address = s->validators()[b.pos_proposer_index].withdrawal;
     r.state = s;
     r.signature = b.pos_signature;
+    // (from here on everything that is of use only with its signature does without the blocks that have none any more)
     for (const pos::key_announcement &a: b.pos_body.key_announcements)
       note_announcement(a.validator_index, a.period, a.keys);
     r.attestations = b.pos_body.attestations;
@@ -529,7 +533,8 @@ namespace cryptonote
     {
       const replayed_block &r = replayed[i];
       // (the state after a block knows the keys that the block is signed with)
-      if (const pos::registered_keys *keys = pos::get_registered_keys(*r.state, r.meta.proposer_index, m_config.epoch_at_slot(r.meta.slot), m_config))
+      const pos::registered_keys *keys = pos::get_registered_keys(*r.state, r.meta.proposer_index, m_config.epoch_at_slot(r.meta.slot), m_config);
+      if (keys && !r.signature.data.empty())
         note_proposal(r.meta.slot, r.meta.proposer_index, r.id, r.signature, keys->blocks);
       note_votes_of_block(*r.state, r.attestations);
       for (const pos::attestation &a: r.attestations)
@@ -544,7 +549,8 @@ namespace cryptonote
         m_fc->on_attester_slashing(as, e);
       }
       // kept until they are final, as accept_block() keeps them
-      keep_until_final(r.voluntary_exits, r.proposer_slashings, r.attester_slashings);
+      if (!r.signature.data.empty())
+        keep_until_final(r.voluntary_exits, r.proposer_slashings, r.attester_slashings);
     }
     m_head_state.reset();
     m_last_tick_slot = m_fc->current_slot();
@@ -660,13 +666,13 @@ namespace cryptonote
     return key != it->second.keys.end() ? &key->second : NULL;
   }
   //------------------------------------------------------------------
-  pos_chain::block_result pos_chain::check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err)
+  pos_chain::block_result pos_chain::check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err, bool vouched)
   {
     bool early = false, drawn = false;
-    return check_proposer(b, id, now_ms, early, drawn, err);
+    return check_proposer(b, id, now_ms, early, drawn, err, vouched);
   }
   //------------------------------------------------------------------
-  pos_chain::block_result pos_chain::check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, bool &early, bool &drawn, std::string &err)
+  pos_chain::block_result pos_chain::check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, bool &early, bool &drawn, std::string &err, bool vouched)
   {
     if (!m_started)
     {
@@ -740,6 +746,18 @@ namespace cryptonote
       }
       drawn = true;
     }
+    if (!has_pos_signatures(b))
+    {
+      if (vouched)
+        return m_fc->check_block(b.prev_id, slot, err, early) ? block_result::ok : block_result::before_final;
+      err = "it is an old block without its signatures, and no trusted block vouches for it";
+      return block_result::no_signatures;
+    }
+    if (!are_pos_signatures_the_blocks(b))
+    {
+      err = "the signatures in the block are not those that its id stands for";
+      return block_result::bad_signature;
+    }
     if (id != m_signed_block || b.pos_signature != m_signed_block_signature)
     {
       // with the keys that the chain of the parent knows, or else with those that the block brings itself
@@ -769,10 +787,10 @@ namespace cryptonote
     return block_result::ok;
   }
   //------------------------------------------------------------------
-  pos_chain::block_result pos_chain::prepare_block(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err)
+  pos_chain::block_result pos_chain::prepare_block(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err, bool vouched)
   {
     bool early = false, drawn = false;
-    const block_result made = check_proposer(b, id, now_ms, early, drawn, err);
+    const block_result made = check_proposer(b, id, now_ms, early, drawn, err, vouched);
     if (made != block_result::ok)
       return made;
     const uint64_t slot = b.pos_slot;
@@ -797,7 +815,7 @@ namespace cryptonote
     if (early)
       on_tick(slot_start_ms);
     // only now: what is recorded is what the slot's own validator signed
-    if (!drawn)
+    if (!drawn && has_pos_signatures(b))
       note_proposal(slot, b.pos_proposer_index, id, b.pos_signature, m_signed_block_keys);
     // (the start of an epoch can bring a newer final checkpoint)
     if (!m_fc->check_block(b.prev_id, slot, err))
@@ -808,7 +826,7 @@ namespace cryptonote
     p.meta.proposer_index = b.pos_proposer_index;
     p.meta.parent = b.prev_id;
     const pos::block_info info = make_block_info(b, id);
-    if (!pos::process_block(*s, info, m_config, true, &p.meta.payouts, err))
+    if (!pos::process_block(*s, info, m_config, has_pos_signatures(b), &p.meta.payouts, err))
       return block_result::invalid;
     if (b.pos_state_root != pos::state_root_for_block(*s))
     {
@@ -862,7 +880,8 @@ namespace cryptonote
     // leave the chain again, and the chain that comes instead may not have them (see
     // clean_pools()). Also by a node that never had them in its pools. Their signatures were
     // checked with the block.
-    keep_until_final(b.pos_body.voluntary_exits, b.pos_body.proposer_slashings, b.pos_body.attester_slashings);
+    if (has_pos_signatures(b))
+      keep_until_final(b.pos_body.voluntary_exits, b.pos_body.proposer_slashings, b.pos_body.attester_slashings);
     // votes that waited for this block
     retry_pending_votes();
     return true;
@@ -1116,7 +1135,8 @@ namespace cryptonote
   //------------------------------------------------------------------
   void pos_chain::note_announcement(uint64_t validator_index, uint64_t period, const pos::announced_keys &keys)
   {
-    if (period < first_announced_period())
+    // (nor what comes from a block without signatures: nobody could be shown it)
+    if (period < first_announced_period() || keys.signature.data.empty())
       return;
     std::vector<pos::announced_keys> &known = m_announced[std::make_pair(period, validator_index)];
     for (const pos::announced_keys &k: known)
@@ -1390,7 +1410,11 @@ namespace cryptonote
     const auto is_signed_with = [&](const pos::lms::node &keys)
     {
       ++m_vote_signature_checks;
-      return pos::verify_vote(s->validators()[vote.attester_index].pubkey, keys, s->genesis_time, target_epoch, signing_root, vote.signature, m_config);
+      std::vector<pos::lms::node> way;
+      if (!pos::verify_vote(s->validators()[vote.attester_index].pubkey, keys, s->genesis_time, target_epoch, signing_root, vote.signature, m_config, &way))
+        return false;
+      m_known_paths.note(vote.attester_index, keys, vote.signature.data, way);
+      return true;
     };
     if (const pos::registered_keys *known = pos::get_registered_keys(*s, vote.attester_index, target_epoch, m_config))
     {
@@ -1509,17 +1533,20 @@ namespace cryptonote
       return message_result::invalid;
     }
     // (Nobody votes before the chain that the vote is for knows what it is signed with.)
-    if (!pos::get_registered_keys(*voted->post_state, index, target.epoch, m_config))
+    const pos::registered_keys *keys = pos::get_registered_keys(*voted->post_state, index, target.epoch, m_config);
+    if (!keys)
     {
       err = "the vote's validator has announced no keys for its epoch on the chain of the block that it names";
       return message_result::invalid;
     }
     ++m_vote_signature_checks;
-    if (!pos::is_valid_vote(*voted->post_state, vote, m_config))
+    std::vector<pos::lms::node> way;
+    if (!pos::is_valid_vote(*voted->post_state, vote, m_config, &way))
     {
       err = "the vote's signature is not valid";
       return message_result::invalid;
     }
+    m_known_paths.note(index, keys->votes, vote.signature.data, way);
 
     // The committee of the vote's slot. Where the vote names an old block, as votes do while no
     // block comes for more than an epoch, the committees of its epoch have to be worked out. That
@@ -1691,6 +1718,40 @@ namespace cryptonote
   {
     votes.clear();
     votes.swap(m_late_votes);
+  }
+  //------------------------------------------------------------------
+  bool pos_chain::fill_in_votes(pos::block_body &body, std::vector<uint64_t> &not_here) const
+  {
+    not_here.clear();
+    if (body.attestations.size() > m_config.max_attestations)
+      return false;
+    uint64_t number = 0;
+    for (pos::attestation &a: body.attestations)
+    {
+      if (a.aggregation_bits.count > m_config.seats_per_epoch)
+        return false;
+      const auto known = m_vote_pool.find(pos::hash_object(a.data));
+      const bool usable = known != m_vote_pool.end() && known->second.committee_size == a.aggregation_bits.count;
+      size_t i = 0;
+      for (uint64_t member = 0; member < a.aggregation_bits.count && i < a.signatures.size(); ++member)
+      {
+        if (!a.aggregation_bits.get(member))
+          continue;
+        pos::hash_signature &s = a.signatures[i++];
+        bool here = false;
+        if (usable)
+        {
+          const auto vote = known->second.signatures.find(member);
+          here = vote != known->second.signatures.end();
+          if (here && s.data.empty())
+            s = vote->second;
+        }
+        if (!here)
+          not_here.push_back(number);
+        ++number;
+      }
+    }
+    return true;
   }
   //------------------------------------------------------------------
   void pos_chain::get_pool(std::vector<pos::attestation> &attestations, std::vector<pos::signed_voluntary_exit> &exits, std::vector<pos::proposer_slashing> &proposer_slashings, std::vector<pos::attester_slashing> &attester_slashings) const
@@ -1899,6 +1960,28 @@ namespace cryptonote
     return true;
   }
   //------------------------------------------------------------------
+  bool pos_chain::get_signers(const block &b, const crypto::hash &id, pos::block_signers &signers) const
+  {
+    const pos::fork_choice::node *node = m_fc ? m_fc->get_node(id) : nullptr;
+    if (!node || !node->post_state)
+      return false;
+    const pos::state &s = *node->post_state;
+    signers = pos::block_signers();
+    signers.proposer = b.pos_proposer_index;
+    signers.period = pos::key_period(s.genesis_time, m_config.epoch_at_slot(b.pos_slot), m_config);
+    signers.block_levels = pos::block_key_parameters(m_config).height;
+    signers.vote_levels = pos::vote_key_parameters(m_config).height;
+    for (const pos::attestation &a: b.pos_body.attestations)
+    {
+      pos::block_signers::voters voters;
+      voters.period = pos::key_period(s.genesis_time, a.data.target.epoch, m_config);
+      if (!pos::get_attesting_indices(s, a, m_config, voters.validators))
+        return false;
+      signers.votes.push_back(std::move(voters));
+    }
+    return true;
+  }
+  //------------------------------------------------------------------
   bool pos_chain::sign_block(const block &b, const crypto::hash &id, const pos::period_keys &keys, pos::hash_signature &signature) const
   {
     if (!m_started)
@@ -1911,8 +1994,10 @@ namespace cryptonote
   }
   //------------------------------------------------------------------
   bool pos_chain::make_block_body(const crypto::hash &parent, uint64_t slot, const pos::period_keys &keys, const std::vector<pos::deposit> &deposits,
-      uint64_t &proposer_index, pos::block_body &body, crypto::hash &state_root, block_meta &meta, std::string &err) const
+      block &b, block_meta &meta, std::string &err) const
   {
+    uint64_t &proposer_index = b.pos_proposer_index;
+    pos::block_body &body = b.pos_body;
     if (!m_started)
     {
       err = "proof of stake has not started";
@@ -1983,10 +2068,12 @@ namespace cryptonote
             break;
       }
 
+      b.pos_history = pos::get_block_history(*base, c);
       pos::block_info info;
       info.slot = slot;
       info.proposer_index = proposer_index;
       info.parent_root = parent;
+      info.history = b.pos_history;
       info.body = &body;
 
       // the state as the block's votes, exits and proofs will find it: after the block's start
@@ -2091,7 +2178,8 @@ namespace cryptonote
         if (!pos::process_block(after, info, c, true, &meta.payouts, err))
           return false;
       }
-      state_root = pos::state_root_for_block(after);
+      b.pos_state_root = pos::state_root_for_block(after);
+      set_pos_signatures_hash(b);
     }
     catch (const std::exception &ex)
     {

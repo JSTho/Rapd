@@ -49,7 +49,10 @@
 #include "cryptonote_protocol_defs.h"
 #include "cryptonote_protocol_handler_common.h"
 #include "block_queue.h"
+#include "common/salted_hash.h"
+#include "vote_relay.h"
 #include "cryptonote_basic/connection_context.h"
+#include "common/pruning.h"
 #include "net/levin_base.h"
 #include "p2p/net_node_common.h"
 #include <boost/circular_buffer.hpp>
@@ -97,6 +100,9 @@ namespace cryptonote
     boost::mutex m_mutex;
   };
 
+  // (peers can name what they like)
+  struct tx_name_hash { size_t operator()(uint64_t name) const { return tools::salted_hash<1>(&name); } };
+
   template<class t_core>
   class t_cryptonote_protocol_handler:  public i_cryptonote_protocol, cryptonote_protocol_handler_base
   { 
@@ -108,7 +114,7 @@ namespace cryptonote
     t_cryptonote_protocol_handler(t_core& rcore, nodetool::i_p2p_endpoint<connection_context>* p_net_layout, bool offline = false);
 
     BEGIN_INVOKE_MAP2(cryptonote_protocol_handler)
-      const nobody_waits_after_error guard(*this, context, command == NOTIFY_REQUEST_CHAIN::ID || command == NOTIFY_REQUEST_GET_OBJECTS::ID);
+      const nobody_waits_after_error guard(*this, context, command == NOTIFY_REQUEST_CHAIN::ID || command == NOTIFY_REQUEST_GET_OBJECTS::ID || command == NOTIFY_REQUEST_HISTORY_PROOF::ID);
       HANDLE_NOTIFY_T2(NOTIFY_NEW_BLOCK, &cryptonote_protocol_handler::handle_notify_new_block)
       HANDLE_NOTIFY_T2(NOTIFY_NEW_TRANSACTIONS, &cryptonote_protocol_handler::handle_notify_new_transactions)
       HANDLE_NOTIFY_T2(NOTIFY_REQUEST_GET_OBJECTS, &cryptonote_protocol_handler::handle_request_get_objects)
@@ -119,16 +125,32 @@ namespace cryptonote
       HANDLE_NOTIFY_T2(NOTIFY_REQUEST_FLUFFY_MISSING_TX, &cryptonote_protocol_handler::handle_request_fluffy_missing_tx)						
       HANDLE_NOTIFY_T2(NOTIFY_GET_TXPOOL_COMPLEMENT, &cryptonote_protocol_handler::handle_notify_get_txpool_complement)
       HANDLE_NOTIFY_T2(NOTIFY_POS_MESSAGES, &cryptonote_protocol_handler::handle_notify_pos_messages)
+      HANDLE_NOTIFY_T2(NOTIFY_REQUEST_HISTORY_PROOF, &cryptonote_protocol_handler::handle_request_history_proof)
+      HANDLE_NOTIFY_T2(NOTIFY_RESPONSE_HISTORY_PROOF, &cryptonote_protocol_handler::handle_response_history_proof)
+      HANDLE_NOTIFY_T2(NOTIFY_POS_VOTE_NAMES, &cryptonote_protocol_handler::handle_notify_pos_vote_names)
+      HANDLE_NOTIFY_T2(NOTIFY_REQUEST_POS_VOTES, &cryptonote_protocol_handler::handle_request_pos_votes)
+      HANDLE_NOTIFY_T2(NOTIFY_RESPONSE_POS_VOTES, &cryptonote_protocol_handler::handle_response_pos_votes)
+      HANDLE_NOTIFY_T2(NOTIFY_NEW_BLOCK_NAME, &cryptonote_protocol_handler::handle_notify_new_block_name)
+      HANDLE_NOTIFY_T2(NOTIFY_BLOCKS_AT_ONCE, &cryptonote_protocol_handler::handle_notify_blocks_at_once)
+      HANDLE_NOTIFY_T2(NOTIFY_TRANSACTION_NAMES, &cryptonote_protocol_handler::handle_notify_transaction_names)
+      HANDLE_NOTIFY_T2(NOTIFY_REQUEST_TRANSACTIONS, &cryptonote_protocol_handler::handle_request_transactions)
     END_INVOKE_MAP2()
 
     bool on_idle();
+    // every P2P_NAMES_INTERVAL: names of what is new, and requests for what has not come
+    bool on_tick();
+    // The peers of the public network are told the names of these transactions, those that have not named or sent them
+    // themselves. They ask for what they do not have.
+    void name_transactions(const std::vector<blobdata>& txs);
     bool init(const boost::program_options::variables_map& vm);
     bool deinit();
     void set_p2p_endpoint(nodetool::i_p2p_endpoint<connection_context>* p2p);
     //bool process_handshake_data(const blobdata& data, cryptonote_connection_context& context);
     bool process_payload_sync_data(const CORE_SYNC_DATA& hshd, cryptonote_connection_context& context, bool is_inital);
-    bool get_payload_sync_data(epee::byte_slice& data);
-    bool get_payload_sync_data(CORE_SYNC_DATA& hshd);
+    // `what_is_kept`: also say which signatures and proofs of old blocks this node has (not over hidden networks: it tells a
+    // node apart from others)
+    bool get_payload_sync_data(epee::byte_slice& data, bool what_is_kept = true);
+    bool get_payload_sync_data(CORE_SYNC_DATA& hshd, bool what_is_kept = true);
     bool on_callback(cryptonote_connection_context& context);
     t_core& get_core(){return m_core;}
     bool is_synchronized(){return m_synchronized;}
@@ -160,6 +182,8 @@ namespace cryptonote
       }
       return it->second;
     }
+    // the stripe (tools::get_pruning_stripe()) that a new peer should have, 0 if that does not matter
+    uint32_t get_next_needed_pruning_stripe() const;
     bool no_sync() const { return m_no_sync; }
     void set_no_sync(bool value) { m_no_sync = value; }
     bool is_busy_syncing();
@@ -216,6 +240,15 @@ namespace cryptonote
     int handle_notify_new_fluffy_block(int command, NOTIFY_NEW_FLUFFY_BLOCK::request& arg, cryptonote_connection_context& context);
     int handle_request_fluffy_missing_tx(int command, NOTIFY_REQUEST_FLUFFY_MISSING_TX::request& arg, cryptonote_connection_context& context);
     int handle_notify_get_txpool_complement(int command, NOTIFY_GET_TXPOOL_COMPLEMENT::request& arg, cryptonote_connection_context& context);
+    int handle_request_history_proof(int command, NOTIFY_REQUEST_HISTORY_PROOF::request& arg, cryptonote_connection_context& context);
+    int handle_response_history_proof(int command, NOTIFY_RESPONSE_HISTORY_PROOF::request& arg, cryptonote_connection_context& context);
+    int handle_notify_pos_vote_names(int command, NOTIFY_POS_VOTE_NAMES::request& arg, cryptonote_connection_context& context);
+    int handle_request_pos_votes(int command, NOTIFY_REQUEST_POS_VOTES::request& arg, cryptonote_connection_context& context);
+    int handle_response_pos_votes(int command, NOTIFY_RESPONSE_POS_VOTES::request& arg, cryptonote_connection_context& context);
+    int handle_notify_new_block_name(int command, NOTIFY_NEW_BLOCK_NAME::request& arg, cryptonote_connection_context& context);
+    int handle_notify_blocks_at_once(int command, NOTIFY_BLOCKS_AT_ONCE::request& arg, cryptonote_connection_context& context);
+    int handle_notify_transaction_names(int command, NOTIFY_TRANSACTION_NAMES::request& arg, cryptonote_connection_context& context);
+    int handle_request_transactions(int command, NOTIFY_REQUEST_TRANSACTIONS::request& arg, cryptonote_connection_context& context);
 		
     //----------------- i_bc_protocol_layout ---------------------------------------
     virtual bool relay_block(NOTIFY_NEW_BLOCK::request& arg, cryptonote_connection_context& exclude_context);
@@ -233,6 +266,29 @@ namespace cryptonote
     // no connection is in a state of fetching its peer's chain, and no blocks that came that way wait to be added
     bool no_peer_ahead() const;
     bool should_download_next_span(cryptonote_connection_context& context) const;
+    // What this node needs of the blocks that it fetches. Nodes do not keep everything of old proof of stake blocks: their
+    // signatures go after two weeks, and the proofs in their payments after a day, but for those of one stripe of eight.
+    struct block_needs
+    {
+      uint64_t vouched_height;      // the trusted block vouches for those up to here (cryptonote_core/trusted_history.h)
+      uint64_t newest_height;       // from here on every node has the proofs,
+      uint32_t pruning_seed;        // and before it this one only those of its stripe (0: all)
+      uint64_t without_proofs_to;   // below this height nobody had them
+      bool signatures(uint64_t height) const { return height > vouched_height; }
+      bool proofs(uint64_t height) const
+      {
+        return height > vouched_height
+            || (height >= without_proofs_to && (height >= newest_height || tools::has_unpruned_block(height, CRYPTONOTE_MAX_BLOCK_NUMBER, pruning_seed)));
+      }
+      // what of it a peer does not have, as the peer says (cryptonote_connection_context::lack)
+      uint32_t get_lack(const cryptonote_connection_context& context, uint64_t height) const;
+    };
+    block_needs get_block_needs() const;
+    // Whether a connected peer other than this one, and not done with the download, has what is needed of the block at a height.
+    bool somebody_has(uint64_t height, const block_needs& needs, const boost::uuids::uuid& except) const;
+    // A part of the regular work: if for a while no peer could give this node the next blocks, it says what is missing and
+    // makes room for other peers.
+    bool look_for_help();
     void drop_connection(cryptonote_connection_context &context, bool add_fail, bool flush_all_spans);
     void drop_connection_with_score(cryptonote_connection_context &context, unsigned int score, bool flush_all_spans);
     void drop_connection(const boost::uuids::uuid&);
@@ -275,6 +331,47 @@ namespace cryptonote
     // that is so, and no thread is adding blocks (one that does goes on with them by itself)
     bool next_blocks_need_a_thread(boost::uuids::uuid &connection_id);
     bool request_txpool_complement(cryptonote_connection_context &context);
+    // Whether votes and the other messages of the validators from this peer are looked at now.
+    bool takes_pos_messages(const cryptonote_connection_context &context);
+    // Has votes from a peer checked, and those that are new passed on. False if one of them can be no node's vote.
+    bool take_votes(const std::vector<vote_relay::vote> &votes, cryptonote_connection_context &context);
+    void send_vote_messages(std::vector<vote_relay::message> messages);
+
+    // New blocks: every node asks a few of its peers to send it theirs at once, and the others only tell it their names.
+    // So nearly always a block comes without delay, and only a few times. If it does not come that way, one of those that
+    // have named it is asked for it. That one was faster than all that send their blocks at once, so it takes the place of
+    // one of them.
+    typedef wanted_list<crypto::hash, boost::uuids::uuid, std::hash<crypto::hash>, boost::hash<boost::uuids::uuid>> wanted_blocks;
+    struct peer
+    {
+      boost::uuids::uuid id;
+      bool chosen_by_us;    // an outgoing connection
+      bool shaken_hands;
+      bool usable;          // it is up to date, and on this node's chain
+    };
+    // a part of on_tick()
+    void look_after_blocks(const std::vector<peer> &peers, uint64_t now);
+    void prefer_as_block_sender(const cryptonote_connection_context &context);
+    void ask_for_blocks_at_once(const boost::uuids::uuid &peer, bool at_once);
+    // the block is here, or this node does not want it
+    void no_block_wanted(const crypto::hash &id);
+
+    // Payments by their names. Who names one first is asked for it at once.
+    typedef wanted_list<uint64_t, boost::uuids::uuid, tx_name_hash, boost::hash<boost::uuids::uuid>> wanted_txs;
+    // a part of on_tick()
+    void look_after_transactions(const std::vector<peer> &peers, uint64_t now);
+    void ask_for_transactions(const wanted_txs::requests &requests);
+    // these are here, or this node does not want them
+    void no_transactions_wanted(const std::vector<crypto::hash> &ids);
+
+    // a message to one peer of the public network, from any thread
+    template<class t_parameter>
+    void send_to_peer(const boost::uuids::uuid &peer, typename t_parameter::request &arg)
+    {
+      epee::levin::message_writer out{1024};
+      epee::serialization::store_t_to_binary(arg, out.buffer);
+      m_p2p->relay_notify_to_list(t_parameter::ID, std::move(out), std::vector<std::pair<epee::net_utils::zone, boost::uuids::uuid>>(1, std::make_pair(epee::net_utils::zone::public_, peer)));
+    }
 
     t_core& m_core;
 
@@ -300,6 +397,15 @@ namespace cryptonote
     uint64_t m_surplus_senders_since{0};                   // when the count began (misc_utils::get_tick_count())
     boost::mutex m_surplus_senders_mutex;
     excused_txs m_excused_txs;
+    vote_relay m_vote_relay;
+    wanted_blocks m_wanted_blocks;
+    std::vector<boost::uuids::uuid> m_block_senders;       // those that were asked to send their new blocks at once
+    uint64_t m_blocks_last_look{0};
+    boost::mutex m_wanted_blocks_mutex;                    // for these three
+    wanted_txs m_wanted_txs;
+    std::vector<uint64_t> m_new_tx_names;                  // not told to the peers yet
+    uint64_t m_txs_last_look{0}, m_txs_last_names{0};
+    boost::mutex m_wanted_txs_mutex;                       // for these four
     std::atomic<uint64_t> m_failed_write_pause_end{0};  // see pause_adding_blocks() (misc_utils::get_tick_count())
     std::atomic<uint64_t> m_queue_pause_end{0};  // blocks of the queue wait that could not be added: they are not tried again before this moment
     boost::mutex m_announced_block_mutex;   // held while an announced block is added
@@ -307,6 +413,11 @@ namespace cryptonote
     crypto::hash m_still_top_id{};          // the chain's top block then,
     uint64_t m_still_for{0};                // for how many milliseconds it had been that while there were peers,
     std::atomic<bool> m_stands_still{false};  // and whether that was long enough to say that no peer has more
+    std::atomic<uint64_t> m_without_proofs_to{0};  // see block_needs
+    uint64_t m_no_help_since{0};            // look_for_help(): since when no peer could give the next blocks (misc_utils::get_tick_count()),
+    uint64_t m_no_help_height{0};           // the chain's height then,
+    std::atomic<uint64_t> m_no_help_told{0};  // and when that was said last
+    epee::math_helper::once_a_time_seconds<5> m_help_checker;
     epee::math_helper::once_a_time_seconds<8> m_idle_peer_kicker;
     epee::math_helper::once_a_time_milliseconds<100> m_standby_checker;
     epee::math_helper::once_a_time_seconds<101> m_sync_search_checker;

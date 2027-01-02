@@ -119,9 +119,34 @@ namespace cryptonote
   {
     blobdata block;
     std::vector<blobdata> txs;
+    std::vector<crypto::hash> proofs;   // if not empty: the transactions come without their proofs, and these are the hashes of those, one for each
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(block)
       KV_SERIALIZE(txs)
+      KV_SERIALIZE_CONTAINER_POD_AS_BLOB(proofs)
+    END_KV_SERIALIZE_MAP()
+  };
+
+  // What a peer shows of the chain that a trusted block stands on (cryptonote_core/trusted_history.h)
+  struct history_proof
+  {
+    // The trusted block and the blocks before it, the newest first, down to the first one of its epoch: each without its
+    // signatures. That one names all earlier blocks. (In the first epoch of proof of stake there is none that does: then
+    // they go down to the first block of proof of stake.)
+    std::vector<blobdata> blocks;
+    // the ids of those earlier blocks as groups: what pos::block_history adds up. It starts with the block that proof of stake
+    // started from, and ends with the one before the last in `blocks`
+    std::vector<crypto::hash> groups;
+    crypto::hash group;           // the part of a group that is left over (null_hash: nothing)
+    uint64_t count;               // how many ids that is
+
+    history_proof(): group(crypto::null_hash), count(0) {}
+
+    BEGIN_KV_SERIALIZE_MAP()
+      KV_SERIALIZE(blocks)
+      KV_SERIALIZE_CONTAINER_POD_AS_BLOB(groups)
+      KV_SERIALIZE_VAL_POD_AS_BLOB(group)
+      KV_SERIALIZE(count)
     END_KV_SERIALIZE_MAP()
   };
 
@@ -175,8 +200,14 @@ namespace cryptonote
     struct request_t
     {
       std::vector<crypto::hash> blocks;
+      // what the one who asks can do without. Without these a block is asked for with everything that belongs to it, and a
+      // node that does not have that any more names it in missed_ids
+      bool no_signatures;       // the signatures of proof of stake blocks
+      bool no_proofs;           // the proofs in the transactions of proof of stake blocks: see block_complete_entry::proofs
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE_CONTAINER_POD_AS_BLOB(blocks)
+        KV_SERIALIZE_OPT(no_signatures, false)
+        KV_SERIALIZE_OPT(no_proofs, false)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<request_t> request;
@@ -208,12 +239,21 @@ namespace cryptonote
     uint64_t cumulative_difficulty;
     crypto::hash  top_id;
     uint8_t top_version;
+    // What the node has of its proof of stake blocks. (Those before proof of stake are always whole.)
+    uint64_t pos_height;          // its first proof of stake block (0: none)
+    uint64_t signatures_height;   // from this height on it has their signatures (0: all of them),
+    uint64_t proofs_height;       // and from this one on the proofs in their transactions (0: all of them). Below it
+    uint32_t pruning_seed;        // it has those of the blocks of one stripe, see common/pruning.h (0: none)
 
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(current_height)
       KV_SERIALIZE(cumulative_difficulty)
       KV_SERIALIZE_VAL_POD_AS_BLOB(top_id)
       KV_SERIALIZE_OPT(top_version, (uint8_t)0)
+      KV_SERIALIZE_OPT(pos_height, (uint64_t)0)
+      KV_SERIALIZE_OPT(signatures_height, (uint64_t)0)
+      KV_SERIALIZE_OPT(proofs_height, (uint64_t)0)
+      KV_SERIALIZE_OPT(pruning_seed, (uint32_t)0)
     END_KV_SERIALIZE_MAP()
   };
 
@@ -256,7 +296,10 @@ namespace cryptonote
   };
   
   /************************************************************************/
-  /*                                                                      */
+  /* a new block without its transactions, and without the signatures of  */
+  /* the votes in it: nearly every node has both already. What a node     */
+  /* does not have it asks for with the next message, and the answer is   */
+  /* this one again, with all that was asked for.                         */
   /************************************************************************/
   struct NOTIFY_NEW_FLUFFY_BLOCK
   {
@@ -287,15 +330,58 @@ namespace cryptonote
       crypto::hash block_hash;
       uint64_t current_blockchain_height;      
       std::vector<uint64_t> missing_tx_indices;
+      std::vector<uint64_t> missing_signatures;   // of votes, by their numbers when the votes of the block are counted through
       
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE_VAL_POD_AS_BLOB(block_hash)
         KV_SERIALIZE(current_blockchain_height)
         KV_SERIALIZE_CONTAINER_POD_AS_BLOB(missing_tx_indices)
+        KV_SERIALIZE_CONTAINER_POD_AS_BLOB(missing_signatures)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<request_t> request;
   }; 
+
+  /************************************************************************/
+  /* the name of a new block: whoever does not get it from others asks    */
+  /* for it with the message above, which names nothing that is missing   */
+  /* then                                                                 */
+  /************************************************************************/
+  struct NOTIFY_NEW_BLOCK_NAME
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 56;
+
+    struct request_t
+    {
+      crypto::hash id;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_VAL_POD_AS_BLOB(id)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
+
+  /************************************************************************/
+  /* whether the peer is to send this node its new blocks at once         */
+  /* (NOTIFY_NEW_FLUFFY_BLOCK), and not just their names. Each node asks  */
+  /* a few others for that, so that it gets every block without delay and */
+  /* not from all sides.                                                  */
+  /************************************************************************/
+  struct NOTIFY_BLOCKS_AT_ONCE
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 57;
+
+    struct request_t
+    {
+      bool at_once;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(at_once)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
 
   /************************************************************************/
   /*                                                                      */
@@ -316,7 +402,126 @@ namespace cryptonote
   };
 
   /************************************************************************/
-  /* validator proof of stake: what nodes pass on beside blocks           */
+  /* what a trusted block stands on. An empty answer: it cannot be shown  */
+  /* (now)                                                                */
+  /************************************************************************/
+  struct NOTIFY_REQUEST_HISTORY_PROOF
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 51;
+
+    struct request_t
+    {
+      crypto::hash block;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_VAL_POD_AS_BLOB(block)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
+
+  struct NOTIFY_RESPONSE_HISTORY_PROOF
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 52;
+
+    struct request_t
+    {
+      history_proof proof;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(proof)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
+
+  /************************************************************************/
+  /* payments: nodes name them to each other (get_tx_name()), and each    */
+  /* asks for those that it does not have. They come as                   */
+  /* NOTIFY_NEW_TRANSACTIONS.                                             */
+  /************************************************************************/
+  struct NOTIFY_TRANSACTION_NAMES
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 58;
+
+    struct request_t
+    {
+      std::vector<uint64_t> names;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_CONTAINER_POD_AS_BLOB(names)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
+
+  struct NOTIFY_REQUEST_TRANSACTIONS
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 59;
+
+    struct request_t
+    {
+      std::vector<uint64_t> names;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_CONTAINER_POD_AS_BLOB(names)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
+
+  /************************************************************************/
+  /* validator proof of stake: votes. Nodes name them to each other, and  */
+  /* each asks for those that it does not have (see vote_relay.h)         */
+  /************************************************************************/
+  struct NOTIFY_POS_VOTE_NAMES
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 53;
+
+    struct request_t
+    {
+      blobdata names;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(names)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
+
+  struct NOTIFY_REQUEST_POS_VOTES
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 54;
+
+    struct request_t
+    {
+      blobdata names;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(names)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
+
+  struct NOTIFY_RESPONSE_POS_VOTES
+  {
+    const static int ID = BC_COMMANDS_POOL_BASE + 55;
+
+    struct request_t
+    {
+      blobdata votes;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(votes)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+  };
+
+  /************************************************************************/
+  /* validator proof of stake: what nodes pass on beside blocks. (Votes   */
+  /* do not come this way from nodes of this version.)                    */
   /************************************************************************/
   struct NOTIFY_POS_MESSAGES
   {

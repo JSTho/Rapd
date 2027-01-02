@@ -269,8 +269,12 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const cryptonote::t
   INSERT_INTO_JSON_OBJECT(dest, inputs, tx.vin);
   INSERT_INTO_JSON_OBJECT(dest, outputs, tx.vout);
   INSERT_INTO_JSON_OBJECT(dest, extra, tx.extra);
-  INSERT_INTO_JSON_OBJECT(dest, signatures, tx.signatures);
-  INSERT_INTO_JSON_OBJECT(dest, ringct, tx.rct_signatures);
+  if (!tx.pruned)
+  {
+    INSERT_INTO_JSON_OBJECT(dest, signatures, tx.signatures);
+  }
+  dest.Key("ringct");
+  toJsonValue(dest, tx.rct_signatures, tx.pruned);
 
   dest.EndObject();
 }
@@ -288,8 +292,11 @@ void fromJsonValue(const rapidjson::Value& val, cryptonote::transaction& tx)
   GET_FROM_JSON_OBJECT(val, tx.vin, inputs);
   GET_FROM_JSON_OBJECT(val, tx.vout, outputs);
   GET_FROM_JSON_OBJECT(val, tx.extra, extra);
-  GET_FROM_JSON_OBJECT(val, tx.signatures, signatures);
   GET_FROM_JSON_OBJECT(val, tx.rct_signatures, ringct);
+  const auto signatures = val.FindMember("signatures");
+  tx.pruned = signatures == val.MemberEnd();
+  if (!tx.pruned)
+    fromJsonValue(signatures->value, tx.signatures);
 }
 
 void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const cryptonote::block& b)
@@ -304,13 +311,21 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const cryptonote::b
   if (b.major_version >= HF_VERSION_ETH_POS)
   {
     // The proof of stake part of the block. Its body (the proposer's RANDAO part, votes, proofs
-    // of offences, deposits, exits) is given in the binary form that it has in the block.
+    // of offences, deposits, exits) is given in the binary form that it has in the block, and so
+    // are the signatures in it, if the block still has them.
     INSERT_INTO_JSON_OBJECT(dest, pos_slot, b.pos_slot);
     INSERT_INTO_JSON_OBJECT(dest, pos_proposer_index, b.pos_proposer_index);
     INSERT_INTO_JSON_OBJECT(dest, pos_state_root, b.pos_state_root);
+    INSERT_INTO_JSON_OBJECT(dest, pos_txs_weight, b.pos_txs_weight);
     INSERT_INTO_JSON_OBJECT(dest, pos_free_weight, b.pos_free_weight);
+    INSERT_INTO_JSON_OBJECT(dest, pos_history, b.pos_history);
     INSERT_INTO_JSON_OBJECT(dest, pos_body, epee::to_hex::string(epee::strspan<std::uint8_t>(cryptonote::t_serializable_object_to_blob(b.pos_body))));
+    INSERT_INTO_JSON_OBJECT(dest, pos_signatures_hash, b.pos_signatures_hash);
     INSERT_INTO_JSON_OBJECT(dest, pos_signature, epee::to_hex::string(epee::strspan<std::uint8_t>(b.pos_signature.data)));
+    std::string signatures;
+    if (!b.pos_signature.data.empty() && !pos::signatures_to_blob(b.pos_body, signatures))
+      throw BAD_INPUT();
+    INSERT_INTO_JSON_OBJECT(dest, pos_signatures, epee::to_hex::string(epee::strspan<std::uint8_t>(signatures)));
   }
   INSERT_INTO_JSON_OBJECT(dest, miner_tx, b.miner_tx);
   INSERT_INTO_JSON_OBJECT(dest, tx_hashes, b.tx_hashes);
@@ -336,14 +351,21 @@ void fromJsonValue(const rapidjson::Value& val, cryptonote::block& b)
     GET_FROM_JSON_OBJECT(val, b.pos_slot, pos_slot);
     GET_FROM_JSON_OBJECT(val, b.pos_proposer_index, pos_proposer_index);
     GET_FROM_JSON_OBJECT(val, b.pos_state_root, pos_state_root);
+    GET_FROM_JSON_OBJECT(val, b.pos_txs_weight, pos_txs_weight);
     GET_FROM_JSON_OBJECT(val, b.pos_free_weight, pos_free_weight);
+    GET_FROM_JSON_OBJECT(val, b.pos_history, pos_history);
     std::string body_hex, body;
     GET_FROM_JSON_OBJECT(val, body_hex, pos_body);
     if (!epee::from_hex::to_string(body, body_hex) || !::serialization::parse_binary(body, b.pos_body))
       throw BAD_INPUT();
+    GET_FROM_JSON_OBJECT(val, b.pos_signatures_hash, pos_signatures_hash);
     std::string signature_hex;
     GET_FROM_JSON_OBJECT(val, signature_hex, pos_signature);
     if (signature_hex.size() > 2 * pos::MAX_HASH_SIGNATURE_SIZE || !epee::from_hex::to_string(b.pos_signature.data, signature_hex))
+      throw BAD_INPUT();
+    std::string signatures_hex, signatures;
+    GET_FROM_JSON_OBJECT(val, signatures_hex, pos_signatures);
+    if (!epee::from_hex::to_string(signatures, signatures_hex) || (!b.pos_signature.data.empty() && !pos::signatures_from_blob(signatures, b.pos_body)))
       throw BAD_INPUT();
   }
   GET_FROM_JSON_OBJECT(val, b.miner_tx, miner_tx);
@@ -1067,7 +1089,7 @@ void fromJsonValue(const rapidjson::Value& val, cryptonote::rpc::BlockHeaderResp
   GET_FROM_JSON_OBJECT(val, response.reward, reward);
 }
 
-void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::rctSig& sig)
+void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::rctSig& sig, const bool prune)
 {
   using boost::adaptors::transform;
 
@@ -1092,6 +1114,7 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const rct::rctSig& 
   }
 
   // prunable
+  if (!prune)
   {
     dest.Key("prunable");
     dest.StartObject();
@@ -1139,9 +1162,10 @@ void fromJsonValue(const rapidjson::Value& val, rct::rctSig& sig)
   }
 
   // prunable
+  const auto member = val.FindMember("prunable");
+  if (member != val.MemberEnd())
   {
-    OBJECT_HAS_MEMBER_OR_THROW(val, "prunable");
-    const auto& prunable = val["prunable"];
+    const auto& prunable = member->value;
 
     rct::keyV pseudo_outs;
 

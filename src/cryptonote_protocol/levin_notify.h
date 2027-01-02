@@ -43,6 +43,7 @@ namespace epee
 namespace levin
 {
     template<typename> class async_protocol_handler_config;
+    class message_writer;
 }
 }
 
@@ -67,6 +68,9 @@ namespace levin
   } // detail
 
   using connections = epee::levin::async_protocol_handler_config<detail::p2p_context>;
+
+  //! \return A `NOTIFY_NEW_TRANSACTIONS` message. `pad`: its size is brought to a multiple of 1 kB with dummy bytes
+  epee::levin::message_writer make_tx_message(std::vector<blobdata>&& txs, bool pad);
 
   //! Provides tx notification privacy
   class notify

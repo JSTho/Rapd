@@ -55,6 +55,7 @@ using namespace boost::placeholders;
 #include "file_io_utils.h"
 #include "common/util.h"
 #include "common/dns_utils.h"
+#include "common/pruning.h"
 #include "net/error.h"
 #include "misc_log_ex.h"
 #include "p2p_protocol_defs.h"
@@ -1321,6 +1322,7 @@ namespace nodetool
     network_zone& public_zone = m_network_zones.at(epee::net_utils::zone::public_);
     public_zone.m_net_server.add_idle_handler(boost::bind(&node_server<t_payload_net_handler>::idle_worker, this), std::chrono::seconds{1});
     public_zone.m_net_server.add_idle_handler(boost::bind(&t_payload_net_handler::on_idle, &m_payload_handler), std::chrono::seconds{1});
+    public_zone.m_net_server.add_idle_handler(boost::bind(&t_payload_net_handler::on_tick, &m_payload_handler), std::chrono::milliseconds{P2P_NAMES_INTERVAL});
     for (auto& zone : m_network_zones)
       if (zone.first != epee::net_utils::zone::public_)
         schedule_anonymous_peer_sync(zone.second);
@@ -1489,7 +1491,7 @@ namespace nodetool
         context.support_flags = rsp.node_data.support_flags;
         const auto azone = context.m_remote_address.get_zone();
         network_zone& zone = m_network_zones.at(azone);
-        zone.m_peerlist.set_peer_just_seen(rsp.node_data.peer_id, context.m_remote_address, context.m_rpc_port);
+        zone.m_peerlist.set_peer_just_seen(rsp.node_data.peer_id, context.m_remote_address, context.m_pruning_seed, context.m_rpc_port);
 
         // move
         if(azone == epee::net_utils::zone::public_ && rsp.node_data.peer_id == zone.m_config.m_peer_id)
@@ -1554,7 +1556,7 @@ namespace nodetool
         return;
       }
       if(!context.m_is_income)
-        m_network_zones.at(context.m_remote_address.get_zone()).m_peerlist.set_peer_just_seen(context.peer_id, context.m_remote_address, context.m_rpc_port);
+        m_network_zones.at(context.m_remote_address.get_zone()).m_peerlist.set_peer_just_seen(context.peer_id, context.m_remote_address, context.m_pruning_seed, context.m_rpc_port);
       if (!m_payload_handler.process_payload_sync_data(rsp.payload_data, context, false))
       {
         m_network_zones.at(context.m_remote_address.get_zone()).m_net_server.get_config_object().close(context.m_connection_id, false);
@@ -1725,6 +1727,7 @@ namespace nodetool
     time_t last_seen;
     time(&last_seen);
     pe_local.last_seen = static_cast<int64_t>(last_seen);
+    pe_local.pruning_seed = con->m_pruning_seed;
     pe_local.rpc_port = con->m_rpc_port;
     zone.m_peerlist.append_with_peer_white(pe_local);
     //update last seen and push it to peerlist manager
@@ -1880,6 +1883,9 @@ namespace nodetool
     {
       ++outer_loop_count;
 
+      // a node that fetches old blocks can need peers that have kept certain proofs (common/pruning.h)
+      const uint32_t next_needed_pruning_stripe = &zone == &m_network_zones.at(epee::net_utils::zone::public_) ? m_payload_handler.get_next_needed_pruning_stripe() : 0;
+
       // Build a list of all distinct IPv4 /24 and IPv6 /32 groups we are connected to right now; to catch
       // any connection changes, re-build the list for every outer try loop pass
       std::set<uint32_t> connected_subnets;
@@ -1919,15 +1925,17 @@ namespace nodetool
       // Finding none happens if all candidates are from subnets we are already connected to.
       // Only actually loop and deduplicate if we are in the public zone because private zones
       // don't have subnets.
-      for (int step = 0; step < 2; ++step)
+      // With a needed stripe the peers that have it are tried first, and any others when there are none.
+      for (int step = next_needed_pruning_stripe ? 0 : 2; step < 4; ++step)
       {
-        if ((step == 1) && !is_public_zone)
+        if ((step % 2 == 1) && !is_public_zone)
           break;
 
-        const bool try_subnet_dedup = step == 0 && is_public_zone;
+        const bool try_subnet_dedup = step % 2 == 0 && is_public_zone, only_with_stripe = step < 2;
         const std::vector<peerlist_entry> &candidate_peers = try_subnet_dedup ? subnet_peers : peers;
         if (try_subnet_dedup)
         {
+          subnet_peers.clear();
           // Deduplicate subnets using 3 steps
 
           // Step 1: Prepare to access the peers in a random order
@@ -1986,13 +1994,17 @@ namespace nodetool
         } // deduplicate
         // else, for step 1 / second pass of inner try loop, take all peers from all subnets
 
-        // Take as many candidates as we need
+        // Take as many candidates as we need and care about stripes if pruning
         const size_t limit = use_white_list ? 20 : std::numeric_limits<size_t>::max();
         for (const peerlist_entry &peer : candidate_peers) {
           if (filtered.size() >= limit)
             break;
           if (tried_addresses.count(peer.adr))
             // Already tried, not a possible candidate
+            continue;
+
+          if (only_with_stripe && peer.pruning_seed && tools::get_pruning_stripe(peer.pruning_seed) != next_needed_pruning_stripe)
+            // wrong stripe, skip
             continue;
 
           filtered.push_back(peer);
@@ -2429,6 +2441,8 @@ namespace nodetool
       if(ignore) { it = peerlist_.erase(it); continue; }
       // the remote's last seen time is not ours to trust: fresh-looking entries would outlast real ones in the gray list
       it->last_seen = 0;
+      if(tools::get_pruning_log_stripes(it->pruning_seed) != CRYPTONOTE_PRUNING_LOG_STRIPES || tools::get_pruning_stripe(it->pruning_seed) > (1u << CRYPTONOTE_PRUNING_LOG_STRIPES))
+        it->pruning_seed = 0;
       ++it;
     }
 
@@ -2508,8 +2522,14 @@ namespace nodetool
   {
     namespace enet = epee::net_utils;
 
-    const auto send = [&txs, &source, pad_txs] (std::pair<const enet::zone, network_zone>& network)
+    const auto send = [this, &txs, &source, pad_txs] (std::pair<const enet::zone, network_zone>& network)
     {
+      if (network.first == enet::zone::public_)
+      {
+        // there the peers get the names of the transactions, and ask for those that they do not have
+        m_payload_handler.name_transactions(txs);
+        return network.first;
+      }
       if (network.second.m_notifier.send_txs(std::move(txs), source, (pad_txs || network.first != enet::zone::public_)))
         return network.first;
       return enet::zone::invalid;
@@ -2780,7 +2800,7 @@ namespace nodetool
       );
     }
     if (!is_anonymous_outbound(context))
-      m_payload_handler.get_payload_sync_data(rsp.payload_data);
+      m_payload_handler.get_payload_sync_data(rsp.payload_data, zone_type == epee::net_utils::zone::public_);
     LOG_DEBUG_CC(context, "COMMAND_TIMED_SYNC");
     return 1;
   }
@@ -2871,6 +2891,7 @@ namespace nodetool
         time(&last_seen);
         pe.last_seen = static_cast<int64_t>(last_seen);
         pe.id = peer_id_l;
+        pe.pruning_seed = context.m_pruning_seed;
         pe.rpc_port = context.m_rpc_port;
         this->m_network_zones.at(context.m_remote_address.get_zone()).m_peerlist.append_with_peer_white(pe);
         LOG_DEBUG_CC(context, "PING SUCCESS " << context.m_remote_address.host_str() << ":" << port_l);
@@ -2891,7 +2912,7 @@ namespace nodetool
     for (const auto &e: rsp.local_peerlist_new)
       context.sent_addresses.insert(e.adr);
     get_local_node_data(rsp.node_data, zone);
-    m_payload_handler.get_payload_sync_data(rsp.payload_data);
+    m_payload_handler.get_payload_sync_data(rsp.payload_data, azone == epee::net_utils::zone::public_);
     LOG_DEBUG_CC(context, "COMMAND_HANDSHAKE");
     return 1;
   }
@@ -3202,7 +3223,7 @@ namespace nodetool
       }
       else
       {
-        zone.second.m_peerlist.set_peer_just_seen(*peer_id, pe.adr, pe.rpc_port);
+        zone.second.m_peerlist.set_peer_just_seen(*peer_id, pe.adr, pe.pruning_seed, pe.rpc_port);
         LOG_PRINT_L2("PEER PROMOTED TO WHITE PEER LIST IP address: " << pe.adr.host_str() << " Peer ID: " << peerid_to_string(*peer_id));
       }
     }

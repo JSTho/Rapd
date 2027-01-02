@@ -177,6 +177,13 @@ Blockchain::Blockchain(tx_memory_pool& tx_pool) :
   m_pos_stored_block = crypto::null_hash;
   m_pos_stored_slot = 0;
   m_pos_store_failed = false;
+  m_before_trusted_block = false;
+  m_history_wanted = false;
+  m_vouched_height = 0;
+  m_pos_keep_signatures = POS_KEEP_SIGNATURES_EPOCHS;
+  m_pos_signatures_cut = 0;
+  m_prune = false;
+  m_pruning_seed = 0;
 }
 //------------------------------------------------------------------
 Blockchain::~Blockchain()
@@ -653,6 +660,8 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   }
 
   update_next_cumulative_weight_limit();
+  init_pruning();
+  look_for_trusted_block();
   return true;
 }
 //------------------------------------------------------------------
@@ -757,6 +766,7 @@ void Blockchain::pop_blocks(uint64_t nblocks, const bool keep_txs)
         if (!rebuild_pos(bad_height))
           LOG_ERROR("Failed to work out the proof of stake state after popping blocks");
       }
+      look_for_trusted_block();
     }
   }
   catch (const std::exception& e)
@@ -806,6 +816,7 @@ void Blockchain::reload_after_lost_batch()
     m_hardfork->reorganize_from_chain_height(m_db->height());
     // after the hard fork state: the weight limit goes by the version
     update_next_cumulative_weight_limit();
+    look_for_trusted_block();
     m_reload_needed = false;
   }
   catch (const std::exception &e)
@@ -817,7 +828,7 @@ void Blockchain::reload_after_lost_batch()
 // This function tells BlockchainDB to remove the top block from the
 // blockchain and then, if keep_txs is true, returns all transactions
 // (except the miner tx, of course) from it to the tx_pool
-block Blockchain::pop_block_from_blockchain(bool keep_txs)
+block Blockchain::pop_block_from_blockchain(bool keep_txs, std::shared_ptr<const std::vector<transaction>> *bare_txs)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   RWLOCK(m_blockchain_lock);
@@ -864,6 +875,17 @@ block Blockchain::pop_block_from_blockchain(bool keep_txs)
       m_pos_started = false;
       drop_pos_side_blocks();
     }
+  }
+
+  // The pool can do nothing with transactions that have lost their proofs here (the blocks that the trusted block vouches for can
+  // come without them).
+  if (keep_txs && std::any_of(popped_txs.begin(), popped_txs.end(), [](const transaction &tx) { return tx.pruned; }))
+  {
+    if (bare_txs)
+      *bare_txs = std::make_shared<const std::vector<transaction>>(std::move(popped_txs));
+    else
+      MWARNING("The transactions of the popped block at height " << m_db->height() << " have no proofs here. They are not put back into the pool");
+    keep_txs = false;
   }
 
   // return transactions from popped block to the tx_pool
@@ -2119,38 +2141,66 @@ bool Blockchain::handle_get_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, NO
   RLOCK(m_blockchain_lock);
   const db_rtxn_guard rtxn_guard(*m_db);
   rsp.current_blockchain_height = get_current_blockchain_height();
-  std::vector<std::pair<cryptonote::blobdata,block>> blocks;
-  // (A block that cannot be read now is not a missing one. The peer would hold it against this node that the
-  // answer lacks a block without naming it as missed.)
-  CHECK_AND_ASSERT_MES(get_blocks(arg.blocks, blocks, rsp.missed_ids), false, "Failed to read blocks for a peer");
-
-  for (auto& bl: blocks)
+  size_t size = 0;
+  for (const crypto::hash &id: arg.blocks)
   {
-    std::vector<crypto::hash> missed_tx_ids;
-
-    rsp.blocks.push_back(block_complete_entry());
-    block_complete_entry& e = rsp.blocks.back();
-
-    // FIXME: s/rsp.missed_ids/missed_tx_id/ ?  Seems like rsp.missed_ids
-    //        is for missed blocks, not missed transactions as well.
-    CHECK_AND_ASSERT_MES(get_transactions_blobs(bl.second.tx_hashes, e.txs, missed_tx_ids), false, "Failed to read a block's transactions for a peer");
-
-    if (missed_tx_ids.size() != 0)
+    // An answer that gets too large ends here, with the first ones of the blocks that were asked for. The peer asks for the
+    // others again: they are not missing, so they are not named as such.
+    if (size >= BLOCKS_RESPONSE_SIZE_LIMIT)
+      break;
+    uint64_t height = 0;
+    if (!m_db->block_exists(id, &height))
     {
-      LOG_ERROR("Error retrieving blocks, missed " << missed_tx_ids.size()
-          << " transactions for block with hash: " << get_block_hash(bl.second)
-          << std::endl
-      );
-
-      // append missed transaction hashes to response missed_ids field,
-      // as done below if any standalone transactions were requested
-      // and missed.
-      rsp.missed_ids.insert(rsp.missed_ids.end(), missed_tx_ids.begin(), missed_tx_ids.end());
+      rsp.missed_ids.push_back(id);
+      continue;
+    }
+    // (A block that cannot be read now is not a missing one. The peer would hold it against this node that the
+    // answer lacks a block without naming it as missed.)
+    block_complete_entry e;
+    block b;
+    bool has_proofs = true;
+    try
+    {
+      e.block = arg.no_signatures ? m_db->get_bare_block_blob_from_height(height) : m_db->get_block_blob_from_height(height);
+      CHECK_AND_ASSERT_MES(parse_and_validate_block_from_blob(e.block, b), false, "Failed to parse block " << id << " for a peer");
+      const bool pos = b.major_version >= HF_VERSION_ETH_POS;
+      if (pos && !arg.no_signatures && !has_pos_signatures(b))
+      {
+        rsp.missed_ids.push_back(id);
+        continue;
+      }
+      e.txs.reserve(b.tx_hashes.size());
+      for (const crypto::hash &tx_id: b.tx_hashes)
+      {
+        blobdata tx;
+        if (pos && arg.no_proofs)
+        {
+          crypto::hash proofs;
+          CHECK_AND_ASSERT_MES(m_db->get_pruned_tx_blob(tx_id, tx) && m_db->get_prunable_tx_hash(tx_id, proofs), false, "Failed to read transaction " << tx_id << " of block " << id << " for a peer");
+          e.proofs.push_back(proofs);
+        }
+        else if (!m_db->get_tx_blob(tx_id, tx))
+        {
+          CHECK_AND_ASSERT_MES(pos && m_db->get_pruned_tx_blob(tx_id, tx), false, "Failed to read transaction " << tx_id << " of block " << id << " for a peer");
+          has_proofs = false;
+          break;
+        }
+        size += tx.size();
+        e.txs.push_back(std::move(tx));
+      }
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Failed to read block " << id << " for a peer: " << e.what());
       return false;
     }
-
-    //pack block
-    e.block = std::move(bl.first);
+    if (!has_proofs)
+    {
+      rsp.missed_ids.push_back(id);
+      continue;
+    }
+    size += e.block.size();
+    rsp.blocks.push_back(std::move(e));
   }
 
   return true;
@@ -2471,9 +2521,48 @@ bool Blockchain::get_transactions(const t_ids_container& txs_ids, t_tx_container
   return true;
 }
 //------------------------------------------------------------------
+bool Blockchain::get_split_transactions(const std::vector<crypto::hash> &txs_ids, std::vector<split_transaction> &txs, std::vector<crypto::hash> &missed_txs) const
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  RLOCK(m_blockchain_lock);
+
+  txs.reserve(txs_ids.size());
+  for (const crypto::hash &id: txs_ids)
+  {
+    try
+    {
+      split_transaction tx;
+      cryptonote::blobdata blob;
+      if (m_db->get_tx_blob(id, blob))
+      {
+        CHECK_AND_ASSERT_MES(split_transaction_blob(id, blob, tx), false, "Invalid transaction in the database: " << id);
+      }
+      else if (m_db->get_pruned_tx_blob(id, tx.base))
+      {
+        tx.id = id;
+        tx.whole = false;
+        CHECK_AND_ASSERT_MES(m_db->get_prunable_tx_hash(id, tx.proofs_hash), false, "The hash of the proofs is missing in the database: " << id);
+      }
+      else
+      {
+        missed_txs.push_back(id);
+        continue;
+      }
+      txs.push_back(std::move(tx));
+    }
+    catch (const std::exception &e)
+    {
+      MERROR("Failed to read transaction " << id << ": " << e.what());
+      return false;
+    }
+  }
+  return true;
+}
+//------------------------------------------------------------------
 // Find the split point between us and foreign blockchain and return
 // (by reference) the most recent common block hash along with up to
-// BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT additional (more recent) hashes.
+// BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT additional (more recent) hashes
+// (BLOCKS_IDS_SYNCHRONIZING_POS_COUNT of proof of stake blocks).
 bool Blockchain::find_blockchain_supplement(const std::list<crypto::hash>& qblock_ids, std::vector<crypto::hash>& hashes, uint64_t& start_height, uint64_t& current_height) const
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
@@ -2488,8 +2577,11 @@ bool Blockchain::find_blockchain_supplement(const std::list<crypto::hash>& qbloc
   const db_rtxn_guard rtxn_guard(*m_db);
   current_height = get_current_blockchain_height();
   size_t count = 0;
-  hashes.reserve(std::min((size_t)(current_height - start_height), (size_t)BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT));
-  for(size_t i = start_height; i < current_height && count < BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT; i++, count++)
+  // (the blocks of proof of stake are many, and small ones take less time than an answer. And a node with a trusted block can
+  // only judge the ids of a whole group, see trusted_history.h)
+  const size_t max_count = m_pos.started() && start_height >= m_pos.anchor().height ? BLOCKS_IDS_SYNCHRONIZING_POS_COUNT : BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT;
+  hashes.reserve(std::min<size_t>(current_height - start_height, max_count));
+  for(size_t i = start_height; i < current_height && count < max_count; i++, count++)
   {
     hashes.push_back(m_db->get_block_hash_from_height(i));
   }
@@ -4304,7 +4396,7 @@ bool Blockchain::flush_txes_from_pool(const std::vector<crypto::hash> &txids)
 //      Needs to validate the block and acquire each transaction from the
 //      transaction mem_pool, then pass the block and transactions to
 //      m_db->add_block()
-bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash& id, block_verification_context& bvc)
+bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash& id, block_verification_context& bvc, const std::vector<transaction> *own_txs)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
 
@@ -4532,6 +4624,10 @@ leave:
   std::vector<transaction> txs;
   std::vector<txpool_tx_meta_t> txs_meta;       // what the pool knew about them
   key_images_container keys;
+  const auto give_back_txs = [&]() {
+    if (!own_txs)
+      return_tx_to_pool(bl, txs, txs_meta);
+  };
 
   // If the check of the block ends with an error of this node (its database cannot be read, for example), the
   // transactions are put back into the pool as well: the block is not to blame, nor are they.
@@ -4539,7 +4635,7 @@ leave:
   const int exceptions = std::uncaught_exceptions();
   const epee::scope_guard return_txs_after_error([&]() {
     if (!checked && std::uncaught_exceptions() > exceptions)
-      return_tx_to_pool(bl, txs, txs_meta);
+      give_back_txs();
   });
 
   uint64_t fee_summary = 0;
@@ -4568,7 +4664,7 @@ leave:
     {
       MERROR("Block with id: " << id << " attempting to add transaction already in blockchain with id: " << tx_id);
       bvc.m_verifivation_failed = true;
-      return_tx_to_pool(bl, txs, txs_meta);
+      give_back_txs();
       goto leave;
     }
 
@@ -4576,14 +4672,22 @@ leave:
     t_exists += aa;
     TIME_MEASURE_START(bb);
 
+    if (own_txs)
+    {
+      // (handle_pos_block() has looked that there are as many as the block names)
+      tx = (*own_txs)[txs.size()];
+      memset(&tx_meta, 0, sizeof(tx_meta));
+      tx_meta.weight = get_transaction_weight(tx);
+      tx_meta.fee = get_tx_fee(tx);
+    }
     // get transaction with hash <tx_id> from tx_pool
-    if(!m_tx_pool.take_tx(tx_id, tx, tx_meta))
+    else if(!m_tx_pool.take_tx(tx_id, tx, tx_meta))
     {
       MERROR_VER("Block with id: " << id  << " has at least one unknown transaction with id: " << tx_id);
       bvc.m_verifivation_failed = true;
       bvc.m_missing_txs = true;
       m_pos_fail_reason = pos_fail_missing_tx;
-      return_tx_to_pool(bl, txs, txs_meta);
+      give_back_txs();
       goto leave;
     }
 
@@ -4610,7 +4714,7 @@ leave:
       {
         MERROR_VER("Block with id: " << id << " has a transaction (id: " << tx_id << ") that spends a key image that the block spends already");
         bvc.m_verifivation_failed = true;
-        return_tx_to_pool(bl, txs, txs_meta);
+        give_back_txs();
         goto leave;
       }
     }
@@ -4632,6 +4736,19 @@ leave:
     t_dblspnd += dd;
     TIME_MEASURE_START(cc);
 
+    if (own_txs)
+    {
+      // The trusted block vouches for what this one holds: the nodes that made it final have checked the proofs. What a
+      // database could not hold is refused all the same.
+      if (have_tx_keyimges_as_spent(tx))
+      {
+        MERROR_VER("Block with id: " << id << " has a transaction (id: " << tx_id << ") that spends what was spent before");
+        add_block_as_invalid(bl, id);
+        bvc.m_verifivation_failed = true;
+        goto leave;
+      }
+    }
+    else
 #if defined(PER_BLOCK_CHECKPOINT)
     if (!fast_check)
 #endif
@@ -4648,7 +4765,7 @@ leave:
         MERROR_VER("tx_index " << tx_index << ", m_blocks_txs_check " << m_blocks_txs_check.size() << ":");
         for (const auto &h: m_blocks_txs_check) MERROR_VER("  " << h);
         bvc.m_verifivation_failed = true;
-        return_tx_to_pool(bl, txs, txs_meta);
+        give_back_txs();
         goto leave;
       }
     }
@@ -4664,7 +4781,7 @@ leave:
         add_block_as_invalid(bl, id);
         MERROR_VER("Block with id " << id << " added as invalid because of wrong inputs in transactions");
         bvc.m_verifivation_failed = true;
-        return_tx_to_pool(bl, txs, txs_meta);
+        give_back_txs();
         goto leave;
       }
     }
@@ -4687,13 +4804,23 @@ leave:
             << ", " << free_weight << " of them free");
         add_block_as_invalid(bl, id);
         bvc.m_verifivation_failed = true;
-        return_tx_to_pool(bl, txs, txs_meta);
+        give_back_txs();
         goto leave;
       }
     }
   }
 
   m_blocks_txs_check.clear();
+
+  // what the block says that its transactions weigh (handle_pos_block() has looked at that, where it found them)
+  if (pos_block && bl.pos_txs_weight != pos_txs_weight)
+  {
+    MERROR_VER("Block with id: " << id << " says that its transactions weigh " << bl.pos_txs_weight << " bytes, and they weigh " << pos_txs_weight);
+    add_block_as_invalid(bl, id);
+    bvc.m_verifivation_failed = true;
+    give_back_txs();
+    goto leave;
+  }
 
   // what the block says that the next one holds without a claim
   if (pos_block && bl.pos_free_weight != get_pos_free_weight_after(pos_txs_weight))
@@ -4702,7 +4829,7 @@ leave:
         << get_pos_free_weight_after(pos_txs_weight) << " after " << pos_txs_weight << " bytes of transactions");
     add_block_as_invalid(bl, id);
     bvc.m_verifivation_failed = true;
-    return_tx_to_pool(bl, txs, txs_meta);
+    give_back_txs();
     goto leave;
   }
 
@@ -4720,14 +4847,14 @@ leave:
     {
       MERROR_VER("Block with id: " << id << " names " << bl.pos_body.deposits.size() << " deposit(s), its transactions make " << pos_deposits.size() << " and they are not the same");
       bvc.m_verifivation_failed = true;
-      return_tx_to_pool(bl, txs, txs_meta);
+      give_back_txs();
       goto leave;
     }
     if (!validate_pos_miner_transaction(bl, pos_meta, cumulative_block_weight, fee_summary, base_reward, already_generated_coins, m_hardfork->get_current_version()))
     {
       MERROR_VER("Block with id: " << id << " has incorrect miner transaction");
       bvc.m_verifivation_failed = true;
-      return_tx_to_pool(bl, txs, txs_meta);
+      give_back_txs();
       goto leave;
     }
   }
@@ -4736,7 +4863,7 @@ leave:
   {
     MERROR_VER("Block with id: " << id << " has incorrect miner transaction");
     bvc.m_verifivation_failed = true;
-    return_tx_to_pool(bl, txs, txs_meta);
+    give_back_txs();
     goto leave;
   }
 
@@ -4767,7 +4894,9 @@ leave:
   {
     try
     {
-      new_height = m_db->add_block(bl, block_weight, cumulative_difficulty, already_generated_coins, txs);
+      pos::block_signers signers;
+      const bool signers_known = pos_block && m_pos.get_signers(bl, id, signers);
+      new_height = m_db->add_block(bl, block_weight, cumulative_difficulty, already_generated_coins, txs, signers_known ? &signers : NULL);
     }
     catch (const KEY_IMAGE_EXISTS& e)
     {
@@ -4777,7 +4906,7 @@ leave:
       // (a proof of stake block's key images were looked at above: this is the database's trouble, not the block's)
       if (pos_block)
         m_pos_fail_reason = pos_fail_internal;
-      return_tx_to_pool(bl, txs, txs_meta);
+      give_back_txs();
       return false;
     }
     catch (const std::exception& e)
@@ -4787,7 +4916,7 @@ leave:
       LOG_ERROR("Error adding block with hash: " << id << " to blockchain, what = " << e.what());
       m_batch_success = false;
       m_pos_fail_reason = pos_fail_internal;
-      return_tx_to_pool(bl, txs, txs_meta);
+      give_back_txs();
       throw;
     }
   }
@@ -4834,6 +4963,15 @@ leave:
         << "/" << t_checktx << "/" << t_dblspnd << "/" << vmt << "/" << addblock << ")ms");
   }
 
+  // (the pool can have transactions that came with this block as well, from the time when they were new)
+  if (own_txs) for (const crypto::hash &tx_id: bl.tx_hashes)
+  {
+    transaction tx;
+    txpool_tx_meta_t tx_meta;
+    if (m_tx_pool.have_tx(tx_id))
+      m_tx_pool.take_tx(tx_id, tx, tx_meta);
+  }
+
   bvc.m_added_to_main_chain = true;
   ++m_sync_counter;
 
@@ -4868,7 +5006,7 @@ bool Blockchain::update_next_cumulative_weight_limit()
 
 
 //------------------------------------------------------------------
-bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc)
+bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc, const std::shared_ptr<const std::vector<transaction>> &own_txs)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   //copy block here to let modify block.target
@@ -4909,7 +5047,7 @@ bool Blockchain::add_new_block(const block& bl_, block_verification_context& bvc
   if (is_for_pos(bl))
   {
     rtxn_guard.stop();
-    const bool r = handle_pos_block(bl, id, bvc);
+    const bool r = handle_pos_block(bl, id, bvc, own_txs);
     m_blocks_txs_check.clear();
     return r;
   }
@@ -5309,7 +5447,7 @@ uint64_t Blockchain::prevalidate_block_hashes(uint64_t height, const std::vector
 //    vs [k_image, output_keys] (m_scan_table). This is faster because it takes advantage of bulk queries
 //    and is threaded if possible. The table (m_scan_table) will be used later when querying output
 //    keys.
-bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete_entry> &blocks_entry)
+bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete_entry> &blocks_entry, bool vouched)
 {
   MTRACE("Blockchain::" << __func__);
   TIME_MEASURE_START(prepare);
@@ -5363,6 +5501,9 @@ bool Blockchain::prepare_handle_incoming_blocks(const std::vector<block_complete
   m_pos_in_batch = true;
 
   if ((m_db->height() + blocks_entry.size()) < m_blocks_hash_check.size())
+    return true;
+  // (the same goes for the blocks that the trusted block vouches for: nobody looks at what their transactions refer to)
+  if (vouched)
     return true;
 
   bool blocks_exist = false;

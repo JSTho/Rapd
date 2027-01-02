@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 #include <set>
@@ -72,6 +73,7 @@ namespace cryptonote
     typedef std::set<span> block_map;
 
   public:
+    // the blocks that have come for a span. There can be fewer than it has: then it ends with them
     void add_blocks(uint64_t height, std::vector<cryptonote::block_complete_entry> bcel, const boost::uuids::uuid &connection_id, const epee::net_utils::network_address &addr, float rate, size_t size);
     bool add_blocks(uint64_t height, uint64_t nblocks, const boost::uuids::uuid &connection_id, boost::posix_time::ptime time = boost::date_time::min_date_time);
     void flush_spans(const boost::uuids::uuid &connection_id, bool all = false);
@@ -82,14 +84,16 @@ namespace cryptonote
     uint64_t get_next_needed_height(uint64_t blockchain_height) const;
     void print() const;
     std::string get_overview() const;
-    std::pair<uint64_t, uint64_t> reserve_span(uint64_t first_block_height, uint64_t last_block_height, uint64_t max_blocks, const boost::uuids::uuid &connection_id, const std::vector<crypto::hash> &block_hashes, boost::posix_time::ptime time = boost::posix_time::microsec_clock::universal_time());
+    // `form` says for a height in what form its block is to be asked for, and a negative number if the peer does not have it
+    // in that form: such blocks are left out, and all blocks of a span have one form. (It is called with the lock held)
+    std::pair<uint64_t, uint64_t> reserve_span(uint64_t first_block_height, uint64_t last_block_height, uint64_t max_blocks, const boost::uuids::uuid &connection_id, const std::vector<crypto::hash> &block_hashes, boost::posix_time::ptime time = boost::posix_time::microsec_clock::universal_time(), const std::function<int(uint64_t)> &form = {});
     bool is_blockchain_placeholder(const span &span) const;
     std::pair<uint64_t, uint64_t> get_start_gap_span() const;
     std::pair<uint64_t, uint64_t> get_next_span_if_scheduled(std::vector<crypto::hash> &hashes, boost::uuids::uuid &connection_id, boost::posix_time::ptime &time) const;
     void set_span_hashes(uint64_t start_height, const boost::uuids::uuid &connection_id, std::vector<crypto::hash> hashes);
     bool get_next_span(uint64_t &height, std::vector<cryptonote::block_complete_entry> &bcel, boost::uuids::uuid &connection_id, epee::net_utils::network_address &addr, bool filled = true) const;
     // the first of the blocks that get_next_span() gives, without a copy of the others
-    bool get_next_block(cryptonote::blobdata &blob, boost::uuids::uuid &connection_id) const;
+    bool get_next_block(uint64_t &height, cryptonote::blobdata &blob, boost::uuids::uuid &connection_id) const;
     bool has_next_span(const boost::uuids::uuid &connection_id, bool &filled) const;
     size_t get_data_size() const;
     size_t get_num_filled_spans() const;

@@ -304,6 +304,7 @@ namespace cryptonote
   private:
     // hash cash
     mutable std::atomic<bool> hash_valid;
+    mutable std::atomic<bool> prunable_hash_valid;
     mutable std::atomic<bool> blob_size_valid;
 
   public:
@@ -312,7 +313,10 @@ namespace cryptonote
 
     // hash cash
     mutable crypto::hash hash;
+    mutable crypto::hash prunable_hash;
     mutable size_t blob_size;
+
+    bool pruned;  // the signatures and proofs are not here (serialize_base() has read it): of them only prunable_hash may be known
 
     transaction();
     transaction(const transaction &t);
@@ -326,14 +330,19 @@ namespace cryptonote
     void set_hash_valid(bool v) const { hash_valid.store(v,std::memory_order_release); }
     bool is_blob_size_valid() const { return blob_size_valid.load(std::memory_order_acquire); }
     void set_blob_size_valid(bool v) const { blob_size_valid.store(v,std::memory_order_release); }
+    bool is_prunable_hash_valid() const { return prunable_hash_valid.load(std::memory_order_acquire); }
+    void set_prunable_hash_valid(bool v) const { prunable_hash_valid.store(v,std::memory_order_release); }
     void set_hash(const crypto::hash &h) { hash = h; set_hash_valid(true); }
+    void set_prunable_hash(const crypto::hash &h) const { prunable_hash = h; set_prunable_hash_valid(true); }
     void set_blob_size(size_t sz) { blob_size = sz; set_blob_size_valid(true); }
 
     BEGIN_SERIALIZE_OBJECT()
       if (!typename Archive<W>::is_saving())
       {
         set_hash_valid(false);
+        set_prunable_hash_valid(false);
         set_blob_size_valid(false);
+        pruned = false;
       }
 
       FIELDS(*static_cast<transaction_prefix *>(this))
@@ -347,7 +356,7 @@ namespace cryptonote
         if (!signatures_not_expected && vin.size() != signatures.size())
           return false;
 
-        for (size_t i = 0; i < vin.size(); ++i)
+        if (!pruned) for (size_t i = 0; i < vin.size(); ++i)
         {
           size_t signature_size = get_signature_size(vin[i]);
           if (signatures_not_expected)
@@ -378,7 +387,7 @@ namespace cryptonote
           bool r = rct_signatures.serialize_rctsig_base(ar, vin.size(), vout.size());
           if (!r || !ar.good()) return false;
           ar.end_object();
-          if (rct_signatures.type != rct::RCTTypeNull)
+          if (!pruned && rct_signatures.type != rct::RCTTypeNull)
           {
             ar.tag("rctsig_prunable");
             ar.begin_object();
@@ -410,6 +419,8 @@ namespace cryptonote
           ar.end_object();
         }
       }
+      if (!typename Archive<W>::is_saving())
+        pruned = true;
       return ar.good();
     }
 
@@ -420,21 +431,27 @@ namespace cryptonote
   inline transaction::transaction(const transaction &t):
     transaction_prefix(t),
     hash_valid(t.is_hash_valid()),
+    prunable_hash_valid(t.is_prunable_hash_valid()),
     blob_size_valid(t.is_blob_size_valid()),
     signatures(t.signatures),
     rct_signatures(t.rct_signatures),
     hash(t.hash),
-    blob_size(t.blob_size)
+    prunable_hash(t.prunable_hash),
+    blob_size(t.blob_size),
+    pruned(t.pruned)
   {}
 
   inline transaction::transaction(transaction &&t):
     transaction_prefix(std::move(t)),
     hash_valid(t.is_hash_valid()),
+    prunable_hash_valid(t.is_prunable_hash_valid()),
     blob_size_valid(t.is_blob_size_valid()),
     signatures(std::move(t.signatures)),
     rct_signatures(std::move(t.rct_signatures)),
     hash(std::move(t.hash)),
-    blob_size(std::move(t.blob_size))
+    prunable_hash(std::move(t.prunable_hash)),
+    blob_size(std::move(t.blob_size)),
+    pruned(t.pruned)
   {
     t.set_null();
   }
@@ -447,11 +464,14 @@ namespace cryptonote
     transaction_prefix::operator=(t);
 
     set_hash_valid(t.is_hash_valid());
+    set_prunable_hash_valid(t.is_prunable_hash_valid());
     set_blob_size_valid(t.is_blob_size_valid());
     signatures = t.signatures;
     rct_signatures = t.rct_signatures;
     hash = t.hash;
+    prunable_hash = t.prunable_hash;
     blob_size = t.blob_size;
+    pruned = t.pruned;
     return *this;
   }
 
@@ -463,11 +483,14 @@ namespace cryptonote
     transaction_prefix::operator=(std::move(t));
 
     set_hash_valid(t.is_hash_valid());
+    set_prunable_hash_valid(t.is_prunable_hash_valid());
     set_blob_size_valid(t.is_blob_size_valid());
     signatures = std::move(t.signatures);
     rct_signatures = std::move(t.rct_signatures);
     hash = std::move(t.hash);
+    prunable_hash = std::move(t.prunable_hash);
     blob_size = std::move(t.blob_size);
+    pruned = t.pruned;
 
     t.set_null();
     return *this;
@@ -477,11 +500,14 @@ namespace cryptonote
   transaction::transaction():
     transaction_prefix(),
     hash_valid(false),
+    prunable_hash_valid(false),
     blob_size_valid(false),
     signatures(),
     rct_signatures{},
     hash{},
-    blob_size(0)
+    prunable_hash{},
+    blob_size(0),
+    pruned(false)
   {
     // set_null() incurs atomic fence penalties
   }
@@ -493,13 +519,16 @@ namespace cryptonote
     signatures.clear();
     rct_signatures = rct::rctSig{};
     set_hash_valid(false);
+    set_prunable_hash_valid(false);
     set_blob_size_valid(false);
+    pruned = false;
   }
 
   inline
   void transaction::invalidate_hashes()
   {
     set_hash_valid(false);
+    set_prunable_hash_valid(false);
     set_blob_size_valid(false);
   }
 
@@ -535,8 +564,17 @@ namespace cryptonote
     uint64_t pos_slot;                // the block's place in time: timestamp = start of proof of stake + slot * slot length
     uint64_t pos_proposer_index;      // the validator that was drawn for the slot
     crypto::hash pos_state_root;      // the root of the validators' state after this block (pos::state_root_for_block)
+    uint64_t pos_txs_weight;          // what the block's transactions weigh together (without the miner transaction)
     uint64_t pos_free_weight;         // the free part of the block after this one, in millionths of a byte (pos::next_free_weight)
+    // In the first block of every epoch: one hash over the ids of all blocks before it (pos::block_history). Else nothing.
+    std::vector<crypto::hash> pos_history;
     pos::block_body pos_body;         // the proposer's RANDAO part, keys, votes, proofs of offences, deposits, exits
+    // The hash of the signatures in the body (pos::signatures_hash), which are no part of the block id themselves. It is there
+    // if the body has anything that is signed.
+    crypto::hash pos_signatures_hash;
+
+    block_header(): major_version(0), minor_version(0), timestamp(0), prev_id(), nonce(0), pos_slot(0), pos_proposer_index(0),
+      pos_state_root(), pos_txs_weight(0), pos_free_weight(0), pos_signatures_hash() {}
 
     BEGIN_SERIALIZE()
       VARINT_FIELD(major_version)
@@ -549,8 +587,14 @@ namespace cryptonote
         VARINT_FIELD(pos_slot)
         VARINT_FIELD(pos_proposer_index)
         FIELD(pos_state_root)
+        VARINT_FIELD(pos_txs_weight)
         VARINT_FIELD(pos_free_weight)
+        CONTAINER_FIELD_CAPPED(pos_history, 1)
         FIELD(pos_body)
+        if (pos_body.has_signed_parts())
+          FIELD(pos_signatures_hash)
+        else if (!typename Archive<W>::is_saving())
+          pos_signatures_hash = crypto::null_hash;
       }
     END_SERIALIZE()
   };
@@ -618,7 +662,8 @@ namespace cryptonote
     transaction miner_tx;
     std::vector<crypto::hash> tx_hashes;
     // Proof of stake blocks: the proposer's signature over slot, proposer and block id, made with its
-    // one-time key of the slot. It is the one part of a block that the block id does not cover.
+    // one-time key of the slot. The block id does not cover it. Empty: this is an old block without its
+    // signatures (this one and those in the body).
     pos::hash_signature pos_signature;
 
     // hash cash
@@ -632,7 +677,15 @@ namespace cryptonote
       FIELD(miner_tx)
       FIELD(tx_hashes)
       if (major_version >= HF_VERSION_ETH_POS)
+      {
         FIELD(pos_signature)
+        if (!pos_signature.data.empty())
+        {
+          ar.tag("pos_signatures");
+          if (!pos::serialize_signatures(ar, pos_body))
+            return false;
+        }
+      }
     END_SERIALIZE()
   };
 

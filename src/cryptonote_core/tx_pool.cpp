@@ -103,8 +103,9 @@ namespace cryptonote
 
     uint64_t get_transaction_weight_limit(uint8_t version)
     {
-      // from v10, limit a tx to 50% of the minimum block weight
-      return version >= HF_VERSION_PER_BYTE_FEE ? get_min_block_weight(version) / 2 - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE : get_min_block_weight(version) - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE;
+      // from v10, limit a tx to 50% of the minimum block weight (proof of stake blocks can hold more, a tx cannot)
+      const uint64_t min_block_weight = std::min<uint64_t>(get_min_block_weight(version), CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5);
+      return version >= HF_VERSION_PER_BYTE_FEE ? min_block_weight / 2 - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE : min_block_weight - CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE;
     }
 
     // Whether the key images of a transaction in the pool count as spent. Anybody can put the key image of

@@ -877,7 +877,15 @@ bool t_rpc_command_executor::print_transaction(crypto::hash transaction_hash,
     else
       tools::success_msg_writer() << "Found in blockchain at height " << res.txs.front().block_height;
 
-    const std::string &as_hex = res.txs.front().as_hex;
+    // (a node has deleted the signatures and proofs of most old transactions)
+    const bool pruned = res.txs.front().as_hex.empty();
+    const std::string &as_hex = pruned ? res.txs.front().pruned_as_hex : res.txs.front().as_hex;
+    if (pruned)
+      tools::msg_writer() << "Without its signatures and proofs, which this node does not keep. Their hash: " << res.txs.front().prunable_hash;
+    const auto parse = [pruned](const cryptonote::blobdata &blob, cryptonote::transaction &tx)
+    {
+      return pruned ? cryptonote::parse_and_validate_tx_base_from_blob(blob, tx) : cryptonote::parse_and_validate_tx_from_blob(blob, tx);
+    };
     // Print metadata if requested
     if (include_metadata)
     {
@@ -889,7 +897,7 @@ bool t_rpc_command_executor::print_transaction(crypto::hash transaction_hash,
       if (epee::string_tools::parse_hexstr_to_binbuff(as_hex, blob))
       {
         cryptonote::transaction tx;
-        if (cryptonote::parse_and_validate_tx_from_blob(blob, tx))
+        if (parse(blob, tx))
         {
           tools::msg_writer() << "Size: " << blob.size();
           tools::msg_writer() << "Weight: " << cryptonote::get_transaction_weight(tx);
@@ -908,14 +916,13 @@ bool t_rpc_command_executor::print_transaction(crypto::hash transaction_hash,
     // Print json if requested
     if (include_json)
     {
-      crypto::hash tx_hash, tx_prefix_hash;
       cryptonote::transaction tx;
       cryptonote::blobdata blob;
       if (!epee::string_tools::parse_hexstr_to_binbuff(as_hex, blob))
       {
         tools::fail_msg_writer() << "Failed to parse tx to get json format";
       }
-      else if (!cryptonote::parse_and_validate_tx_from_blob(blob, tx, tx_hash, tx_prefix_hash))
+      else if (!parse(blob, tx))
       {
         tools::fail_msg_writer() << "Failed to parse tx blob to get json format";
       }
@@ -1464,6 +1471,59 @@ bool t_rpc_command_executor::hard_fork_info(uint8_t version)
         ", " << res.votes << "/" << res.window << " votes, threshold " << res.threshold;
     tools::msg_writer() << "current version " << (uint32_t)res.version << ", voting for version " << (uint32_t)res.voting;
 
+    return true;
+}
+
+bool t_rpc_command_executor::pos_info()
+{
+    cryptonote::COMMAND_RPC_GET_POS_INFO::request req;
+    cryptonote::COMMAND_RPC_GET_POS_INFO::response res;
+    std::string fail_message = "Unsuccessful";
+    epee::json_rpc::error error_resp;
+
+    if (m_is_rpc)
+    {
+        if (!m_rpc_client->json_rpc_request(req, res, "get_pos_info", fail_message.c_str()))
+        {
+            return true;
+        }
+    }
+    else
+    {
+        if (!m_rpc_server->on_get_pos_info(req, res, error_resp) || res.status != CORE_RPC_STATUS_OK)
+        {
+            tools::fail_msg_writer() << make_error(fail_message, res.status);
+            return true;
+        }
+    }
+
+    if (!res.enabled)
+    {
+        tools::msg_writer() << "This network has no start of proof of stake yet";
+        return true;
+    }
+    if (!res.started)
+    {
+        tools::msg_writer() << "Proof of stake has not started yet" << (res.start_height ? ". It starts at height " + std::to_string(res.start_height) : std::string());
+        return true;
+    }
+    tools::msg_writer() << "Slot " << res.current_slot << ", epoch " << res.current_epoch << ". Validators: " << res.active_validators << " active of " << res.validators
+      << ", stake " << cryptonote::print_money(res.total_active_balance);
+    tools::msg_writer() << "Newest block: height " << res.head_height << ", " << res.head_id;
+    if (res.finalized_height)
+      tools::msg_writer() << "Newest final block: height " << res.finalized_height << ", " << res.finalized_root;
+    else
+      tools::msg_writer() << "No block is final yet";
+    if (res.before_trusted_block)
+      tools::msg_writer() << "The chain has not got to the block that --trusted-block names";
+    if (res.restricted)
+    {
+      tools::msg_writer() << "What this node has kept of the old blocks is not told on a restricted RPC port";
+      return true;
+    }
+    tools::msg_writer() << "Signatures of blocks and votes: " << (res.signatures_height ? "kept from height " + std::to_string(res.signatures_height) + " on" : std::string("all are here"));
+    tools::msg_writer() << "Proofs of transactions: " << (res.pruning_stripe == 0 || res.proofs_height == 0 ? std::string("all are here") :
+      "kept from height " + std::to_string(res.proofs_height) + " on, and before that those of part " + std::to_string(res.pruning_stripe) + " of 8");
     return true;
 }
 

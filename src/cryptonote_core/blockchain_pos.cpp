@@ -38,6 +38,7 @@
 #include "pos_validator.h"
 #include "pos/pos_tax.h"
 #include "common/notify.h"
+#include "common/pruning.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_config.h"
@@ -46,6 +47,7 @@
 #include "file_io_utils.h"
 #include "wipeable_string.h"
 #include "misc_language.h"
+#include "time_helper.h"
 #include "scope_guard.h"
 #include "misc_log_ex.h"
 
@@ -74,7 +76,7 @@ namespace
   // changes with the fields of the state and with what a block does to them (pos_state.h).
   const char POS_STATE_FILE_MARK[8] = {'R', 'a', 'p', 'd', 'P', 'o', 'S', '\n'};
   // (2: the tax on the coins at stake; 3: hash-based one-time keys)
-  const uint32_t POS_STATE_FILE_VERSION = 3;
+  const uint32_t POS_STATE_FILE_VERSION = 4;
   // A restart takes in the blocks after the stored state; those of this many seconds cost it
   // well under a second. So the state is not stored more often.
   const uint64_t POS_STATE_STORE_SECONDS = 300;
@@ -97,6 +99,23 @@ namespace
       FIELD(state)
     END_SERIALIZE()
   };
+
+  // the height that a block's miner transaction names
+  bool get_named_height(const block &b, uint64_t &height)
+  {
+    if (b.miner_tx.vin.size() != 1 || b.miner_tx.vin[0].type() != typeid(txin_gen))
+      return false;
+    height = boost::get<txin_gen>(b.miner_tx.vin[0]).height;
+    return true;
+  }
+
+  // what clean_up_old_blocks() does at most in one go, for it holds the chain's lock: entries of the database that are
+  // removed, and groups of block ids that are worked out
+  const size_t CLEAN_UP_ENTRIES = 4096;
+  const size_t CLEAN_UP_GROUPS = 64;
+  // and the proofs of this many blocks at once, as long as it has not taken this much time
+  const size_t CLEAN_UP_BLOCKS = 8;
+  const uint64_t CLEAN_UP_MILLISECONDS = 50;
 
   // the address that a miner transaction pays to
   pos::withdrawal_address payout_address(const account_public_address &address)
@@ -136,6 +155,8 @@ bool Blockchain::pos_cannot_take(const crypto::hash &id, const crypto::hash &pre
 //------------------------------------------------------------------
 uint64_t Blockchain::pos_now_ms() const
 {
+  if (m_pos_clock)
+    return m_pos_clock();
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 //------------------------------------------------------------------
@@ -194,6 +215,7 @@ bool Blockchain::rebuild_pos(uint64_t &bad_height, bool use_stored_state, bool &
   const epee::scope_guard forget_after_failure([&]() { if (m_pos_rebuild_needed) forget(); });
   m_pos_pruned_checkpoint = pos::checkpoint();
   m_pos_before_final.clear();
+  m_history_groups.clear();
   // the fork choice starts again from the main chain alone
   drop_pos_side_blocks();
   if (!m_pos.enabled())
@@ -526,7 +548,7 @@ void Blockchain::restore_state()
   retry_reload();
 }
 //------------------------------------------------------------------
-bool Blockchain::pos_top_is_recent() const
+bool Blockchain::pos_top_is_recent(uint64_t slots) const
 {
   if (!m_pos_started)
     return false;
@@ -535,7 +557,7 @@ bool Blockchain::pos_top_is_recent() const
     return false;
   const pos::fork_choice *fc = m_pos.fork_choice();
   const pos::fork_choice::node *head = fc->get_node(m_pos.get_head());
-  return head && pos_now_ms() < fc->slot_start_ms(head->slot + 2);
+  return head && pos_now_ms() < fc->slot_start_ms(head->slot + slots);
 }
 //------------------------------------------------------------------
 bool Blockchain::is_for_pos(const block &bl) const
@@ -703,6 +725,12 @@ bool Blockchain::judge_pos_block(pos_chain::block_result res, const block &bl, c
       MERROR_VER("Block with id: " << id << " is refused: " << err);
       bvc.m_verifivation_failed = true;
       return false;
+    case pos_chain::block_result::no_signatures:
+      // Nobody is to blame: nodes remove the signatures of old blocks.
+      MERROR_VER("Block with id: " << id << " comes without its signatures, and no trusted block vouches for it");
+      bvc.m_not_now = true;
+      bvc.m_pos_no_signatures = true;
+      return false;
     case pos_chain::block_result::before_final:
       // The sender may be an honest node that was cut off with this block as its top, and missed that
       // the others went on without it. The block is remembered: it is not asked for again when such a
@@ -754,8 +782,37 @@ bool Blockchain::check_pos_block_maker(const block &bl, const crypto::hash &id, 
     return false;
   }
 
+  // Where the trusted block has a say, only its chain is taken.
+  bool vouched = false;
+  if (m_trusted.trusted_block() != crypto::null_hash)
+  {
+    if (m_trusted.wanted())
+    {
+      MERROR_VER("Block with id: " << id << " is not taken now: no peer has shown yet what the trusted block " << m_trusted.trusted_block() << " stands on");
+      bvc.m_not_now = true;
+      return false;
+    }
+    uint64_t height = 0;
+    if (!get_named_height(bl, height))
+    {
+      MERROR_VER("Block with id: " << id << " is invalid: its miner transaction names no height");
+      bvc.m_verifivation_failed = true;
+      return false;
+    }
+    if (height <= m_trusted.last_height())
+    {
+      if (!m_trusted.vouches_for(height, id))
+      {
+        MERROR_VER("Block with id: " << id << " is not taken: at height " << height << " the chain of the trusted block " << m_trusted.trusted_block() << " has another one");
+        bvc.m_pos_conflicts_with_final = true;
+        return false;
+      }
+      vouched = true;
+    }
+  }
+
   std::string err;
-  const pos_chain::block_result res = m_pos.check_proposer(bl, id, pos_now_ms(), err);
+  const pos_chain::block_result res = m_pos.check_proposer(bl, id, pos_now_ms(), err, vouched);
   if (!judge_pos_block(res, bl, id, false, err, bvc))
     return false;
 
@@ -774,19 +831,26 @@ bool Blockchain::check_pos_block_maker(const block &bl, const crypto::hash &id, 
   return true;
 }
 //------------------------------------------------------------------
-bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block_verification_context &bvc)
+bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block_verification_context &bvc, const std::shared_ptr<const std::vector<transaction>> &own_txs)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   bvc.m_added_to_main_chain = false;
   if (!check_pos_block_maker(bl, id, bvc))
     return false;
+  const bool vouched = vouches_for(bl, id);
+  if (own_txs && (!vouched || own_txs->size() != bl.tx_hashes.size()))
+  {
+    MERROR("Block with id: " << id << " came with " << own_txs->size() << " transaction(s) of its own, and " << (vouched ? "it names " + std::to_string(bl.tx_hashes.size()) : std::string("nothing vouches for it")));
+    bvc.m_node_failed = true;
+    return false;
+  }
 
   // Whoever hands in a block hands in its transactions before it, so they are in the pool or on the
   // chain now. Without one of them the block could not join the chain when the fork choice names it,
   // and nodes that hear of it from this one would ask for it in vain. (Nothing is wrong with the
   // block itself: it is taken when it comes with its transactions.)
-  for (const crypto::hash &tx_id: bl.tx_hashes)
+  if (!own_txs) for (const crypto::hash &tx_id: bl.tx_hashes)
   {
     if (!m_db->txpool_has_tx(tx_id) && !m_db->tx_exists(tx_id))
     {
@@ -797,48 +861,64 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
     }
   }
   // A block that is too heavy is found out when it joins the main chain. This one may never do that,
-  // and it is kept with all its transactions. (Every node has to come to the same weight, wherever its
-  // main chain has the transactions. So this one counts what they weigh, and stops at the bound: a block
-  // of a few kilobytes can name many big transactions of the chain.)
-  const uint64_t bound = get_pos_block_weight_bound(bl.prev_id);
-  uint64_t weight = get_transaction_weight(bl.miner_tx);
-  for (const crypto::hash &tx_id: bl.tx_hashes)
+  // and it is kept with all its transactions. The block itself says what they weigh.
+  const uint64_t bound = get_pos_block_weight_bound(bl.prev_id), miner_weight = get_transaction_weight(bl.miner_tx);
+  if (miner_weight > bound || bl.pos_txs_weight > bound - miner_weight)
   {
-    if (weight > bound)
-      break;
+    MERROR_VER("Block with id: " << id << " is invalid: it says that its transactions weigh " << bl.pos_txs_weight << ", and no block in its place can weigh more than " << bound);
+    remember_invalid_block(id);
+    bvc.m_verifivation_failed = true;
+    return false;
+  }
+  // Every node has to come to the same weight, wherever its main chain has the transactions. So this one counts what they
+  // weigh, and stops at what the block says: one of a few kilobytes can name many big transactions of the chain.
+  uint64_t txs_weight = 0;
+  for (size_t i = 0; i < bl.tx_hashes.size() && txs_weight <= bl.pos_txs_weight; ++i)
+  {
+    const crypto::hash &tx_id = bl.tx_hashes[i];
     txpool_tx_meta_t meta;
+    if (own_txs)
+    {
+      txs_weight += get_transaction_weight((*own_txs)[i]);
+      continue;
+    }
     if (m_db->get_txpool_tx_meta(tx_id, meta))
     {
-      weight += meta.weight;
+      txs_weight += meta.weight;
       continue;
     }
     blobdata tx_blob;
     transaction tx;
-    if (!m_db->get_tx_blob(tx_id, tx_blob) || !parse_and_validate_tx_from_blob(tx_blob, tx))
+    if (m_db->get_tx_blob(tx_id, tx_blob) && parse_and_validate_tx_from_blob(tx_blob, tx))
+      txs_weight += get_transaction_weight(tx, tx_blob.size());
+    else if (m_db->get_pruned_tx(tx_id, tx))  // (its proofs are not kept here any more)
+      txs_weight += get_transaction_weight(tx);
+    else
     {
       MERROR("Block with id: " << id << " could not be checked: transaction " << tx_id << " cannot be read from the chain");
       bvc.m_node_failed = true;
       return false;
     }
-    weight += get_transaction_weight(tx, tx_blob.size());
   }
-  if (weight > bound)
+  if (txs_weight != bl.pos_txs_weight)
   {
-    MERROR_VER("Block with id: " << id << " is invalid: it weighs " << weight << " or more, and no block in its place can weigh more than " << bound);
+    MERROR_VER("Block with id: " << id << " is invalid: it says that its transactions weigh " << bl.pos_txs_weight << ", and they weigh " << txs_weight
+        << (txs_weight > bl.pos_txs_weight ? " or more" : ""));
     remember_invalid_block(id);
     bvc.m_verifivation_failed = true;
     return false;
   }
 
   std::string err;
-  const pos_chain::block_result res = m_pos.prepare_block(bl, id, pos_now_ms(), err);
+  const pos_chain::block_result res = m_pos.prepare_block(bl, id, pos_now_ms(), err, vouched);
   if (!judge_pos_block(res, bl, id, true, err, bvc))
     return false;
 
   // the block's place in the chain: its parent is a block of the main chain or an alternative block
   block_extended_info bei = AUTO_VAL_INIT(bei);
   bei.bl = bl;
-  bei.block_cumulative_weight = weight;
+  bei.block_cumulative_weight = miner_weight + txs_weight;
+  bei.own_txs = own_txs;
   bool parent_found = false;
   try
   {
@@ -872,7 +952,8 @@ bool Blockchain::handle_pos_block(const block &bl, const crypto::hash &id, block
     return false;
   }
   // the miner transaction names the block's height, and the id covers the miner transaction
-  if (bl.miner_tx.vin.size() != 1 || bl.miner_tx.vin[0].type() != typeid(txin_gen) || boost::get<txin_gen>(bl.miner_tx.vin[0]).height != bei.height)
+  uint64_t named_height = 0;
+  if (!get_named_height(bl, named_height) || named_height != bei.height)
   {
     MERROR_VER("Block with id: " << id << " is invalid: its miner transaction does not name the height " << bei.height);
     m_pos.discard_block(id);
@@ -1042,9 +1123,10 @@ bool Blockchain::update_pos_head()
       bei.cumulative_difficulty = m_db->get_block_cumulative_difficulty(bei.height);
       bei.block_cumulative_weight = m_db->get_block_weight(bei.height);
       bei.already_generated_coins = m_db->get_block_already_generated_coins(bei.height);
-      bei.bl = pop_block_from_blockchain(true);
+      bei.bl = pop_block_from_blockchain(true, &bei.own_txs);
       // (its transactions are back in the pool, as those of a block)
-      bei.txs_brought = bei.bl.tx_hashes;
+      if (!bei.own_txs)
+        bei.txs_brought = bei.bl.tx_hashes;
       const crypto::hash id = get_block_hash(bei.bl);
       m_alternative_chains[id] = bei;
       if (bei.height + left.size() + 1 == old_height)
@@ -1072,11 +1154,12 @@ bool Blockchain::update_pos_head()
         break;
       }
       const block b = alt->second.bl;
+      const std::shared_ptr<const std::vector<transaction>> own_txs = alt->second.own_txs;
       block_verification_context bvc = {};
       bool r = false;
       try
       {
-        r = handle_block_to_main_chain(b, *it, bvc);
+        r = handle_block_to_main_chain(b, *it, bvc, own_txs.get());
       }
       catch (const std::exception &e)
       {
@@ -1150,6 +1233,7 @@ bool Blockchain::update_pos_head()
       m_pos_pruned_checkpoint = final_checkpoint;
       // (what builds on the blocks before the new one is known by its parent now, see pos_cannot_take())
       m_pos_before_final.clear();
+      m_trusted.forget_below(final_height);
       MGINFO("Proof of stake: epoch " << final_checkpoint.epoch << " is final. Its first block is at height " << final_height << " <" << final_checkpoint.root << ">"
           << (dropped ? ", " + std::to_string(dropped) + " block(s) beside the final chain are dropped" : std::string()));
     }
@@ -1172,6 +1256,8 @@ bool Blockchain::update_pos_head()
       tell_pos_reorgs(true);
   }
   store_pos_state();
+  if (changed)
+    look_for_trusted_block();
   return changed;
 }
 //------------------------------------------------------------------
@@ -1259,6 +1345,284 @@ bool Blockchain::pos_tick()
   if (!m_pos.started())
     return false;
   return update_pos_head_in_batch();
+}
+//------------------------------------------------------------------
+void Blockchain::set_trusted_block(const crypto::hash &id)
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  m_trusted.trust(id);
+  look_for_trusted_block();
+}
+//------------------------------------------------------------------
+crypto::hash Blockchain::get_trusted_block() const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  return m_trusted.trusted_block();
+}
+//------------------------------------------------------------------
+void Blockchain::look_for_trusted_block()
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  const crypto::hash &id = m_trusted.trusted_block();
+  if (id != crypto::null_hash && m_db)
+  {
+    uint64_t height = 0;
+    if (m_db->block_exists(id, &height))
+    {
+      if (!m_trusted.is_on_chain())
+        MGINFO("The chain has the trusted block " << id << ", at height " << height);
+      m_trusted.found_on_chain(height);
+    }
+    else
+    {
+      if (m_trusted.is_on_chain())
+        MGINFO("The trusted block " << id << " has left the chain");
+      m_trusted.not_on_chain();
+    }
+    // (a proof that came before the chain had got to the start of proof of stake can name another one only if it is the proof of another network)
+    if (m_trusted.proven() && m_pos.started() && m_trusted.anchor_height() != m_pos.anchor().height)
+    {
+      MERROR("The chain of the trusted block " << id << " starts proof of stake with block " << m_trusted.anchor_height() << ", and this one with block " << m_pos.anchor().height << ". What was shown of it is not used");
+      m_trusted.forget_proof();
+    }
+  }
+  m_vouched_height = m_trusted.proven() ? m_trusted.last_height() : 0;
+  m_history_wanted = m_trusted.wanted();
+  m_before_trusted_block = id != crypto::null_hash && !m_trusted.is_on_chain();
+}
+//------------------------------------------------------------------
+bool Blockchain::take_history_proof(const history_proof &p, std::string &err)
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (!m_pos.enabled())
+  {
+    err = "this network has no proof of stake";
+    return false;
+  }
+  const bool start_known = m_pos.started() || m_pos.config().named_start();
+  const uint64_t start = m_pos.started() ? m_pos.anchor().height : m_pos.config().named_start() ? m_pos.config().start_height - 1 : 0;
+  if (!m_trusted.take(p, start_known ? &start : NULL, m_pos.started() ? m_pos.anchor().id : m_pos.start_parent_id(), m_pos.config().slots_per_epoch, err))
+    return false;
+  look_for_trusted_block();
+  MGINFO("The trusted block " << m_trusted.trusted_block() << " is at height " << m_trusted.last_height() << ". A peer has shown what it stands on: blocks up to it are taken without their signatures, and no others are");
+  return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::extend_history_groups(uint64_t count, size_t max_groups)
+{
+  const uint64_t groups = count / pos::HISTORY_GROUP_BLOCKS;
+  for (; m_history_groups.size() < groups && max_groups > 0; --max_groups)
+  {
+    const uint64_t from = m_pos.anchor().height + m_history_groups.size() * pos::HISTORY_GROUP_BLOCKS;
+    crypto::hash sum = crypto::null_hash;
+    for (const crypto::hash &id: m_db->get_hashes_range(from, from + pos::HISTORY_GROUP_BLOCKS - 1))
+      sum = pos::block_history::add(sum, id);
+    m_history_groups.push_back(sum);
+  }
+  return m_history_groups.size() >= groups;
+}
+//------------------------------------------------------------------
+bool Blockchain::get_history_proof(const crypto::hash &id, history_proof &p)
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  p = history_proof();
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (!m_pos.started())
+    return false;
+  const db_rtxn_guard rtxn_guard(*m_db);
+  // Only a final block is shown: the chain cannot leave it any more.
+  const uint64_t anchor = m_pos.anchor().height;
+  const pos::checkpoint final_checkpoint = m_pos.fork_choice()->finalized_checkpoint();
+  uint64_t height = 0, final_height = 0;
+  if (!m_db->block_exists(id, &height) || height <= anchor || !m_db->block_exists(final_checkpoint.root, &final_height) || height > final_height)
+    return false;
+  for (; height > anchor; --height)
+  {
+    p.blocks.push_back(m_db->get_bare_block_blob_from_height(height));
+    block b;
+    CHECK_AND_ASSERT_MES(parse_and_validate_block_from_blob(p.blocks.back(), b), false, "Failed to parse the block at height " << height);
+    if (b.pos_history.empty())
+      continue;
+    p.count = height - anchor;
+    if (!extend_history_groups(p.count, CLEAN_UP_GROUPS))
+      return false;     // (not yet: clean_up_old_blocks() goes on with them)
+    const uint64_t groups = p.count / pos::HISTORY_GROUP_BLOCKS;
+    p.groups.assign(m_history_groups.begin(), m_history_groups.begin() + groups);
+    if (p.count % pos::HISTORY_GROUP_BLOCKS)
+      for (const crypto::hash &earlier: m_db->get_hashes_range(anchor + groups * pos::HISTORY_GROUP_BLOCKS, height - 1))
+        p.group = pos::block_history::add(p.group, earlier);
+    break;
+  }
+  return true;
+}
+//------------------------------------------------------------------
+size_t Blockchain::settle_block_ids(uint64_t first, const std::vector<crypto::hash> &ids, bool &other_chain)
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  const uint64_t height = m_db->height();
+  return m_trusted.settle(first, ids, [&](uint64_t h, crypto::hash &id)
+  {
+    if (h >= height)
+      return false;
+    id = m_db->get_block_hash_from_height(h);
+    return true;
+  }, other_chain);
+}
+//------------------------------------------------------------------
+bool Blockchain::vouches_for(const block &bl, const crypto::hash &id) const
+{
+  uint64_t height = 0;
+  if (bl.major_version < HF_VERSION_ETH_POS || !m_vouched_height || !get_named_height(bl, height))
+    return false;
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  return m_trusted.vouches_for(height, id);
+}
+//------------------------------------------------------------------
+void Blockchain::get_kept_data(CORE_SYNC_DATA &data) const
+{
+  RLOCK(m_blockchain_lock);
+  const db_rtxn_guard rtxn_guard(*m_db);
+  data.pos_height = m_pos.started() ? m_pos.anchor().height + 1 : 0;
+  data.signatures_height = m_db->get_pos_signatures_height();
+  m_db->get_pruning_state(data.pruning_seed, data.proofs_height);
+}
+//------------------------------------------------------------------
+void Blockchain::init_pruning()
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  m_pruning_seed = 0;
+  if (!m_pos.enabled() || m_db->is_read_only())
+    return;
+  uint32_t seed = 0;
+  uint64_t height = 0;
+  m_db->get_pruning_state(seed, height);
+  if (m_prune && !seed)
+  {
+    seed = tools::make_pruning_seed(tools::get_random_stripe(), CRYPTONOTE_PRUNING_LOG_STRIPES);
+    m_db->set_pruning_state(seed, height);
+  }
+  else if (!m_prune && seed && height <= 1)
+  {
+    // (nothing is gone yet)
+    m_db->set_pruning_state(0, 0);
+  }
+  if (m_prune)
+    m_pruning_seed = seed;
+  if (m_prune)
+    MINFO("Payments in proof of stake blocks that are not among the newest " << tools::get_pruning_tip_blocks() << " lose their signatures and proofs here, apart from those of stripe "
+        << tools::get_pruning_stripe(seed) << " of " << (1u << tools::get_pruning_log_stripes(seed)));
+  else if (height > 1)
+    MWARNING("This node is to keep the signatures and proofs of all payments from now on. Below height " << height << " it has only a part of them");
+}
+//------------------------------------------------------------------
+uint64_t Blockchain::get_pos_height_at_slot(uint64_t slot, uint64_t low, uint64_t high) const
+{
+  // (the timestamp of a proof of stake block is the start of its slot)
+  const uint64_t time = m_pos.anchor().genesis_time + slot * m_pos.config().seconds_per_slot;
+  while (low < high)
+  {
+    const uint64_t middle = low + (high - low) / 2;
+    if (m_db->get_block_timestamp(middle) < time)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  return low;
+}
+//------------------------------------------------------------------
+bool Blockchain::in_own_batch(const char *what, const std::function<void()> &f)
+{
+  if (!m_db->batch_start())
+    return false;       // (one is open already: not now)
+  try
+  {
+    f();
+  }
+  catch (const std::exception &e)
+  {
+    MERROR(what << " has failed: " << e.what());
+    try { m_db->batch_abort(); }
+    catch (const std::exception &e) { MERROR("The database transaction could not be given up: " << e.what()); }
+    return false;
+  }
+  try
+  {
+    m_db->batch_stop();
+  }
+  catch (const std::exception &e)
+  {
+    MERROR(what << " could not be written: " << e.what());
+    return false;
+  }
+  return true;
+}
+//------------------------------------------------------------------
+bool Blockchain::clean_up_old_blocks()
+{
+  LOG_PRINT_L3("Blockchain::" << __func__);
+  if (!m_pos_started)
+    return false;
+  // the pool's lock comes before the chain's
+  CRITICAL_REGION_LOCAL(m_tx_pool);
+  CRITICAL_REGION_LOCAL1(m_blockchain_lock);
+  if (!m_pos.started() || state_is_lost() || m_db->is_read_only())
+    return false;
+  const pos::config &c = m_pos.config();
+  const uint64_t anchor = m_pos.anchor().height;
+  const pos::checkpoint final_checkpoint = m_pos.fork_choice()->finalized_checkpoint();
+  uint64_t final_height = 0;
+  if (final_checkpoint.epoch == pos::GENESIS_EPOCH || !m_db->block_exists(final_checkpoint.root, &final_height) || final_height <= anchor)
+    return false;
+  bool more = !extend_history_groups(final_height - anchor, CLEAN_UP_GROUPS);
+
+  // the signatures of the blocks before the epoch `cut`, and the trees of keys that no later block has a signature of
+  const uint64_t cut = m_pos_keep_signatures && final_checkpoint.epoch > m_pos_keep_signatures ? final_checkpoint.epoch - m_pos_keep_signatures : 0;
+  if (cut > m_pos_signatures_cut)
+  {
+    const uint64_t height = get_pos_height_at_slot(c.start_slot_at_epoch(cut), anchor + 1, final_height);
+    // (a block of that epoch still holds votes of the one before)
+    const uint64_t tree = pos::first_tree_number(pos::key_period(m_pos.anchor().genesis_time, cut - 1, c));
+    bool left = false;
+    if (!in_own_batch("The removal of old signatures", [&]() { left = m_db->remove_pos_signatures(height, tree, CLEAN_UP_ENTRIES); }))
+      return false;     // (there is no use in trying it again at once)
+    if (left)
+      more = true;
+    else
+    {
+      m_pos_signatures_cut = cut;
+      MDEBUG("The signatures of the blocks below height " << height << " are removed (epoch " << cut << ")");
+    }
+  }
+
+  // the signatures and proofs in the payments of old blocks, but for those of one stripe
+  const uint64_t chain_height = m_db->height(), tip_blocks = tools::get_pruning_tip_blocks();
+  if (m_pruning_seed && chain_height > tip_blocks)
+  {
+    uint32_t seed = 0;
+    uint64_t from = 0;
+    m_db->get_pruning_state(seed, from);
+    from = std::max(from, anchor + 1);
+    const uint64_t to = std::min(final_height, chain_height - tip_blocks);
+    // (not for every single block)
+    if (from + CLEAN_UP_BLOCKS <= to)
+    {
+      uint64_t next = from;
+      const auto keep = [seed](uint64_t height) { return tools::has_unpruned_block(height, CRYPTONOTE_MAX_BLOCK_NUMBER, seed); };
+      const uint64_t start = epee::misc_utils::get_tick_count();
+      if (!in_own_batch("The removal of old proofs", [&]()
+      {
+        do
+          next = m_db->prune_proofs(next, to, CLEAN_UP_BLOCKS, keep);
+        while (next < to && epee::misc_utils::get_tick_count() < start + CLEAN_UP_MILLISECONDS);
+        m_db->set_pruning_state(seed, next);
+      }))
+        return false;
+      MDEBUG("The proofs in the payments of the blocks from height " << from << " to " << next << " are removed");
+      if (next < to)
+        more = true;
+    }
+  }
+  return more;
 }
 //------------------------------------------------------------------
 bool Blockchain::update_pos_head_in_batch()
@@ -1392,6 +1756,12 @@ void Blockchain::take_late_pos_votes(std::vector<pos::single_attestation> &votes
 {
   CRITICAL_REGION_LOCAL(m_blockchain_lock);
   m_pos.take_late_votes(votes);
+}
+//------------------------------------------------------------------
+bool Blockchain::fill_in_pos_votes(block &b, std::vector<uint64_t> &not_here) const
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  return m_pos.fill_in_votes(b.pos_body, not_here);
 }
 //------------------------------------------------------------------
 bool Blockchain::create_pos_block(const pos::period_keys &keys, uint64_t slot, bool with_transactions, block &b, std::vector<blobdata> &txs, std::string &err)
@@ -1536,13 +1906,10 @@ bool Blockchain::create_pos_block(const pos::period_keys &keys, uint64_t slot, b
       fee += c.fee;
       txs_weight += c.weight;
     }
-    uint64_t proposer_index = 0;
-    crypto::hash state_root = crypto::null_hash;
     pos_chain::block_meta meta;
-    if (!m_pos.make_block_body(parent, slot, keys, deposits, proposer_index, b.pos_body, state_root, meta, err))
+    if (!m_pos.make_block_body(parent, slot, keys, deposits, b, meta, err))
       return false;
-    b.pos_proposer_index = proposer_index;
-    b.pos_state_root = state_root;
+    b.pos_txs_weight = txs_weight;
     b.pos_free_weight = get_pos_free_weight_after(txs_weight);
     if (!construct_pos_miner_tx(height, parent, meta.payouts, payout_address(m_pos_mother_address), fee, meta.proposer_address, b.miner_tx))
     {

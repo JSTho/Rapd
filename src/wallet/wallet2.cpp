@@ -1196,6 +1196,22 @@ uint64_t num_priv_multisig_keys_post_setup(uint64_t threshold, uint64_t total)
 }
 
   //-----------------------------------------------------------------
+  // The transaction in an entry of a daemon's answer, and its id, which is worked out here: false if the entry holds none. It comes
+  // without its signatures and proofs, and with their hash, if that was asked for, or if the node does not have them any more.
+  bool read_tx(const cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry &entry, cryptonote::transaction &tx, crypto::hash &tx_hash)
+  {
+    cryptonote::blobdata bd;
+    if (entry.pruned_as_hex.empty())
+      return epee::string_tools::parse_hexstr_to_binbuff(entry.as_hex, bd) && cryptonote::parse_and_validate_tx_from_blob(bd, tx, tx_hash);
+    crypto::hash proofs_hash;
+    if (!epee::string_tools::parse_hexstr_to_binbuff(entry.pruned_as_hex, bd) || !epee::string_tools::hex_to_pod(entry.prunable_hash, proofs_hash))
+      return false;
+    if (!cryptonote::parse_and_validate_tx_base_from_blob(bd, tx) || tx.version < 2)
+      return false;
+    tx_hash = cryptonote::get_pruned_transaction_hash(tx, proofs_hash);
+    tx.set_prunable_hash(proofs_hash);
+    return true;
+  }
 } //namespace
 
 namespace tools
@@ -1909,7 +1925,7 @@ bool wallet2::get_transactions_in_slices(const std::vector<std::string> &txs_has
     cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response slice = AUTO_VAL_INIT(slice);
     req.txs_hashes.assign(txs_hashes.begin() + offset, txs_hashes.begin() + offset + n);
     req.decode_as_json = false;
-    req.prune = false; // the full blob is needed to check the transaction hash
+    req.prune = true;
     {
       const boost::lock_guard<boost::recursive_mutex> lock{m_daemon_rpc_mutex};
       if (!invoke_http_json("/gettransactions", req, slice, rpc_timeout))
@@ -1962,7 +1978,7 @@ wallet2::tx_entry_data wallet2::get_tx_entries(const std::unordered_set<crypto::
     cryptonote::COMMAND_RPC_GET_TRANSACTIONS::request req = AUTO_VAL_INIT(req);
     cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response res = AUTO_VAL_INIT(res);
     req.decode_as_json = false;
-    req.prune = false; // the full blob is needed to check the transaction hash
+    req.prune = true;
 
     size_t ntxes = slice + SLICE_SIZE > txids.size() ? txids.size() - slice : SLICE_SIZE;
     std::vector<crypto::hash> requested_txids;
@@ -1997,11 +2013,9 @@ wallet2::tx_entry_data wallet2::get_tx_entries(const std::unordered_set<crypto::
         tx_entries.highest_height = std::max(tx_info.block_height, tx_entries.highest_height);
       }
 
-      cryptonote::blobdata bd;
       cryptonote::transaction tx;
-      crypto::hash tx_hash, tx_prefix_hash;
-      THROW_WALLET_EXCEPTION_IF(!epee::string_tools::parse_hexstr_to_binbuff(tx_info.as_hex, bd), error::wallet_internal_error, "Failed to get transaction from daemon");
-      THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(bd, tx, tx_hash, tx_prefix_hash), error::wallet_internal_error, "Failed to get transaction from daemon");
+      crypto::hash tx_hash;
+      THROW_WALLET_EXCEPTION_IF(!read_tx(tx_info, tx, tx_hash), error::wallet_internal_error, "Failed to get transaction from daemon");
       THROW_WALLET_EXCEPTION_IF(tx_hash != requested_txids[i], error::wallet_internal_error, "Daemon returned a different transaction than requested");
       if (!tx_info.in_pool)
         check_output_indices(tx, tx_info.output_indices);
@@ -3493,13 +3507,9 @@ size_t read_pool_txs(const cryptonote::COMMAND_RPC_GET_TRANSACTIONS::request &re
       {
         if (tx_entry.in_pool)
         {
-          // Rapd's daemons do not send prunable hashes: the transactions are asked for in full,
-          // so that the transaction hash can be checked here
           cryptonote::transaction tx;
-          cryptonote::blobdata bd;
-          crypto::hash tx_hash, tx_prefix_hash;
-          if (!epee::string_tools::parse_hexstr_to_binbuff(tx_entry.as_hex, bd) ||
-              !cryptonote::parse_and_validate_tx_from_blob(bd, tx, tx_hash, tx_prefix_hash))
+          crypto::hash tx_hash;
+          if (!read_tx(tx_entry, tx, tx_hash))
           {
             MWARNING("Failed to parse pool transaction " << tx_entry.tx_hash << " from daemon");
           }
@@ -9840,19 +9850,16 @@ bool wallet2::unset_ring(const crypto::hash &txid)
   COMMAND_RPC_GET_TRANSACTIONS::response res;
   req.txs_hashes.push_back(epee::string_tools::pod_to_hex(txid));
   req.decode_as_json = false;
-  req.prune = false;
+  req.prune = true;
   m_daemon_rpc_mutex.lock();
   bool ok = invoke_http_json("/gettransactions", req, res, rpc_timeout);
   m_daemon_rpc_mutex.unlock();
   THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to get transaction from daemon");
   THROW_WALLET_EXCEPTION_IF(res.txs.size() != 1, error::wallet_internal_error, "Failed to get transaction from daemon");
 
-  cryptonote::blobdata tx_data;
-  ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
-  THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
   cryptonote::transaction tx;
   crypto::hash tx_hash;
-  if (!cryptonote::parse_and_validate_tx_from_blob(tx_data, tx, tx_hash))
+  if (!read_tx(res.txs.front(), tx, tx_hash))
     return false;
   THROW_WALLET_EXCEPTION_IF(tx_hash != txid, error::wallet_internal_error, "Failed to get the right transaction from daemon");
 
@@ -12709,7 +12716,7 @@ void wallet2::set_tx_key(const crypto::hash &txid, const crypto::secret_key &tx_
   COMMAND_RPC_GET_TRANSACTIONS::request req = AUTO_VAL_INIT(req);
   req.txs_hashes.push_back(epee::string_tools::pod_to_hex(txid));
   req.decode_as_json = false;
-  req.prune = false;
+  req.prune = true;
   COMMAND_RPC_GET_TRANSACTIONS::response res = AUTO_VAL_INIT(res);
   bool r;
   {
@@ -12722,11 +12729,9 @@ void wallet2::set_tx_key(const crypto::hash &txid, const crypto::secret_key &tx_
   THROW_WALLET_EXCEPTION_IF(res.txs.size() != 1, error::wallet_internal_error,
     "daemon returned wrong response for gettransactions, wrong txs count = " +
     std::to_string(res.txs.size()) + ", expected 1");
-  cryptonote::blobdata bd;
-  THROW_WALLET_EXCEPTION_IF(!epee::string_tools::parse_hexstr_to_binbuff(res.txs[0].as_hex, bd), error::wallet_internal_error, "failed to parse tx from hexstr");
   cryptonote::transaction tx;
-  crypto::hash tx_hash, tx_prefix_hash;
-  THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(bd, tx, tx_hash, tx_prefix_hash), error::wallet_internal_error, "failed to parse tx from blob");
+  crypto::hash tx_hash;
+  THROW_WALLET_EXCEPTION_IF(!read_tx(res.txs[0], tx, tx_hash), error::wallet_internal_error, "failed to parse tx from daemon");
   THROW_WALLET_EXCEPTION_IF(tx_hash != txid, error::wallet_internal_error, "txid mismatch");
   std::vector<tx_extra_field> tx_extra_fields;
   THROW_WALLET_EXCEPTION_IF(!parse_tx_extra(tx.extra, tx_extra_fields), error::wallet_internal_error, "Transaction extra has unsupported format");
@@ -12770,7 +12775,7 @@ std::string wallet2::get_spend_proof(const crypto::hash &txid, const std::string
   COMMAND_RPC_GET_TRANSACTIONS::request req = AUTO_VAL_INIT(req);
   req.txs_hashes.push_back(epee::string_tools::pod_to_hex(txid));
   req.decode_as_json = false;
-  req.prune = false;
+  req.prune = true;
   COMMAND_RPC_GET_TRANSACTIONS::response res = AUTO_VAL_INIT(res);
   bool r;
   {
@@ -12783,11 +12788,9 @@ std::string wallet2::get_spend_proof(const crypto::hash &txid, const std::string
   THROW_WALLET_EXCEPTION_IF(res.txs.size() != 1, error::wallet_internal_error,
     "daemon returned wrong response for gettransactions, wrong txs count = " +
     std::to_string(res.txs.size()) + ", expected 1");
-  cryptonote::blobdata bd;
-  THROW_WALLET_EXCEPTION_IF(!epee::string_tools::parse_hexstr_to_binbuff(res.txs[0].as_hex, bd), error::wallet_internal_error, "failed to parse tx from hexstr");
   cryptonote::transaction tx;
-  crypto::hash tx_hash, tx_prefix_hash;
-  THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(bd, tx, tx_hash, tx_prefix_hash), error::wallet_internal_error, "failed to parse tx from blob");
+  crypto::hash tx_hash;
+  THROW_WALLET_EXCEPTION_IF(!read_tx(res.txs[0], tx, tx_hash), error::wallet_internal_error, "failed to parse tx from daemon");
   THROW_WALLET_EXCEPTION_IF(tx_hash != txid, error::wallet_internal_error, "txid mismatch");
   THROW_WALLET_EXCEPTION_IF(cryptonote::is_coinbase(tx), error::wallet_internal_error, "Cannot generate spend proof for a coinbase transaction");
 
@@ -12898,7 +12901,7 @@ bool wallet2::check_spend_proof(const crypto::hash &txid, const std::string &mes
   COMMAND_RPC_GET_TRANSACTIONS::request req = AUTO_VAL_INIT(req);
   req.txs_hashes.push_back(epee::string_tools::pod_to_hex(txid));
   req.decode_as_json = false;
-  req.prune = false;
+  req.prune = true;
   COMMAND_RPC_GET_TRANSACTIONS::response res = AUTO_VAL_INIT(res);
   bool r;
   {
@@ -12911,11 +12914,9 @@ bool wallet2::check_spend_proof(const crypto::hash &txid, const std::string &mes
   THROW_WALLET_EXCEPTION_IF(res.txs.size() != 1, error::wallet_internal_error,
     "daemon returned wrong response for gettransactions, wrong txs count = " +
     std::to_string(res.txs.size()) + ", expected 1");
-  cryptonote::blobdata bd;
-  THROW_WALLET_EXCEPTION_IF(!epee::string_tools::parse_hexstr_to_binbuff(res.txs[0].as_hex, bd), error::wallet_internal_error, "failed to parse tx from hexstr");
   cryptonote::transaction tx;
-  crypto::hash tx_hash, tx_prefix_hash;
-  THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(bd, tx, tx_hash, tx_prefix_hash), error::wallet_internal_error, "failed to parse tx from blob");
+  crypto::hash tx_hash;
+  THROW_WALLET_EXCEPTION_IF(!read_tx(res.txs[0], tx, tx_hash), error::wallet_internal_error, "failed to parse tx from daemon");
   THROW_WALLET_EXCEPTION_IF(tx_hash != txid, error::wallet_internal_error, "txid mismatch");
 
   // check signature size
@@ -13094,22 +13095,17 @@ void wallet2::check_tx_key_helper(const crypto::hash &txid, const crypto::key_de
   COMMAND_RPC_GET_TRANSACTIONS::response res;
   req.txs_hashes.push_back(epee::string_tools::pod_to_hex(txid));
   req.decode_as_json = false;
-  req.prune = false;
+  req.prune = true;
   m_daemon_rpc_mutex.lock();
   bool ok = invoke_http_json("/gettransactions", req, res, rpc_timeout);
   m_daemon_rpc_mutex.unlock();
   THROW_WALLET_EXCEPTION_IF(!ok || res.txs.size() != 1,
     error::wallet_internal_error, "Failed to get transaction from daemon");
 
-  cryptonote::blobdata tx_data;
-  ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
-  THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
-
   crypto::hash tx_hash;
   cryptonote::transaction tx;
-  THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(tx_data, tx), error::wallet_internal_error,
+  THROW_WALLET_EXCEPTION_IF(!read_tx(res.txs.front(), tx, tx_hash), error::wallet_internal_error,
     "Failed to validate transaction from daemon");
-  tx_hash = cryptonote::get_transaction_hash(tx);
   THROW_WALLET_EXCEPTION_IF(tx_hash != txid, error::wallet_internal_error,
     "Failed to get the right transaction from daemon");
   THROW_WALLET_EXCEPTION_IF(additional_derivations.size() > tx.vout.size(), error::wallet_internal_error,
@@ -13135,22 +13131,17 @@ std::string wallet2::get_tx_proof(const crypto::hash &txid, const cryptonote::ac
     COMMAND_RPC_GET_TRANSACTIONS::response res;
     req.txs_hashes.push_back(epee::string_tools::pod_to_hex(txid));
     req.decode_as_json = false;
-    req.prune = false;
+    req.prune = true;
     m_daemon_rpc_mutex.lock();
     bool ok = invoke_http_json("/gettransactions", req, res, rpc_timeout);
     m_daemon_rpc_mutex.unlock();
     THROW_WALLET_EXCEPTION_IF(!ok || res.txs.size() != 1,
       error::wallet_internal_error, "Failed to get transaction from daemon");
 
-    cryptonote::blobdata tx_data;
-    ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
-    THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
-
     crypto::hash tx_hash;
     cryptonote::transaction tx;
-    THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(tx_data, tx), error::wallet_internal_error,
+    THROW_WALLET_EXCEPTION_IF(!read_tx(res.txs.front(), tx, tx_hash), error::wallet_internal_error,
       "Failed to validate transaction from daemon");
-    tx_hash = cryptonote::get_transaction_hash(tx);
     THROW_WALLET_EXCEPTION_IF(tx_hash != txid, error::wallet_internal_error, "Failed to get the right transaction from daemon");
 
     // determine if the address is found in the subaddress hash table (i.e. whether the proof is outbound or inbound)
@@ -13367,22 +13358,17 @@ bool wallet2::check_tx_proof(const crypto::hash &txid, const cryptonote::account
   COMMAND_RPC_GET_TRANSACTIONS::response res;
   req.txs_hashes.push_back(epee::string_tools::pod_to_hex(txid));
   req.decode_as_json = false;
-  req.prune = false;
+  req.prune = true;
   m_daemon_rpc_mutex.lock();
   bool ok = invoke_http_json("/gettransactions", req, res, rpc_timeout);
   m_daemon_rpc_mutex.unlock();
   THROW_WALLET_EXCEPTION_IF(!ok || res.txs.size() != 1,
     error::wallet_internal_error, "Failed to get transaction from daemon");
 
-  cryptonote::blobdata tx_data;
-  ok = string_tools::parse_hexstr_to_binbuff(res.txs.front().as_hex, tx_data);
-  THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
-
   crypto::hash tx_hash;
   cryptonote::transaction tx;
-  THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(tx_data, tx), error::wallet_internal_error,
+  THROW_WALLET_EXCEPTION_IF(!read_tx(res.txs.front(), tx, tx_hash), error::wallet_internal_error,
     "Failed to validate transaction from daemon");
-  tx_hash = cryptonote::get_transaction_hash(tx);
   THROW_WALLET_EXCEPTION_IF(tx_hash != txid, error::wallet_internal_error, "Failed to get the right transaction from daemon");
 
   if (!check_tx_proof(tx, address, is_subaddress, message, sig_str, received))
@@ -13720,13 +13706,9 @@ bool wallet2::check_reserve_proof(const cryptonote::account_public_address &addr
     const reserve_proof_entry& proof = proofs[i];
     THROW_WALLET_EXCEPTION_IF(gettx_res.txs[i].in_pool, error::wallet_internal_error, "Tx is unconfirmed");
 
-    cryptonote::blobdata tx_data;
-    ok = string_tools::parse_hexstr_to_binbuff(gettx_res.txs[i].as_hex, tx_data);
-    THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to parse transaction from daemon");
-
-    crypto::hash tx_hash, tx_prefix_hash;
+    crypto::hash tx_hash;
     cryptonote::transaction tx;
-    THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(tx_data, tx, tx_hash, tx_prefix_hash), error::wallet_internal_error,
+    THROW_WALLET_EXCEPTION_IF(!read_tx(gettx_res.txs[i], tx, tx_hash), error::wallet_internal_error,
       "Failed to validate transaction from daemon");
     THROW_WALLET_EXCEPTION_IF(tx_hash != proof.txid, error::wallet_internal_error, "Failed to get the right transaction from daemon");
 
@@ -14937,11 +14919,9 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
       THROW_WALLET_EXCEPTION_IF(e.in_pool, error::wallet_internal_error, "spent tx isn't supposed to be in txpool");
 
       // parse tx
-      cryptonote::blobdata bd;
-      THROW_WALLET_EXCEPTION_IF(!epee::string_tools::parse_hexstr_to_binbuff(e.as_hex, bd), error::wallet_internal_error, "parse_hexstr_to_binbuff failed");
       cryptonote::transaction spent_tx;
-      crypto::hash spnet_txid_parsed, spent_txid_prefix;
-      THROW_WALLET_EXCEPTION_IF(!cryptonote::parse_and_validate_tx_from_blob(bd, spent_tx, spnet_txid_parsed, spent_txid_prefix), error::wallet_internal_error, "parse_and_validate_tx_from_blob failed");
+      crypto::hash spnet_txid_parsed;
+      THROW_WALLET_EXCEPTION_IF(!read_tx(e, spent_tx, spnet_txid_parsed), error::wallet_internal_error, "failed to parse the transaction");
       THROW_WALLET_EXCEPTION_IF(*spent_txid != spnet_txid_parsed, error::wallet_internal_error, "parsed txid mismatch");
 
       // get received amounts by subaddress account

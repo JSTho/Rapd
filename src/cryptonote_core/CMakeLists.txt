@@ -36,6 +36,7 @@ set(cryptonote_core_sources
   pos_chain.cpp
   pos_validator.cpp
   pos_tx.cpp
+  trusted_history.cpp
 )
 
 set(cryptonote_core_headers)

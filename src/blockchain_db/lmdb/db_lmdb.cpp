@@ -57,7 +57,7 @@ using epee::string_tools::pod_to_hex;
 using namespace crypto;
 
 // Increase when the DB structure changes
-#define VERSION 3
+#define VERSION 4
 
 namespace
 {
@@ -113,9 +113,11 @@ private:
  * block_heights    block hash   block height
  * block_info       block ID     {block metadata}
  *
+ * pos_signatures   block ID     signatures of a proof of stake block, see add_pos_signatures()
+ * pos_nodes        tree number  [{place, node}...] of the trees of one-time keys
+ *
  * txs_pruned       txn ID       pruned txn blob
- * txs_prunable     txn ID       prunable txn blob
- * txs_prunable_hash txn ID      prunable txn hash
+ * block_proofs     block ID     {block_proofs_head} and the prunable parts of its txns, or their hashes
  * tx_indices       txn hash     {txn ID, metadata}
  * tx_outputs       txn ID       [txn amount output indices]
  *
@@ -134,6 +136,10 @@ private:
  * (DUPFIXED saves 8 bytes per record.)
  *
  * The output_amounts table doesn't use a dummy key, but uses DUPSORT.
+ *
+ * A page has 4096 bytes, and an entry lies in one page or has pages of its own. The prunable
+ * part of a transaction is one and a half to three kilobytes, which leaves much of its page
+ * empty. So those of a block are one entry.
  */
 const char* const LMDB_BLOCKS = "blocks";
 const char* const LMDB_BLOCK_HEIGHTS = "block_heights";
@@ -141,8 +147,9 @@ const char* const LMDB_BLOCK_INFO = "block_info";
 
 const char* const LMDB_TXS = "txs";
 const char* const LMDB_TXS_PRUNED = "txs_pruned";
-const char* const LMDB_TXS_PRUNABLE = "txs_prunable";
-const char* const LMDB_TXS_PRUNABLE_HASH = "txs_prunable_hash";
+const char* const LMDB_TXS_PRUNABLE = "txs_prunable"; // until version 3
+const char* const LMDB_TXS_PRUNABLE_HASH = "txs_prunable_hash"; // until version 3
+const char* const LMDB_BLOCK_PROOFS = "block_proofs";
 const char* const LMDB_TX_INDICES = "tx_indices";
 const char* const LMDB_TX_OUTPUTS = "tx_outputs";
 
@@ -157,6 +164,14 @@ const char* const LMDB_HF_STARTING_HEIGHTS = "hf_starting_heights";
 const char* const LMDB_HF_VERSIONS = "hf_versions";
 
 const char* const LMDB_PROPERTIES = "properties";
+
+const char* const LMDB_POS_SIGNATURES = "pos_signatures";
+const char* const LMDB_POS_NODES = "pos_nodes";
+
+// numbers in the properties table (beside "version")
+const char* const PROPERTY_POS_SIGNATURES = "pos_signatures_height"; // see get_pos_signatures_height()
+const char* const PROPERTY_PRUNING_SEED = "pruning_seed"; // see get_pruning_state()
+const char* const PROPERTY_PRUNED_HEIGHT = "pruned_height";
 
 const char zerokey[8] = {0};
 const MDB_val zerokval = { sizeof(zerokey), (void *)zerokey };
@@ -294,6 +309,103 @@ typedef struct outtx {
     crypto::hash tx_hash;
     uint64_t local_index;
 } outtx;
+
+// What an entry of block_proofs begins with. Then there is an item for each transaction of the block,
+// the miner transaction first:
+// - the place at which its prunable part ends, a uint32_t, counted from the end of the items. Then the
+//   prunable parts themselves follow;
+// - or, if the entry is pruned, the hash of its prunable part. Nothing follows.
+// A block whose transactions have no prunable parts has no entry.
+typedef struct block_proofs_head {
+    uint64_t first_tx_id;
+    uint32_t count;
+    uint32_t pruned;
+} block_proofs_head;
+
+// an entry of pos_nodes: in the order of the places (the first byte is the highest one)
+typedef struct pos_node {
+    unsigned char place[4];
+    pos::lms::node value;
+} pos_node;
+
+namespace
+{
+  void set_place(pos_node &n, uint32_t place)
+  {
+    for (int i = 0; i < 4; ++i)
+      n.place[i] = (unsigned char)(place >> (24 - 8 * i));
+  }
+
+  // Finds the prunable part of a transaction of the block at this height. If it is not here any more the result is false,
+  // and `hash` receives its hash. (A cursor of the table, in a transaction)
+  bool find_proofs(MDB_cursor *cursor, uint64_t height, uint64_t tx_id, MDB_val &proofs, crypto::hash &hash)
+  {
+    MDB_val_set(key, height);
+    MDB_val v;
+    const int result = mdb_cursor_get(cursor, &key, &v, MDB_SET);
+    proofs.mv_size = 0;
+    proofs.mv_data = (void*)"";
+    if (result == MDB_NOTFOUND)
+      return true;
+    if (result)
+      throw0(DB_ERROR(lmdb_error("Failed to get the proofs of a block: ", result).c_str()));
+    block_proofs_head head;
+    if (v.mv_size < sizeof(head))
+      throw0(DB_ERROR("The proofs of a block are damaged"));
+    memcpy(&head, v.mv_data, sizeof(head));
+    const char *items = (const char*)v.mv_data + sizeof(head);
+    const size_t item_size = head.pruned ? sizeof(crypto::hash) : sizeof(uint32_t);
+    if (tx_id < head.first_tx_id || tx_id - head.first_tx_id >= head.count || (v.mv_size - sizeof(head)) / item_size < head.count)
+      throw0(DB_ERROR("The proofs of a block do not belong to its transactions"));
+    const size_t i = tx_id - head.first_tx_id;
+    if (head.pruned)
+    {
+      memcpy(&hash, items + i * item_size, sizeof(hash));
+      return false;
+    }
+    uint32_t begin = 0, end;
+    if (i > 0)
+      memcpy(&begin, items + (i - 1) * item_size, sizeof(begin));
+    memcpy(&end, items + i * item_size, sizeof(end));
+    const size_t size = v.mv_size - sizeof(head) - head.count * item_size;
+    if (begin > end || end > size)
+      throw0(DB_ERROR("The proofs of a block are damaged"));
+    proofs.mv_data = (void*)(items + head.count * item_size + begin);
+    proofs.mv_size = end - begin;
+    return true;
+  }
+
+  // the same with an entry in which all are there: one that says the hashes alone
+  std::string get_pruned_proofs(const MDB_val &v)
+  {
+    block_proofs_head head;
+    if (v.mv_size < sizeof(head))
+      throw0(DB_ERROR("The proofs of a block are damaged"));
+    memcpy(&head, v.mv_data, sizeof(head));
+    const char *data = (const char*)v.mv_data;
+    if (head.pruned)
+      return std::string(data, v.mv_size);
+    if ((v.mv_size - sizeof(head)) / sizeof(uint32_t) < head.count)
+      throw0(DB_ERROR("The proofs of a block are damaged"));
+    const char *proofs = data + sizeof(head) + head.count * sizeof(uint32_t);
+    const size_t size = data + v.mv_size - proofs;
+    head.pruned = 1;
+    std::string pruned((const char*)&head, sizeof(head));
+    pruned.reserve(sizeof(head) + head.count * sizeof(crypto::hash));
+    uint32_t begin = 0;
+    for (uint32_t i = 0; i < head.count; ++i)
+    {
+      uint32_t end;
+      memcpy(&end, data + sizeof(head) + i * sizeof(uint32_t), sizeof(end));
+      if (begin > end || end > size)
+        throw0(DB_ERROR("The proofs of a block are damaged"));
+      const crypto::hash hash = crypto::cn_fast_hash(proofs + begin, end - begin);
+      pruned.append(hash.data, sizeof(hash));
+      begin = end;
+    }
+    return pruned;
+  }
+}
 
 std::atomic<uint64_t> mdb_txn_safe::num_active_txns{0};
 thread_local uint64_t mdb_txn_safe::num_active_txns_per_thread = 0;
@@ -724,7 +836,7 @@ estim:
 }
 
 void BlockchainLMDB::add_block(const block& blk, size_t block_weight, const difficulty_type& cumulative_difficulty, const uint64_t& coins_generated,
-    uint64_t num_rct_outs, const crypto::hash& blk_hash)
+    uint64_t num_rct_outs, const crypto::hash& blk_hash, const pos::block_signers *signers)
 {
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
   check_open();
@@ -759,9 +871,18 @@ void BlockchainLMDB::add_block(const block& blk, size_t block_weight, const diff
   CURSOR(blocks)
   CURSOR(block_info)
 
+  add_block_proofs(m_height);
+  const cryptonote::blobdata bare_blob(block_to_blob_without_pos_signatures(blk));
+  if (blk.major_version >= HF_VERSION_ETH_POS)
+  {
+    if (has_pos_signatures(blk))
+      add_pos_signatures(m_height, blk, block_to_blob(blk), bare_blob, signers);
+    else
+      set_number_property(PROPERTY_POS_SIGNATURES, m_height + 1);
+  }
+
   // this call to mdb_cursor_put will change height()
-  cryptonote::blobdata block_blob(block_to_blob(blk));
-  MDB_val_sized(blob, block_blob);
+  MDB_val_sized(blob, bare_blob);
   result = mdb_cursor_put(m_cur_blocks, &key, &blob, MDB_APPEND);
   if (result)
     throw0(DB_ERROR(lmdb_error("Failed to add block blob to db transaction: ", result).c_str()));
@@ -839,9 +960,334 @@ void BlockchainLMDB::remove_block()
 
   if ((result = mdb_cursor_del(m_cur_block_info, 0)))
       throw1(DB_ERROR(lmdb_error("Failed to add removal of block info to db transaction: ", result).c_str()));
+
+  // the signatures of the block. (The nodes of the trees that they use stay: the block that comes in its place may use them,
+  // and remove_pos_signatures() removes them with their period.)
+  CURSOR(pos_signatures)
+  MDB_val s = k;
+  result = mdb_cursor_get(m_cur_pos_signatures, &s, NULL, MDB_SET);
+  if (!result)
+    result = mdb_cursor_del(m_cur_pos_signatures, 0);
+  if (result && result != MDB_NOTFOUND)
+      throw1(DB_ERROR(lmdb_error("Failed to add removal of a block's signatures to db transaction: ", result).c_str()));
+  if (get_number_property(PROPERTY_POS_SIGNATURES) > m_height - 1)
+    set_number_property(PROPERTY_POS_SIGNATURES, m_height - 1);
+  if (get_number_property(PROPERTY_PRUNED_HEIGHT) > m_height - 1)
+    set_number_property(PROPERTY_PRUNED_HEIGHT, m_height - 1);
 }
 
-uint64_t BlockchainLMDB::add_transaction_data(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash& tx_hash, const crypto::hash& tx_prunable_hash)
+void BlockchainLMDB::add_block_proofs(uint64_t height)
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  mdb_txn_cursors *m_cursors = &m_wcursors;
+  CURSOR(block_proofs)
+
+  const new_proofs collected = std::move(m_new_proofs);
+  m_new_proofs = new_proofs();
+  size_t size = 0;
+  for (const blobdata &proofs: collected.proofs)
+    size += proofs.size();
+  if (collected.height != height || (!size && !collected.pruned))
+    return;
+
+  block_proofs_head head;
+  head.first_tx_id = collected.first_tx_id;
+  head.count = collected.proofs.size();
+  head.pruned = collected.pruned;
+  if (size > std::numeric_limits<uint32_t>::max())
+    throw0(DB_ERROR("The proofs of the block are too large"));
+  blobdata entry((const char*)&head, sizeof(head));
+  entry.reserve(sizeof(head) + head.count * sizeof(crypto::hash) + size);
+  uint32_t end = 0;
+  for (size_t i = 0; i < collected.proofs.size(); ++i)
+  {
+    const blobdata &proofs = collected.proofs[i];
+    if (head.pruned)
+    {
+      // (if one of them is not here, the others are not worth keeping)
+      const crypto::hash hash = collected.hashes[i] != crypto::null_hash ? collected.hashes[i] : crypto::cn_fast_hash(proofs.data(), proofs.size());
+      entry.append(hash.data, sizeof(hash));
+    }
+    else
+    {
+      end += proofs.size();
+      entry.append((const char*)&end, sizeof(end));
+    }
+  }
+  if (!head.pruned)
+    for (const blobdata &proofs: collected.proofs)
+      entry += proofs;
+
+  MDB_val_set(key, height);
+  MDB_val_sized(v, entry);
+  const int result = mdb_cursor_put(m_cur_block_proofs, &key, &v, MDB_APPEND);
+  if (result)
+    throw0(DB_ERROR(lmdb_error("Failed to add the proofs of the block to db transaction: ", result).c_str()));
+  if (head.pruned)
+    set_number_property(PROPERTY_PRUNED_HEIGHT, height + 1);
+}
+
+// The signatures of a block (its own one, and those in its body) stand apart from it: they can go without the block. They are
+// packed: see pos/signature_pack.h.
+void BlockchainLMDB::add_pos_signatures(uint64_t height, const block &blk, const blobdata &blob, const blobdata &bare_blob, const pos::block_signers *signers)
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  mdb_txn_cursors *m_cursors = &m_wcursors;
+  CURSOR(pos_signatures)
+  CURSOR(pos_nodes)
+
+  // without its signatures the block ends with the length of its own one, which is 0
+  if (bare_blob.empty() || bare_blob.back() != 0 || blob.size() < bare_blob.size() || blob.compare(0, bare_blob.size() - 1, bare_blob, 0, bare_blob.size() - 1) != 0)
+    throw0(DB_ERROR("The signatures of the block are not at its end"));
+  std::string packed;
+  std::vector<pos::tree_node> nodes;
+  if (!signers || !pos::pack_signatures(blk.pos_signature, blk.pos_body, *signers, packed, nodes))
+  {
+    packed = pos::pack_signatures(blob.substr(bare_blob.size() - 1));
+    nodes.clear();
+  }
+
+  int result;
+  for (const pos::tree_node &n: nodes)
+  {
+    uint64_t tree = n.tree;
+    pos_node node;
+    memset(&node, 0, sizeof(node));
+    set_place(node, n.place);
+    MDB_val_set(key, tree);
+    MDB_val_set(v, node);
+    result = mdb_cursor_get(m_cur_pos_nodes, &key, &v, MDB_GET_BOTH_RANGE);
+    if (result && result != MDB_NOTFOUND)
+      throw0(DB_ERROR(lmdb_error("Failed to look for a node of a tree: ", result).c_str()));
+    // (the nodes of a tree come in the order of their places. Those that go to its end fill the database's pages)
+    const bool is_last = result == MDB_NOTFOUND;
+    if (!result && memcmp(v.mv_data, node.place, sizeof(node.place)) == 0)
+    {
+      if (memcmp(((const pos_node*)v.mv_data)->value.data, n.value.data, sizeof(n.value.data)) == 0)
+        continue;
+      // (left by a block that is not in the chain any more, in which the validator had other keys)
+      if ((result = mdb_cursor_del(m_cur_pos_nodes, 0)))
+        throw0(DB_ERROR(lmdb_error("Failed to remove a node of a tree: ", result).c_str()));
+    }
+    node.value = n.value;
+    MDB_val_set(new_key, tree);
+    MDB_val_set(new_v, node);
+    result = mdb_cursor_put(m_cur_pos_nodes, &new_key, &new_v, is_last ? MDB_APPENDDUP : MDB_NODUPDATA);
+    if (result)
+      throw0(DB_ERROR(lmdb_error("Failed to add a node of a tree: ", result).c_str()));
+  }
+
+  MDB_val_set(key, height);
+  MDB_val_sized(v, packed);
+  result = mdb_cursor_put(m_cur_pos_signatures, &key, &v, MDB_APPEND);
+  if (result)
+    throw0(DB_ERROR(lmdb_error("Failed to add the signatures of the block to db transaction: ", result).c_str()));
+}
+
+void BlockchainLMDB::append_pos_signatures(MDB_cursor *signatures, MDB_cursor *nodes, uint64_t height, blobdata &blob) const
+{
+  MDB_val_set(key, height);
+  MDB_val v;
+  int result = mdb_cursor_get(signatures, &key, &v, MDB_SET);
+  if (result == MDB_NOTFOUND)
+    return;
+  if (result)
+    throw0(DB_ERROR(lmdb_error("Failed to get the signatures of a block: ", result).c_str()));
+  const auto find = [nodes](uint64_t tree, uint32_t place, pos::lms::node &value) {
+    pos_node node;
+    memset(&node, 0, sizeof(node));
+    set_place(node, place);
+    MDB_val_set(key, tree);
+    MDB_val_set(v, node);
+    const int result = mdb_cursor_get(nodes, &key, &v, MDB_GET_BOTH_RANGE);
+    if (result && result != MDB_NOTFOUND)
+      throw0(DB_ERROR(lmdb_error("Failed to look for a node of a tree: ", result).c_str()));
+    if (result || memcmp(v.mv_data, node.place, sizeof(node.place)) != 0)
+      return false;
+    value = ((const pos_node*)v.mv_data)->value;
+    return true;
+  };
+  std::string unpacked;
+  if (blob.empty() || blob.back() != 0 || !pos::unpack_signatures((const char*)v.mv_data, v.mv_size, find, unpacked))
+    throw0(DB_ERROR(("The signatures of the block at height " + std::to_string(height) + " are damaged").c_str()));
+  blob.pop_back();
+  blob += unpacked;
+}
+
+uint64_t BlockchainLMDB::get_number_property(const char *name) const
+{
+  TXN_PREFIX_RDONLY();
+  MDB_val_str(key, name);
+  MDB_val v;
+  const int result = mdb_get(m_txn, m_properties, &key, &v);
+  uint64_t value = 0;
+  if (!result && v.mv_size == sizeof(value))
+    memcpy(&value, v.mv_data, sizeof(value));
+  else if (result != MDB_NOTFOUND)
+    throw0(DB_ERROR(lmdb_error(std::string("Failed to get the property ") + name + ": ", result).c_str()));
+  TXN_POSTFIX_RDONLY();
+  return value;
+}
+
+// (in a write transaction that is open)
+void BlockchainLMDB::set_number_property(const char *name, uint64_t value)
+{
+  MDB_val_str(key, name);
+  MDB_val_set(v, value);
+  const int result = mdb_put(*m_write_txn, m_properties, &key, &v, 0);
+  if (result)
+    throw0(DB_ERROR(lmdb_error(std::string("Failed to set the property ") + name + ": ", result).c_str()));
+}
+
+uint64_t BlockchainLMDB::get_pos_signatures_height() const
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  check_open();
+  return get_number_property(PROPERTY_POS_SIGNATURES);
+}
+
+bool BlockchainLMDB::remove_pos_signatures(uint64_t height, uint64_t tree, size_t max_count)
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  check_open();
+  bool more = false;
+  block_txn_start(false);
+  try
+  {
+    mdb_txn_cursors *m_cursors = &m_wcursors;
+    CURSOR(pos_signatures)
+    CURSOR(pos_nodes)
+    size_t count = 0;
+    uint64_t from = 0;
+    MDB_val k, v;
+    for (;;)
+    {
+      const int result = mdb_cursor_get(m_cur_pos_signatures, &k, &v, MDB_FIRST);
+      if (result == MDB_NOTFOUND)
+        break;
+      if (result)
+        throw0(DB_ERROR(lmdb_error("Failed to look for old signatures: ", result).c_str()));
+      uint64_t h;
+      memcpy(&h, k.mv_data, sizeof(h));
+      if (h >= height)
+        break;
+      if (count++ >= max_count)
+      {
+        more = true;
+        break;
+      }
+      from = h + 1;
+      if (const int del_result = mdb_cursor_del(m_cur_pos_signatures, 0))
+        throw0(DB_ERROR(lmdb_error("Failed to remove old signatures: ", del_result).c_str()));
+    }
+    for (; !more; )
+    {
+      const int result = mdb_cursor_get(m_cur_pos_nodes, &k, &v, MDB_FIRST);
+      if (result == MDB_NOTFOUND)
+        break;
+      if (result)
+        throw0(DB_ERROR(lmdb_error("Failed to look for old nodes of trees: ", result).c_str()));
+      uint64_t t;
+      memcpy(&t, k.mv_data, sizeof(t));
+      if (t >= tree)
+        break;
+      if (count++ >= max_count)
+      {
+        more = true;
+        break;
+      }
+      if (const int del_result = mdb_cursor_del(m_cur_pos_nodes, MDB_NODUPDATA))
+        throw0(DB_ERROR(lmdb_error("Failed to remove old nodes of trees: ", del_result).c_str()));
+    }
+    if (from > get_number_property(PROPERTY_POS_SIGNATURES))
+      set_number_property(PROPERTY_POS_SIGNATURES, from);
+    block_txn_stop();
+  }
+  catch (...)
+  {
+    block_txn_abort();
+    throw;
+  }
+  return more;
+}
+
+void BlockchainLMDB::get_pruning_state(uint32_t &seed, uint64_t &height) const
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  check_open();
+  seed = (uint32_t)get_number_property(PROPERTY_PRUNING_SEED);
+  height = get_number_property(PROPERTY_PRUNED_HEIGHT);
+}
+
+void BlockchainLMDB::set_pruning_state(uint32_t seed, uint64_t height)
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  check_open();
+  block_txn_start(false);
+  try
+  {
+    set_number_property(PROPERTY_PRUNING_SEED, seed);
+    set_number_property(PROPERTY_PRUNED_HEIGHT, height);
+    block_txn_stop();
+  }
+  catch (...)
+  {
+    block_txn_abort();
+    throw;
+  }
+}
+
+uint64_t BlockchainLMDB::prune_proofs(uint64_t from, uint64_t to, size_t max_count, const std::function<bool(uint64_t)> &keep)
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  check_open();
+  uint64_t next = to;
+  block_txn_start(false);
+  try
+  {
+    mdb_txn_cursors *m_cursors = &m_wcursors;
+    CURSOR(block_proofs)
+    size_t count = 0;
+    for (uint64_t height = from; height < to; ++height)
+    {
+      uint64_t wanted = height;
+      MDB_val_set(k, wanted);
+      MDB_val v;
+      int result = mdb_cursor_get(m_cur_block_proofs, &k, &v, MDB_SET_RANGE);
+      if (result == MDB_NOTFOUND)
+        break;
+      if (result)
+        throw0(DB_ERROR(lmdb_error("Failed to look for old proofs: ", result).c_str()));
+      memcpy(&height, k.mv_data, sizeof(height));
+      if (height >= to)
+        break;
+      if (keep(height))
+        continue;
+      if (count++ >= max_count)
+      {
+        next = height;
+        break;
+      }
+      const std::string pruned = get_pruned_proofs(v);
+      if ((result = mdb_cursor_del(m_cur_block_proofs, 0)))
+        throw0(DB_ERROR(lmdb_error("Failed to remove old proofs: ", result).c_str()));
+      wanted = height;
+      MDB_val_set(pruned_k, wanted);
+      MDB_val_sized(pruned_v, pruned);
+      if ((result = mdb_cursor_put(m_cur_block_proofs, &pruned_k, &pruned_v, 0)))
+        throw0(DB_ERROR(lmdb_error("Failed to add the hashes of old proofs: ", result).c_str()));
+    }
+    block_txn_stop();
+  }
+  catch (...)
+  {
+    block_txn_abort();
+    throw;
+  }
+  return next;
+}
+
+uint64_t BlockchainLMDB::add_transaction_data(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash& tx_hash)
 {
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
   check_open();
@@ -852,8 +1298,6 @@ uint64_t BlockchainLMDB::add_transaction_data(const crypto::hash& blk_hash, cons
   uint64_t tx_id = get_tx_count();
 
   CURSOR(txs_pruned)
-  CURSOR(txs_prunable)
-  CURSOR(txs_prunable_hash)
   CURSOR(tx_indices)
 
   MDB_val_set(val_tx_id, tx_id);
@@ -895,19 +1339,20 @@ uint64_t BlockchainLMDB::add_transaction_data(const crypto::hash& blk_hash, cons
 
   if (pruned.size() > blob.size())
     throw0(DB_ERROR("pruned tx size is larger than tx size"));
-  cryptonote::blobdata prunable(blob.data() + pruned.size(), blob.size() - pruned.size());
-  MDB_val_sized(prunable_blob, prunable);
-  result = mdb_cursor_put(m_cur_txs_prunable, &val_tx_id, &prunable_blob, MDB_APPEND);
-  if (result)
-    throw0(DB_ERROR(lmdb_error("Failed to add prunable tx blob to db transaction: ", result).c_str()));
-
-  if (tx.version > 1)
+  // The rest is written when all transactions of the block are known. (The first one of them comes after that of another
+  // block, or after a block that was given up)
+  if (m_new_proofs.height != m_height || m_new_proofs.first_tx_id + m_new_proofs.proofs.size() != tx_id)
+    m_new_proofs = new_proofs(m_height, tx_id);
+  crypto::hash hash = crypto::null_hash;
+  if (tx.pruned)
   {
-    MDB_val_set(val_prunable_hash, tx_prunable_hash);
-    result = mdb_cursor_put(m_cur_txs_prunable_hash, &val_tx_id, &val_prunable_hash, MDB_APPEND);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to add prunable tx prunable hash to db transaction: ", result).c_str()));
+    if (!tx.is_prunable_hash_valid())
+      throw0(DB_ERROR("A pruned transaction does not know the hash of its proofs"));
+    hash = tx.prunable_hash;
+    m_new_proofs.pruned = true;
   }
+  m_new_proofs.proofs.push_back(blob.substr(pruned.size()));
+  m_new_proofs.hashes.push_back(hash);
 
   return tx_id;
 }
@@ -924,8 +1369,7 @@ void BlockchainLMDB::remove_transaction_data(const crypto::hash& tx_hash, const 
   mdb_txn_cursors *m_cursors = &m_wcursors;
   CURSOR(tx_indices)
   CURSOR(txs_pruned)
-  CURSOR(txs_prunable)
-  CURSOR(txs_prunable_hash)
+  CURSOR(block_proofs)
   CURSOR(tx_outputs)
 
   MDB_val_set(val_h, tx_hash);
@@ -941,20 +1385,22 @@ void BlockchainLMDB::remove_transaction_data(const crypto::hash& tx_hash, const 
   if (result)
       throw1(DB_ERROR(lmdb_error("Failed to add removal of pruned tx to db transaction: ", result).c_str()));
 
-  if ((result = mdb_cursor_get(m_cur_txs_prunable, &val_tx_id, NULL, MDB_SET)))
-      throw1(DB_ERROR(lmdb_error("Failed to locate prunable tx for removal: ", result).c_str()));
-  result = mdb_cursor_del(m_cur_txs_prunable, 0);
-  if (result)
-      throw1(DB_ERROR(lmdb_error("Failed to add removal of prunable tx to db transaction: ", result).c_str()));
-
-  if (tx.version > 1)
+  // the prunable parts of the block's transactions go with the last one that is removed, which is the first one of the block
+  const uint64_t height = tip->data.block_id;
+  MDB_val_set(val_height, height);
+  MDB_val proofs;
+  result = mdb_cursor_get(m_cur_block_proofs, &val_height, &proofs, MDB_SET);
+  if (!result)
   {
-    if ((result = mdb_cursor_get(m_cur_txs_prunable_hash, &val_tx_id, NULL, MDB_SET)))
-        throw1(DB_ERROR(lmdb_error("Failed to locate prunable hash tx for removal: ", result).c_str()));
-    result = mdb_cursor_del(m_cur_txs_prunable_hash, 0);
-    if (result)
-        throw1(DB_ERROR(lmdb_error("Failed to add removal of prunable hash tx to db transaction: ", result).c_str()));
+    block_proofs_head head;
+    if (proofs.mv_size < sizeof(head))
+      throw1(DB_ERROR("The proofs of a block are damaged"));
+    memcpy(&head, proofs.mv_data, sizeof(head));
+    if (head.first_tx_id == tip->data.tx_id)
+      result = mdb_cursor_del(m_cur_block_proofs, 0);
   }
+  if (result && result != MDB_NOTFOUND)
+      throw1(DB_ERROR(lmdb_error("Failed to add removal of a block's proofs to db transaction: ", result).c_str()));
 
   remove_tx_outputs(tip->data.tx_id, tx);
 
@@ -1414,8 +1860,19 @@ void BlockchainLMDB::open(const std::string& filename, const int db_flags)
 
   lmdb_db_open(txn, LMDB_TXS, MDB_INTEGERKEY | MDB_CREATE, m_txs, "Failed to open db handle for m_txs");
   lmdb_db_open(txn, LMDB_TXS_PRUNED, MDB_INTEGERKEY | MDB_CREATE, m_txs_pruned, "Failed to open db handle for m_txs_pruned");
-  lmdb_db_open(txn, LMDB_TXS_PRUNABLE, MDB_INTEGERKEY | MDB_CREATE, m_txs_prunable, "Failed to open db handle for m_txs_prunable");
-  lmdb_db_open(txn, LMDB_TXS_PRUNABLE_HASH, MDB_INTEGERKEY | MDB_CREATE, m_txs_prunable_hash, "Failed to open db handle for m_txs_prunable_hash");
+  // (a database of an older version that is opened for reading has no such table. It is refused below)
+  const auto open_new_table = [&](const char *name, int flags, MDB_dbi &dbi) {
+    if (!(mdb_flags & MDB_RDONLY))
+      lmdb_db_open(txn, name, flags | MDB_CREATE, dbi, std::string("Failed to open db handle for ") + name);
+    else if (const int res = mdb_dbi_open(txn, name, flags, &dbi))
+    {
+      if (res != MDB_NOTFOUND)
+        throw0(DB_OPEN_FAILURE(lmdb_error(std::string("Failed to open db handle for ") + name + " : ", res).c_str()));
+    }
+  };
+  open_new_table(LMDB_BLOCK_PROOFS, MDB_INTEGERKEY, m_block_proofs);
+  open_new_table(LMDB_POS_SIGNATURES, MDB_INTEGERKEY, m_pos_signatures);
+  open_new_table(LMDB_POS_NODES, MDB_INTEGERKEY | MDB_DUPSORT | MDB_DUPFIXED, m_pos_nodes);
   lmdb_db_open(txn, LMDB_TX_INDICES, MDB_INTEGERKEY | MDB_CREATE | MDB_DUPSORT | MDB_DUPFIXED, m_tx_indices, "Failed to open db handle for m_tx_indices");
   lmdb_db_open(txn, LMDB_TX_OUTPUTS, MDB_INTEGERKEY | MDB_CREATE, m_tx_outputs, "Failed to open db handle for m_tx_outputs");
 
@@ -1476,6 +1933,11 @@ void BlockchainLMDB::open(const std::string& filename, const int db_flags)
       MWARNING("Existing lmdb database was made by a later version (" << db_version << "). We don't know how it will change yet.");
       compatible = false;
     }
+    else if (db_version < 1)
+    {
+      // (version 1 is older than this chain)
+      compatible = false;
+    }
 #if VERSION > 0
     else if (db_version < VERSION)
     {
@@ -1488,9 +1950,8 @@ void BlockchainLMDB::open(const std::string& filename, const int db_flags)
         MFATAL("Please run rapidlyd once to convert the database.");
         return;
       }
-      // Note that there was a schema change within version 0 as well.
-      // See commit e5d2680094ee15889934fe28901e4e133cda56f2 2015/07/10
-      // We don't handle the old format previous to that commit.
+      lmdb_db_open(txn, LMDB_TXS_PRUNABLE, MDB_INTEGERKEY | MDB_CREATE, m_txs_prunable, "Failed to open db handle for m_txs_prunable");
+      lmdb_db_open(txn, LMDB_TXS_PRUNABLE_HASH, MDB_INTEGERKEY | MDB_CREATE, m_txs_prunable_hash, "Failed to open db handle for m_txs_prunable_hash");
       txn.commit();
       m_open = true;
       migrate(db_version);
@@ -1598,10 +2059,12 @@ void BlockchainLMDB::reset()
     throw0(DB_ERROR(lmdb_error("Failed to drop m_block_heights: ", result).c_str()));
   if (auto result = mdb_drop(txn, m_txs_pruned, 0))
     throw0(DB_ERROR(lmdb_error("Failed to drop m_txs_pruned: ", result).c_str()));
-  if (auto result = mdb_drop(txn, m_txs_prunable, 0))
-    throw0(DB_ERROR(lmdb_error("Failed to drop m_txs_prunable: ", result).c_str()));
-  if (auto result = mdb_drop(txn, m_txs_prunable_hash, 0))
-    throw0(DB_ERROR(lmdb_error("Failed to drop m_txs_prunable_hash: ", result).c_str()));
+  if (auto result = mdb_drop(txn, m_block_proofs, 0))
+    throw0(DB_ERROR(lmdb_error("Failed to drop m_block_proofs: ", result).c_str()));
+  if (auto result = mdb_drop(txn, m_pos_signatures, 0))
+    throw0(DB_ERROR(lmdb_error("Failed to drop m_pos_signatures: ", result).c_str()));
+  if (auto result = mdb_drop(txn, m_pos_nodes, 0))
+    throw0(DB_ERROR(lmdb_error("Failed to drop m_pos_nodes: ", result).c_str()));
   if (auto result = mdb_drop(txn, m_tx_indices, 0))
     throw0(DB_ERROR(lmdb_error("Failed to drop m_tx_indices: ", result).c_str()));
   if (auto result = mdb_drop(txn, m_tx_outputs, 0))
@@ -2004,6 +2467,23 @@ block_header BlockchainLMDB::get_block_header(const crypto::hash& h) const
 }
 
 cryptonote::blobdata BlockchainLMDB::get_block_blob_from_height(const uint64_t& height) const
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  check_open();
+
+  TXN_PREFIX_RDONLY();
+  RCURSOR(pos_signatures);
+  RCURSOR(pos_nodes);
+
+  blobdata bd = get_bare_block_blob_from_height(height);
+  append_pos_signatures(m_cur_pos_signatures, m_cur_pos_nodes, height, bd);
+
+  TXN_POSTFIX_RDONLY();
+
+  return bd;
+}
+
+cryptonote::blobdata BlockchainLMDB::get_bare_block_blob_from_height(const uint64_t& height) const
 {
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
   check_open();
@@ -2425,7 +2905,7 @@ bool BlockchainLMDB::get_tx_blob(const crypto::hash& h, cryptonote::blobdata &bd
   TXN_PREFIX_RDONLY();
   RCURSOR(tx_indices);
   RCURSOR(txs_pruned);
-  RCURSOR(txs_prunable);
+  RCURSOR(block_proofs);
 
   MDB_val_set(v, h);
   MDB_val result0, result1;
@@ -2435,10 +2915,9 @@ bool BlockchainLMDB::get_tx_blob(const crypto::hash& h, cryptonote::blobdata &bd
     txindex *tip = (txindex *)v.mv_data;
     MDB_val_set(val_tx_id, tip->data.tx_id);
     get_result = mdb_cursor_get(m_cur_txs_pruned, &val_tx_id, &result0, MDB_SET);
-    if (get_result == 0)
-    {
-      get_result = mdb_cursor_get(m_cur_txs_prunable, &val_tx_id, &result1, MDB_SET);
-    }
+    crypto::hash prunable_hash;
+    if (get_result == 0 && !find_proofs(m_cur_block_proofs, tip->data.block_id, tip->data.tx_id, result1, prunable_hash))
+      return false;
   }
   if (get_result == MDB_NOTFOUND)
     return false;
@@ -2550,7 +3029,7 @@ bool BlockchainLMDB::get_blocks_from(uint64_t start_height, size_t min_block_cou
   RCURSOR(txs_pruned);
   if (!pruned)
   {
-    RCURSOR(txs_prunable);
+    RCURSOR(block_proofs);
   }
 
   blocks.reserve(std::min<size_t>(max_block_count, 10000)); // guard against very large max count if only checking bytes
@@ -2601,13 +3080,6 @@ bool BlockchainLMDB::get_blocks_from(uint64_t start_height, size_t min_block_cou
       result = mdb_cursor_get(m_cur_txs_pruned, &val_tx_id, &v, op);
       if (result)
         throw0(DB_ERROR(lmdb_error("Error attempting to retrieve transaction data from the db: ", result).c_str()));
-      if (!pruned)
-      {
-        align_tx_id();
-        result = mdb_cursor_get(m_cur_txs_prunable, &val_tx_id, &v, MDB_SET);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Error attempting to retrieve transaction data from the db: ", result).c_str()));
-      }
     }
 
     op = MDB_NEXT;
@@ -2626,9 +3098,12 @@ bool BlockchainLMDB::get_blocks_from(uint64_t start_height, size_t min_block_cou
       if (!pruned)
       {
         align_tx_id();
-        result = mdb_cursor_get(m_cur_txs_prunable, &val_tx_id, &v, MDB_SET);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Error attempting to retrieve transaction data from the db: ", result).c_str()));
+        crypto::hash prunable_hash;
+        if (!find_proofs(m_cur_block_proofs, h, tx_id, v, prunable_hash))
+        {
+          MDEBUG("The block at height " << h << " is pruned");
+          return false;
+        }
         tx_blob.append(reinterpret_cast<const char*>(v.mv_data), v.mv_size);
       }
       current_block.second.push_back(std::make_pair(tx_hash, std::move(tx_blob)));
@@ -2651,23 +3126,29 @@ bool BlockchainLMDB::get_prunable_tx_hash(const crypto::hash& tx_hash, crypto::h
 
   TXN_PREFIX_RDONLY();
   RCURSOR(tx_indices);
-  RCURSOR(txs_prunable_hash);
+  RCURSOR(txs_pruned);
+  RCURSOR(block_proofs);
 
   MDB_val_set(v, tx_hash);
   MDB_val result;
   auto get_result = mdb_cursor_get(m_cur_tx_indices, (MDB_val *)&zerokval, &v, MDB_GET_BOTH);
+  const txindex *tip = (const txindex *)v.mv_data;
   if (get_result == 0)
   {
-    txindex *tip = (txindex *)v.mv_data;
-    MDB_val_set(val_tx_id, tip->data.tx_id);
-    get_result = mdb_cursor_get(m_cur_txs_prunable_hash, &val_tx_id, &result, MDB_SET);
+    uint64_t tx_id = tip->data.tx_id;
+    MDB_val_set(val_tx_id, tx_id);
+    get_result = mdb_cursor_get(m_cur_txs_pruned, &val_tx_id, &result, MDB_SET);
   }
   if (get_result == MDB_NOTFOUND)
     return false;
   else if (get_result)
     throw0(DB_ERROR(lmdb_error("DB error attempting to fetch tx prunable hash from tx hash", get_result).c_str()));
+  // (the version is the first number in a transaction. Those of version 1 have no such hash)
+  if (result.mv_size == 0 || *(const unsigned char*)result.mv_data <= 1)
+    return false;
 
-  prunable_hash = *(const crypto::hash*)result.mv_data;
+  if (find_proofs(m_cur_block_proofs, tip->data.block_id, tip->data.tx_id, result, prunable_hash))
+    prunable_hash = crypto::cn_fast_hash(result.mv_data, result.mv_size);
 
   TXN_POSTFIX_RDONLY();
 
@@ -3039,7 +3520,7 @@ bool BlockchainLMDB::for_all_transactions(std::function<bool(const crypto::hash&
 
   TXN_PREFIX_RDONLY();
   RCURSOR(txs_pruned);
-  RCURSOR(txs_prunable);
+  RCURSOR(block_proofs);
   RCURSOR(tx_indices);
 
   MDB_val k;
@@ -3058,8 +3539,10 @@ bool BlockchainLMDB::for_all_transactions(std::function<bool(const crypto::hash&
 
     txindex *ti = (txindex *)v.mv_data;
     const crypto::hash hash = ti->key;
-    k.mv_data = (void *)&ti->data.tx_id;
-    k.mv_size = sizeof(ti->data.tx_id);
+    const uint64_t height = ti->data.block_id;
+    uint64_t tx_id = ti->data.tx_id;
+    k.mv_data = (void *)&tx_id;
+    k.mv_size = sizeof(tx_id);
 
     ret = mdb_cursor_get(m_cur_txs_pruned, &k, &v, MDB_SET);
     if (ret == MDB_NOTFOUND)
@@ -3077,9 +3560,9 @@ bool BlockchainLMDB::for_all_transactions(std::function<bool(const crypto::hash&
     {
       blobdata bd;
       bd.assign(reinterpret_cast<char*>(v.mv_data), v.mv_size);
-      ret = mdb_cursor_get(m_cur_txs_prunable, &k, &v, MDB_SET);
-      if (ret)
-        throw0(DB_ERROR(lmdb_error("Failed to get prunable tx data the db: ", ret).c_str()));
+      crypto::hash prunable_hash;
+      if (!find_proofs(m_cur_block_proofs, height, tx_id, v, prunable_hash))
+        throw0(DB_ERROR("The signatures and proofs of a transaction are not in the database any more"));
       bd.append(reinterpret_cast<char*>(v.mv_data), v.mv_size);
       if (!parse_and_validate_tx_from_blob(bd, tx))
         throw0(DB_ERROR("Failed to parse tx from blob retrieved from the db"));
@@ -3454,7 +3937,7 @@ void BlockchainLMDB::block_txn_abort()
 }
 
 uint64_t BlockchainLMDB::add_block(const block& blk, size_t block_weight, const difficulty_type& cumulative_difficulty, const uint64_t& coins_generated,
-    const std::vector<transaction>& txs)
+    const std::vector<transaction>& txs, const pos::block_signers *signers)
 {
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
   check_open();
@@ -3472,7 +3955,7 @@ uint64_t BlockchainLMDB::add_block(const block& blk, size_t block_weight, const 
 
   try
   {
-    BlockchainDB::add_block(blk, block_weight, cumulative_difficulty, coins_generated, txs);
+    BlockchainDB::add_block(blk, block_weight, cumulative_difficulty, coins_generated, txs, signers);
   }
   catch (const DB_ERROR_TXN_START& e)
   {
@@ -3869,548 +4352,6 @@ uint64_t BlockchainLMDB::get_database_size() const
 
 #define LOGIF(y)    if (ELPP->vRegistry()->allowed(y, "global"))
 
-void BlockchainLMDB::migrate_0_1()
-{
-  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
-  uint64_t i, z, m_height;
-  int result;
-  mdb_txn_safe txn(false);
-  MDB_val k, v;
-  char *ptr;
-
-  MGINFO_YELLOW("Migrating blockchain from DB version 0 to 1 - this may take a while:");
-  MINFO("updating blocks, hf_versions, outputs, txs, and spent_keys tables...");
-
-  do {
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-
-    MDB_stat db_stats;
-    if ((result = mdb_stat(txn, m_blocks, &db_stats)))
-      throw0(DB_ERROR(lmdb_error("Failed to query m_blocks: ", result).c_str()));
-    m_height = db_stats.ms_entries;
-    MINFO("Total number of blocks: " << m_height);
-    MINFO("block migration will update block_heights, block_info, and hf_versions...");
-
-    MINFO("migrating block_heights:");
-    MDB_dbi o_heights;
-
-    unsigned int flags;
-    result = mdb_dbi_flags(txn, m_block_heights, &flags);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to retrieve block_heights flags: ", result).c_str()));
-    /* if the flags are what we expect, this table has already been migrated */
-    if ((flags & (MDB_INTEGERKEY|MDB_DUPSORT|MDB_DUPFIXED)) == (MDB_INTEGERKEY|MDB_DUPSORT|MDB_DUPFIXED)) {
-      txn.abort();
-      LOG_PRINT_L1("  block_heights already migrated");
-      break;
-    }
-
-    /* the block_heights table name is the same but the old version and new version
-     * have incompatible DB flags. Create a new table with the right flags. We want
-     * the name to be similar to the old name so that it will occupy the same location
-     * in the DB.
-     */
-    o_heights = m_block_heights;
-    lmdb_db_open(txn, "block_heightr", MDB_INTEGERKEY | MDB_CREATE | MDB_DUPSORT | MDB_DUPFIXED, m_block_heights, "Failed to open db handle for block_heightr");
-    mdb_set_dupsort(txn, m_block_heights, compare_hash32);
-
-    MDB_cursor *c_old, *c_cur;
-    blk_height bh;
-    MDB_val_set(nv, bh);
-
-    /* old table was k(hash), v(height).
-     * new table is DUPFIXED, k(zeroval), v{hash, height}.
-     */
-    i = 0;
-    z = m_height;
-    while(1) {
-      if (!(i % 2000)) {
-        if (i) {
-          LOGIF(el::Level::Info) {
-            std::cout << i << " / " << z << "  \r" << std::flush;
-          }
-          txn.commit();
-          result = mdb_txn_begin(m_env, NULL, 0, txn);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-        }
-        result = mdb_cursor_open(txn, m_block_heights, &c_cur);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for block_heightr: ", result).c_str()));
-        result = mdb_cursor_open(txn, o_heights, &c_old);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for block_heights: ", result).c_str()));
-        if (!i) {
-          MDB_stat ms;
-          result = mdb_stat(txn, m_block_heights, &ms);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to query block_heights table: ", result).c_str()));
-          i = ms.ms_entries;
-        }
-      }
-      result = mdb_cursor_get(c_old, &k, &v, MDB_NEXT);
-      if (result == MDB_NOTFOUND) {
-        txn.commit();
-        break;
-      }
-      else if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to get a record from block_heights: ", result).c_str()));
-      bh.bh_hash = *(crypto::hash *)k.mv_data;
-      bh.bh_height = *(uint64_t *)v.mv_data;
-      result = mdb_cursor_put(c_cur, (MDB_val *)&zerokval, &nv, MDB_APPENDDUP);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to put a record into block_heightr: ", result).c_str()));
-      /* we delete the old records immediately, so the overall DB and mapsize should not grow.
-       * This is a little slower than just letting mdb_drop() delete it all at the end, but
-       * it saves a significant amount of disk space.
-       */
-      result = mdb_cursor_del(c_old, 0);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to delete a record from block_heights: ", result).c_str()));
-      i++;
-    }
-
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-    /* Delete the old table */
-    result = mdb_drop(txn, o_heights, 1);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to delete old block_heights table: ", result).c_str()));
-
-    RENAME_DB("block_heightr");
-
-    /* close and reopen to get old dbi slot back */
-    mdb_dbi_close(m_env, m_block_heights);
-    lmdb_db_open(txn, "block_heights", MDB_INTEGERKEY | MDB_DUPSORT | MDB_DUPFIXED, m_block_heights, "Failed to open db handle for block_heights");
-    mdb_set_dupsort(txn, m_block_heights, compare_hash32);
-    txn.commit();
-
-  } while(0);
-
-  /* old tables are k(height), v(value).
-   * new table is DUPFIXED, k(zeroval), v{height, values...}.
-   */
-  do {
-    LOG_PRINT_L1("migrating block info:");
-
-    MDB_dbi coins;
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-    result = mdb_dbi_open(txn, "block_coins", 0, &coins);
-    if (result == MDB_NOTFOUND) {
-      txn.abort();
-      LOG_PRINT_L1("  block_info already migrated");
-      break;
-    }
-    MDB_dbi diffs, hashes, sizes, timestamps;
-    mdb_block_info_old bi;
-    MDB_val_set(nv, bi);
-
-    lmdb_db_open(txn, "block_diffs", 0, diffs, "Failed to open db handle for block_diffs");
-    lmdb_db_open(txn, "block_hashes", 0, hashes, "Failed to open db handle for block_hashes");
-    lmdb_db_open(txn, "block_sizes", 0, sizes, "Failed to open db handle for block_sizes");
-    lmdb_db_open(txn, "block_timestamps", 0, timestamps, "Failed to open db handle for block_timestamps");
-    MDB_cursor *c_cur, *c_coins, *c_diffs, *c_hashes, *c_sizes, *c_timestamps;
-    i = 0;
-    z = m_height;
-    while(1) {
-      MDB_val k, v;
-      if (!(i % 2000)) {
-        if (i) {
-          LOGIF(el::Level::Info) {
-            std::cout << i << " / " << z << "  \r" << std::flush;
-          }
-          txn.commit();
-          result = mdb_txn_begin(m_env, NULL, 0, txn);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-        }
-        result = mdb_cursor_open(txn, m_block_info, &c_cur);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for block_info: ", result).c_str()));
-        result = mdb_cursor_open(txn, coins, &c_coins);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for block_coins: ", result).c_str()));
-        result = mdb_cursor_open(txn, diffs, &c_diffs);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for block_diffs: ", result).c_str()));
-        result = mdb_cursor_open(txn, hashes, &c_hashes);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for block_hashes: ", result).c_str()));
-        result = mdb_cursor_open(txn, sizes, &c_sizes);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for block_coins: ", result).c_str()));
-        result = mdb_cursor_open(txn, timestamps, &c_timestamps);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for block_timestamps: ", result).c_str()));
-        if (!i) {
-          MDB_stat ms;
-          result = mdb_stat(txn, m_block_info, &ms);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to query block_info table: ", result).c_str()));
-          i = ms.ms_entries;
-        }
-      }
-      result = mdb_cursor_get(c_coins, &k, &v, MDB_NEXT);
-      if (result == MDB_NOTFOUND) {
-        break;
-      } else if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to get a record from block_coins: ", result).c_str()));
-      bi.bi_height = *(uint64_t *)k.mv_data;
-      bi.bi_coins = *(uint64_t *)v.mv_data;
-      result = mdb_cursor_get(c_diffs, &k, &v, MDB_NEXT);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to get a record from block_diffs: ", result).c_str()));
-      bi.bi_diff = *(uint64_t *)v.mv_data;
-      result = mdb_cursor_get(c_hashes, &k, &v, MDB_NEXT);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to get a record from block_hashes: ", result).c_str()));
-      bi.bi_hash = *(crypto::hash *)v.mv_data;
-      result = mdb_cursor_get(c_sizes, &k, &v, MDB_NEXT);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to get a record from block_sizes: ", result).c_str()));
-      if (v.mv_size == sizeof(uint32_t))
-        bi.bi_weight = *(uint32_t *)v.mv_data;
-      else
-        bi.bi_weight = *(uint64_t *)v.mv_data;  // this is a 32/64 compat bug in version 0
-      result = mdb_cursor_get(c_timestamps, &k, &v, MDB_NEXT);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to get a record from block_timestamps: ", result).c_str()));
-      bi.bi_timestamp = *(uint64_t *)v.mv_data;
-      result = mdb_cursor_put(c_cur, (MDB_val *)&zerokval, &nv, MDB_APPENDDUP);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to put a record into block_info: ", result).c_str()));
-      result = mdb_cursor_del(c_coins, 0);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to delete a record from block_coins: ", result).c_str()));
-      result = mdb_cursor_del(c_diffs, 0);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to delete a record from block_diffs: ", result).c_str()));
-      result = mdb_cursor_del(c_hashes, 0);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to delete a record from block_hashes: ", result).c_str()));
-      result = mdb_cursor_del(c_sizes, 0);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to delete a record from block_sizes: ", result).c_str()));
-      result = mdb_cursor_del(c_timestamps, 0);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to delete a record from block_timestamps: ", result).c_str()));
-      i++;
-    }
-    mdb_cursor_close(c_timestamps);
-    mdb_cursor_close(c_sizes);
-    mdb_cursor_close(c_hashes);
-    mdb_cursor_close(c_diffs);
-    mdb_cursor_close(c_coins);
-    result = mdb_drop(txn, timestamps, 1);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to delete block_timestamps from the db: ", result).c_str()));
-    result = mdb_drop(txn, sizes, 1);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to delete block_sizes from the db: ", result).c_str()));
-    result = mdb_drop(txn, hashes, 1);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to delete block_hashes from the db: ", result).c_str()));
-    result = mdb_drop(txn, diffs, 1);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to delete block_diffs from the db: ", result).c_str()));
-    result = mdb_drop(txn, coins, 1);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to delete block_coins from the db: ", result).c_str()));
-    txn.commit();
-  } while(0);
-
-  do {
-    LOG_PRINT_L1("migrating hf_versions:");
-    MDB_dbi o_hfv;
-
-    unsigned int flags;
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-    result = mdb_dbi_flags(txn, m_hf_versions, &flags);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to retrieve hf_versions flags: ", result).c_str()));
-    /* if the flags are what we expect, this table has already been migrated */
-    if (flags & MDB_INTEGERKEY) {
-      txn.abort();
-      LOG_PRINT_L1("  hf_versions already migrated");
-      break;
-    }
-
-    /* the hf_versions table name is the same but the old version and new version
-     * have incompatible DB flags. Create a new table with the right flags.
-     */
-    o_hfv = m_hf_versions;
-    lmdb_db_open(txn, "hf_versionr", MDB_INTEGERKEY | MDB_CREATE, m_hf_versions, "Failed to open db handle for hf_versionr");
-
-    MDB_cursor *c_old, *c_cur;
-    i = 0;
-    z = m_height;
-
-    while(1) {
-      if (!(i % 2000)) {
-        if (i) {
-          LOGIF(el::Level::Info) {
-            std::cout << i << " / " << z << "  \r" << std::flush;
-          }
-          txn.commit();
-          result = mdb_txn_begin(m_env, NULL, 0, txn);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-        }
-        result = mdb_cursor_open(txn, m_hf_versions, &c_cur);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for spent_keyr: ", result).c_str()));
-        result = mdb_cursor_open(txn, o_hfv, &c_old);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for spent_keys: ", result).c_str()));
-        if (!i) {
-          MDB_stat ms;
-          result = mdb_stat(txn, m_hf_versions, &ms);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to query hf_versions table: ", result).c_str()));
-          i = ms.ms_entries;
-        }
-      }
-      result = mdb_cursor_get(c_old, &k, &v, MDB_NEXT);
-      if (result == MDB_NOTFOUND) {
-        txn.commit();
-        break;
-      }
-      else if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to get a record from hf_versions: ", result).c_str()));
-      result = mdb_cursor_put(c_cur, &k, &v, MDB_APPEND);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to put a record into hf_versionr: ", result).c_str()));
-      result = mdb_cursor_del(c_old, 0);
-      if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to delete a record from hf_versions: ", result).c_str()));
-      i++;
-    }
-
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-    /* Delete the old table */
-    result = mdb_drop(txn, o_hfv, 1);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to delete old hf_versions table: ", result).c_str()));
-    RENAME_DB("hf_versionr");
-    mdb_dbi_close(m_env, m_hf_versions);
-    lmdb_db_open(txn, "hf_versions", MDB_INTEGERKEY, m_hf_versions, "Failed to open db handle for hf_versions");
-
-    txn.commit();
-  } while(0);
-
-  do {
-    LOG_PRINT_L1("deleting old indices:");
-
-    /* Delete all other tables, we're just going to recreate them */
-    MDB_dbi dbi;
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-
-    result = mdb_dbi_open(txn, "tx_unlocks", 0, &dbi);
-    if (result == MDB_NOTFOUND) {
-        txn.abort();
-        LOG_PRINT_L1("  old indices already deleted");
-        break;
-    }
-    txn.abort();
-
-#define DELETE_DB(x) do {   \
-    LOG_PRINT_L1("  " x ":"); \
-    result = mdb_txn_begin(m_env, NULL, 0, txn); \
-    if (result) \
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str())); \
-    result = mdb_dbi_open(txn, x, 0, &dbi); \
-    if (!result) { \
-      result = mdb_drop(txn, dbi, 1); \
-      if (result) \
-        throw0(DB_ERROR(lmdb_error("Failed to delete " x ": ", result).c_str())); \
-    txn.commit(); \
-    } } while(0)
-
-    DELETE_DB("tx_heights");
-    DELETE_DB("output_txs");
-    DELETE_DB("output_indices");
-    DELETE_DB("output_keys");
-    DELETE_DB("spent_keys");
-    DELETE_DB("output_amounts");
-    DELETE_DB("tx_outputs");
-    DELETE_DB("tx_unlocks");
-
-    /* reopen new DBs with correct flags */
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-    lmdb_db_open(txn, LMDB_OUTPUT_TXS, MDB_INTEGERKEY | MDB_CREATE | MDB_DUPSORT | MDB_DUPFIXED, m_output_txs, "Failed to open db handle for m_output_txs");
-    mdb_set_dupsort(txn, m_output_txs, compare_uint64);
-    lmdb_db_open(txn, LMDB_TX_OUTPUTS, MDB_INTEGERKEY | MDB_CREATE, m_tx_outputs, "Failed to open db handle for m_tx_outputs");
-    lmdb_db_open(txn, LMDB_SPENT_KEYS, MDB_INTEGERKEY | MDB_CREATE | MDB_DUPSORT | MDB_DUPFIXED, m_spent_keys, "Failed to open db handle for m_spent_keys");
-    mdb_set_dupsort(txn, m_spent_keys, compare_hash32);
-    lmdb_db_open(txn, LMDB_OUTPUT_AMOUNTS, MDB_INTEGERKEY | MDB_DUPSORT | MDB_DUPFIXED | MDB_CREATE, m_output_amounts, "Failed to open db handle for m_output_amounts");
-    mdb_set_dupsort(txn, m_output_amounts, compare_uint64);
-    txn.commit();
-  } while(0);
-
-  do {
-    LOG_PRINT_L1("migrating txs and outputs:");
-
-    unsigned int flags;
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-    result = mdb_dbi_flags(txn, m_txs, &flags);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to retrieve txs flags: ", result).c_str()));
-    /* if the flags are what we expect, this table has already been migrated */
-    if (flags & MDB_INTEGERKEY) {
-      txn.abort();
-      LOG_PRINT_L1("  txs already migrated");
-      break;
-    }
-
-    MDB_dbi o_txs;
-    blobdata_ref bd;
-    block b;
-    MDB_val hk;
-
-    o_txs = m_txs;
-    mdb_set_compare(txn, o_txs, compare_hash32);
-    lmdb_db_open(txn, "txr", MDB_INTEGERKEY | MDB_CREATE, m_txs, "Failed to open db handle for txr");
-
-    txn.commit();
-
-    MDB_cursor *c_blocks, *c_txs, *c_props, *c_cur;
-    i = 0;
-    z = m_height;
-
-    hk.mv_size = sizeof(crypto::hash);
-    set_batch_transactions(true);
-    batch_start(1000);
-    txn.m_txn = m_write_txn->m_txn;
-    m_height = 0;
-
-    while(1) {
-      if (!(i % 1000)) {
-        if (i) {
-          LOGIF(el::Level::Info) {
-            std::cout << i << " / " << z << "  \r" << std::flush;
-          }
-          MDB_val_set(pk, "txblk");
-          MDB_val_set(pv, m_height);
-          result = mdb_cursor_put(c_props, &pk, &pv, 0);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to update txblk property: ", result).c_str()));
-          txn.commit();
-          result = mdb_txn_begin(m_env, NULL, 0, txn);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-          m_write_txn->m_txn = txn.m_txn;
-          m_write_batch_txn->m_txn = txn.m_txn;
-          memset(&m_wcursors, 0, sizeof(m_wcursors));
-        }
-        result = mdb_cursor_open(txn, m_blocks, &c_blocks);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for blocks: ", result).c_str()));
-        result = mdb_cursor_open(txn, m_properties, &c_props);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for properties: ", result).c_str()));
-        result = mdb_cursor_open(txn, o_txs, &c_txs);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to open a cursor for txs: ", result).c_str()));
-        if (!i) {
-          MDB_stat ms;
-          result = mdb_stat(txn, m_txs, &ms);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to query txs table: ", result).c_str()));
-          i = ms.ms_entries;
-          if (i) {
-            MDB_val_set(pk, "txblk");
-            result = mdb_cursor_get(c_props, &pk, &k, MDB_SET);
-            if (result)
-              throw0(DB_ERROR(lmdb_error("Failed to get a record from properties: ", result).c_str()));
-            m_height = *(uint64_t *)k.mv_data;
-          }
-        }
-        if (i) {
-          result = mdb_cursor_get(c_blocks, &k, &v, MDB_SET);
-          if (result)
-            throw0(DB_ERROR(lmdb_error("Failed to get a record from blocks: ", result).c_str()));
-        }
-      }
-      result = mdb_cursor_get(c_blocks, &k, &v, MDB_NEXT);
-      if (result == MDB_NOTFOUND) {
-        MDB_val_set(pk, "txblk");
-        result = mdb_cursor_get(c_props, &pk, &v, MDB_SET);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to get a record from props: ", result).c_str()));
-        result = mdb_cursor_del(c_props, 0);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to delete a record from props: ", result).c_str()));
-        batch_stop();
-        break;
-      } else if (result)
-        throw0(DB_ERROR(lmdb_error("Failed to get a record from blocks: ", result).c_str()));
-
-      bd = {reinterpret_cast<char*>(v.mv_data), v.mv_size};
-      if (!parse_and_validate_block_from_blob(bd, b))
-        throw0(DB_ERROR("Failed to parse block from blob retrieved from the db"));
-
-      add_transaction(null_hash, b.miner_tx);
-      for (unsigned int j = 0; j<b.tx_hashes.size(); j++) {
-        transaction tx;
-        hk.mv_data = &b.tx_hashes[j];
-        result = mdb_cursor_get(c_txs, &hk, &v, MDB_SET);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to get record from txs: ", result).c_str()));
-        bd = {reinterpret_cast<char*>(v.mv_data), v.mv_size};
-        if (!parse_and_validate_tx_from_blob(bd, tx))
-          throw0(DB_ERROR("Failed to parse tx from blob retrieved from the db"));
-        add_transaction(null_hash, tx, &b.tx_hashes[j]);
-        result = mdb_cursor_del(c_txs, 0);
-        if (result)
-          throw0(DB_ERROR(lmdb_error("Failed to get record from txs: ", result).c_str()));
-      }
-      i++;
-      m_height = i;
-    }
-    result = mdb_txn_begin(m_env, NULL, 0, txn);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-    result = mdb_drop(txn, o_txs, 1);
-    if (result)
-      throw0(DB_ERROR(lmdb_error("Failed to delete txs from the db: ", result).c_str()));
-
-    RENAME_DB("txr");
-
-    mdb_dbi_close(m_env, m_txs);
-
-    lmdb_db_open(txn, "txs", MDB_INTEGERKEY, m_txs, "Failed to open db handle for txs");
-
-    txn.commit();
-  } while(0);
-
-  uint32_t version = 1;
-  v.mv_data = (void *)&version;
-  v.mv_size = sizeof(version);
-  MDB_val_str(vk, "version");
-  result = mdb_txn_begin(m_env, NULL, 0, txn);
-  if (result)
-    throw0(DB_ERROR(lmdb_error("Failed to create a transaction for the db: ", result).c_str()));
-  result = mdb_put(txn, m_properties, &vk, &v, 0);
-  if (result)
-    throw0(DB_ERROR(lmdb_error("Failed to update version for the db: ", result).c_str()));
-  txn.commit();
-}
-
 void BlockchainLMDB::migrate_1_2()
 {
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
@@ -4686,14 +4627,135 @@ void BlockchainLMDB::migrate_2_3()
   txn.commit();
 }
 
+// The prunable parts of transactions become one entry for each block, and their hashes go: they are worked out again when the
+// prunable parts themselves are removed.
+void BlockchainLMDB::migrate_3_4()
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+
+  MGINFO_YELLOW("Migrating blockchain from DB version 3 to 4 - this may take a while:");
+
+  const uint64_t blockchain_height = height();
+  // Blocks that are done have lost their entries in the old table, so this goes on where it was interrupted
+  const auto get_first_tx_id = [&](uint64_t h) {
+    const block b = get_block_from_height(h);
+    uint64_t tx_id;
+    if (!tx_exists(get_transaction_hash(b.miner_tx), tx_id))
+      throw0(DB_ERROR(("The miner transaction of block " + std::to_string(h) + " is not in the database").c_str()));
+    return tx_id;
+  };
+  uint64_t h = blockchain_height, tx_id = get_tx_count();
+  {
+    TXN_PREFIX_RDONLY();
+    MDB_cursor *cursor;
+    if (const int result = mdb_cursor_open(m_txn, m_txs_prunable, &cursor))
+      throw0(DB_ERROR(lmdb_error("Failed to open a cursor for txs_prunable: ", result).c_str()));
+    MDB_val k, v;
+    const int result = mdb_cursor_get(cursor, &k, &v, MDB_FIRST);
+    if (!result)
+      memcpy(&tx_id, k.mv_data, sizeof(tx_id));
+    mdb_cursor_close(cursor);
+    if (result && result != MDB_NOTFOUND)
+      throw0(DB_ERROR(lmdb_error("Failed to read txs_prunable: ", result).c_str()));
+    if (!result)
+    {
+      uint64_t low = 0;
+      while (low < h)
+      {
+        const uint64_t middle = low + (h - low) / 2;
+        if (get_first_tx_id(middle) < tx_id)
+          low = middle + 1;
+        else
+          h = middle;
+      }
+      if (h == blockchain_height || get_first_tx_id(h) != tx_id)
+        throw0(DB_ERROR("The prunable parts of transactions do not begin with a block"));
+    }
+    TXN_POSTFIX_RDONLY();
+  }
+
+  const size_t max_batch_bytes = 32 * 1024 * 1024;
+  while (h < blockchain_height)
+  {
+    if (need_resize(4 * max_batch_bytes))
+      do_resize(8 * max_batch_bytes);
+    LOGIF(el::Level::Info) {
+      std::cout << h << " / " << blockchain_height << "  \r" << std::flush;
+    }
+    block_txn_start(false);
+    try
+    {
+      mdb_txn_cursors *m_cursors = &m_wcursors;
+      CURSOR(block_proofs)
+      MDB_cursor *old_proofs, *old_hashes;
+      int result;
+      if ((result = mdb_cursor_open(*m_write_txn, m_txs_prunable, &old_proofs)))
+        throw0(DB_ERROR(lmdb_error("Failed to open a cursor for txs_prunable: ", result).c_str()));
+      if ((result = mdb_cursor_open(*m_write_txn, m_txs_prunable_hash, &old_hashes)))
+        throw0(DB_ERROR(lmdb_error("Failed to open a cursor for txs_prunable_hash: ", result).c_str()));
+      size_t bytes = 0;
+      for (unsigned n = 0; n < 1000 && bytes < max_batch_bytes && h < blockchain_height; ++n, ++h)
+      {
+        const size_t count = 1 + get_block_from_height(h).tx_hashes.size();
+        m_new_proofs = new_proofs(h, tx_id);
+        m_new_proofs.hashes.assign(count, crypto::null_hash);
+        for (size_t i = 0; i < count; ++i, ++tx_id)
+        {
+          MDB_val_set(k, tx_id);
+          MDB_val v;
+          if ((result = mdb_cursor_get(old_proofs, &k, &v, MDB_SET)))
+            throw0(DB_ERROR(lmdb_error("Failed to get a record from txs_prunable: ", result).c_str()));
+          m_new_proofs.proofs.emplace_back((const char*)v.mv_data, v.mv_size);
+          bytes += v.mv_size;
+          if ((result = mdb_cursor_del(old_proofs, 0)))
+            throw0(DB_ERROR(lmdb_error("Failed to delete a record from txs_prunable: ", result).c_str()));
+          MDB_val_set(hash_k, tx_id);
+          result = mdb_cursor_get(old_hashes, &hash_k, NULL, MDB_SET);
+          if (!result)
+            result = mdb_cursor_del(old_hashes, 0);
+          if (result && result != MDB_NOTFOUND)
+            throw0(DB_ERROR(lmdb_error("Failed to delete a record from txs_prunable_hash: ", result).c_str()));
+        }
+        add_block_proofs(h);
+      }
+      block_txn_stop();
+    }
+    catch (...)
+    {
+      block_txn_abort();
+      throw;
+    }
+  }
+
+  block_txn_start(false);
+  try
+  {
+    if (const int result = mdb_drop(*m_write_txn, m_txs_prunable, 1))
+      throw0(DB_ERROR(lmdb_error("Failed to delete txs_prunable from the db: ", result).c_str()));
+    if (const int result = mdb_drop(*m_write_txn, m_txs_prunable_hash, 1))
+      throw0(DB_ERROR(lmdb_error("Failed to delete txs_prunable_hash from the db: ", result).c_str()));
+    uint32_t version = 4;
+    MDB_val_set(v, version);
+    MDB_val_str(vk, "version");
+    if (const int result = mdb_put(*m_write_txn, m_properties, &vk, &v, 0))
+      throw0(DB_ERROR(lmdb_error("Failed to update version for the db: ", result).c_str()));
+    block_txn_stop();
+  }
+  catch (...)
+  {
+    block_txn_abort();
+    throw;
+  }
+}
+
 void BlockchainLMDB::migrate(const uint32_t oldversion)
 {
-  if (oldversion < 1)
-    migrate_0_1();
   if (oldversion < 2)
     migrate_1_2();
   if (oldversion < 3)
     migrate_2_3();
+  if (oldversion < 4)
+    migrate_3_4();
 }
 
 }  // namespace cryptonote

@@ -42,6 +42,7 @@ using namespace epee;
 #include "common/updates.h"
 #include "common/download.h"
 #include "common/util.h"
+#include "common/pruning.h"
 #include "common/perf_timer.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_basic/account.h"
@@ -454,16 +455,6 @@ namespace cryptonote
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
-  class pruned_transaction {
-    transaction& tx;
-  public:
-    pruned_transaction(transaction& tx) : tx(tx) {}
-    BEGIN_SERIALIZE_OBJECT()
-      bool r = tx.serialize_base(ar);
-      if (!r) return false;
-    END_SERIALIZE()
-  };
-  //------------------------------------------------------------------------------------------------------------------------------
   bool core_rpc_server::on_get_blocks(const COMMAND_RPC_GET_BLOCKS_FAST::request& req, COMMAND_RPC_GET_BLOCKS_FAST::response& res, const connection_context *ctx)
   {
     PERF_TIMER(on_get_blocks);
@@ -613,12 +604,17 @@ namespace cryptonote
       res.blocks.back().block = block_to_blob(blk);
       try
       {
-        // (a pruned node does not have all of them)
+        // (if this node has deleted the proofs of the block's transactions, they come without them, and with their hashes)
+        block_complete_entry &entry = res.blocks.back();
         for (const crypto::hash &tx_hash: blk.tx_hashes)
         {
-          blobdata tx_blob;
-          if (db.get_tx_blob(tx_hash, tx_blob))
-            res.blocks.back().txs.push_back(std::move(tx_blob));
+          entry.txs.emplace_back();
+          if (!entry.proofs.empty() || !db.get_tx_blob(tx_hash, entry.txs.back()))
+          {
+            CHECK_AND_ASSERT_THROW_MES(entry.proofs.size() + 1 == entry.txs.size(), "transaction " << tx_hash << " is missing");
+            entry.proofs.emplace_back();
+            CHECK_AND_ASSERT_THROW_MES(db.get_pruned_tx_blob(tx_hash, entry.txs.back()) && db.get_prunable_tx_hash(tx_hash, entry.proofs.back()), "transaction " << tx_hash << " is missing");
+          }
         }
       }
       catch (...)
@@ -758,7 +754,7 @@ namespace cryptonote
       vh.push_back(*reinterpret_cast<const crypto::hash*>(b.data()));
     }
     std::vector<crypto::hash> missed_txs;
-    std::vector<transaction> txs;
+    std::vector<split_transaction> txs;
     struct chain_details
     {
       uint64_t block_height;
@@ -773,16 +769,16 @@ namespace cryptonote
       // Everything is looked up at once: a transaction can go from the pool into a block in between, or a block can
       // leave the chain, and its transactions go back
       const core::state_lock lock(m_core);
-      bool r = m_core.get_transactions(vh, txs, missed_txs);
+      bool r = m_core.get_blockchain_storage().get_split_transactions(vh, txs, missed_txs);
       if(!r)
       {
         res.status = "Failed";
         return true;
       }
       const uint64_t chain_height = m_core.get_current_blockchain_height();
-      for (const transaction &tx: txs)
+      for (const split_transaction &tx: txs)
       {
-        const crypto::hash tx_hash = get_transaction_hash(tx);
+        const crypto::hash tx_hash = tx.id;
         chain_details &details = per_tx_chain_details[tx_hash];
         details.block_height = m_core.get_blockchain_storage().get_db().get_tx_block_height(tx_hash);
         details.confirmations = chain_height - details.block_height;
@@ -807,7 +803,7 @@ namespace cryptonote
       if(have_pool_txs)
       {
         // sort to match original request
-        std::vector<transaction> sorted_txs;
+        std::vector<split_transaction> sorted_txs;
         const std::unordered_set<crypto::hash> missed_set(missed_txs.begin(), missed_txs.end());
         std::unordered_map<crypto::hash, const tx_memory_pool::tx_details*> pool_tx_map;
         pool_tx_map.reserve(pool_txs.size());
@@ -826,7 +822,7 @@ namespace cryptonote
               return true;
             }
             // core returns the ones it finds in the right order
-            if (get_transaction_hash(txs[txs_processed]) != h)
+            if (txs[txs_processed].id != h)
             {
               res.status = "Failed: tx hash mismatch";
               return true;
@@ -837,13 +833,12 @@ namespace cryptonote
           else if ((i = pool_tx_map.find(h)) != pool_tx_map.end())
           {
             const tx_memory_pool::tx_details &td = *i->second;
-            cryptonote::transaction pool_tx;
-            if (!parse_and_validate_tx_from_blob(td.tx_blob, pool_tx))
+            split_transaction pool_tx;
+            if (!split_transaction_blob(h, td.tx_blob, pool_tx))
             {
               res.status = "Failed to parse pool transaction";
               return true;
             }
-            pool_tx.set_hash(h);
             sorted_txs.push_back(std::move(pool_tx));
             pool_tx_hashes.insert(h);
             per_tx_pool_tx_details.insert(std::make_pair(h, td));
@@ -854,7 +849,7 @@ namespace cryptonote
             missed_txs.push_back(h);
           }
         }
-        txs = sorted_txs;
+        txs = std::move(sorted_txs);
       }
       LOG_PRINT_L2("Found " << found_in_pool << "/" << vh.size() << " transactions in the pool");
     }
@@ -878,13 +873,30 @@ namespace cryptonote
       }
 
       crypto::hash tx_hash = *vhi++;
-      CHECK_AND_ASSERT_MES(tx_hash == get_transaction_hash(tx), false, "mismatched tx hash");
+      CHECK_AND_ASSERT_MES(tx_hash == tx.id, false, "mismatched tx hash");
       e.tx_hash = *txhi++;
-      pruned_transaction pruned_tx{tx};
-      blobdata blob = req.prune ? t_serializable_object_to_blob(pruned_tx) : t_serializable_object_to_blob(tx);
-      e.as_hex = string_tools::buff_to_hex_nodelimer(blob);
+      if (tx.proofs_hash != crypto::null_hash)
+        e.prunable_hash = string_tools::pod_to_hex(tx.proofs_hash);
+      // (without the hash of its signatures nobody could tell whether a transaction of version 1 is the one asked for)
+      const bool prune = !tx.whole || (req.prune && tx.proofs_hash != crypto::null_hash);
+      if (prune || req.split)
+      {
+        e.pruned_as_hex = string_tools::buff_to_hex_nodelimer(tx.base);
+        if (!prune)
+          e.prunable_as_hex = string_tools::buff_to_hex_nodelimer(tx.proofs);
+      }
+      else
+        e.as_hex = string_tools::buff_to_hex_nodelimer(tx.base + tx.proofs);
       if (req.decode_as_json)
-        e.as_json = req.prune ? obj_to_json_str(pruned_tx) : obj_to_json_str(tx);
+      {
+        transaction decoded;
+        if (!(prune ? parse_and_validate_tx_base_from_blob(tx.base, decoded) : parse_and_validate_tx_from_blob(tx.base + tx.proofs, decoded)))
+        {
+          res.status = "Failed to parse the transaction";
+          return true;
+        }
+        e.as_json = obj_to_json_str(decoded);
+      }
       e.in_pool = pool_tx_hashes.find(tx_hash) != pool_tx_hashes.end();
       if (e.in_pool)
       {
@@ -2456,7 +2468,8 @@ namespace cryptonote
     const Blockchain &bc = m_core.get_blockchain_storage();
     res = {};
     // (not for everyone to know: whoever finds the nodes that validate can try to keep them from it)
-    if (!(m_restricted && ctx))
+    res.restricted = m_restricted && ctx;
+    if (!res.restricted)
     {
       res.own_validator_keys = m_core.get_pos_validator().key_count();
       res.own_validator_keys_ready = m_core.get_pos_validator().ready_key_count();
@@ -2468,6 +2481,16 @@ namespace cryptonote
     crypto::hash head = crypto::null_hash, final_root = crypto::null_hash;
     // (while blocks are added, the state is ahead of what others see of the database)
     const core::state_lock lock(m_core);
+    if (!res.restricted)
+    {
+      // (this tells the node apart from others, as a hidden service too)
+      CORE_SYNC_DATA kept = {};
+      bc.get_kept_data(kept);
+      res.signatures_height = kept.signatures_height;
+      res.proofs_height = kept.proofs_height;
+      res.pruning_stripe = tools::get_pruning_stripe(kept.pruning_seed);
+    }
+    res.before_trusted_block = bc.is_before_trusted_block();
     bc.with_pos([&](const pos_chain &p) {
       const pos::config &c = p.config();
       res.enabled = p.enabled();

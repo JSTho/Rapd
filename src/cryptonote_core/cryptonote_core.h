@@ -190,11 +190,47 @@ namespace cryptonote
      bool handle_incoming_block(const blobdata& block_blob, block_verification_context& bvc, bool update_miner_blocktemplate = true);
 
      /**
+      * @brief handles a block that the trusted block vouches for, see Blockchain::vouches_for()
+      *
+      * It comes with all its transactions, and it can lack its signatures and their proofs. None of them goes through the pool.
+      *
+      * @param entry the block
+      * @param bvc metadata about the block's validity
+      *
+      * @return false if an error of this node has kept it from being handled
+      */
+     bool handle_vouched_block(const block_complete_entry &entry, block_verification_context &bvc);
+
+     // Blockchain's functions of these names
+     void get_kept_data(CORE_SYNC_DATA &data) const { m_blockchain_storage.get_kept_data(data); }
+     uint32_t get_pruning_seed() const { return m_blockchain_storage.get_pruning_seed(); }
+     uint64_t get_vouched_height() const { return m_blockchain_storage.get_vouched_height(); }
+     bool vouches_for(const block &b, const crypto::hash &id) const { return m_blockchain_storage.vouches_for(b, id); }
+     crypto::hash get_trusted_block() const { return m_blockchain_storage.get_trusted_block(); }
+
+     /**
+      * @copydoc Blockchain::get_known_vote_paths
+      */
+     const pos::known_paths &get_known_vote_paths() const { return m_blockchain_storage.get_known_vote_paths(); }
+
+     /**
+      * @copydoc Blockchain::fill_in_pos_votes
+      *
+      * @note see Blockchain::fill_in_pos_votes
+      */
+     bool fill_in_pos_votes(block &b, std::vector<uint64_t> &not_here) const { return m_blockchain_storage.fill_in_pos_votes(b, not_here); }
+     bool is_before_trusted_block() const { return m_blockchain_storage.is_before_trusted_block(); }
+     bool wants_history_proof() const { return m_blockchain_storage.wants_history_proof(); }
+     bool take_history_proof(const history_proof &p, std::string &err) { return m_blockchain_storage.take_history_proof(p, err); }
+     bool get_history_proof(const crypto::hash &id, history_proof &p) { return m_blockchain_storage.get_history_proof(id, p); }
+     size_t settle_block_ids(uint64_t first, const std::vector<crypto::hash> &ids, bool &other_chain) { return m_blockchain_storage.settle_block_ids(first, ids, other_chain); }
+
+     /**
       * @copydoc Blockchain::prepare_handle_incoming_blocks
       *
       * @note see Blockchain::prepare_handle_incoming_blocks
       */
-     bool prepare_handle_incoming_blocks(const std::vector<block_complete_entry>  &blocks);
+     bool prepare_handle_incoming_blocks(const std::vector<block_complete_entry>  &blocks, bool vouched = false);
 
      /**
       * @copydoc Blockchain::cleanup_handle_incoming_blocks
@@ -318,7 +354,7 @@ namespace cryptonote
       *
       * @note see Blockchain::pos_top_is_recent
       */
-     bool pos_top_is_recent() const { return m_blockchain_storage.pos_top_is_recent(); }
+     bool pos_top_is_recent(uint64_t slots = 2) const { return m_blockchain_storage.pos_top_is_recent(slots); }
 
      /**
       * @copydoc Blockchain::pos_seconds_per_slot
@@ -671,6 +707,14 @@ namespace cryptonote
       * @return true if it has, unless a user of this node has sent it and the public network does not have it yet
       */
      bool have_broadcasted_tx(const crypto::hash &id) const;
+
+     /**
+      * @brief looks for the transactions that nodes call by a name, see get_tx_name()
+      *
+      * @return the ids of those on the chain and in the pool. One in the pool that a user of this node has sent, and that the
+      * public network does not have yet, is not among them: otherwise a peer could find out that it is here
+      */
+     std::vector<crypto::hash> find_transactions(uint64_t name) const;
 
      /**
       * @copydoc Blockchain::get_short_chain_history
@@ -1198,6 +1242,13 @@ namespace cryptonote
       */
      bool pos_idle();
 
+     /**
+      * @brief does a part of the regular work on old blocks, see Blockchain::clean_up_old_blocks()
+      *
+      * @return true
+      */
+     bool clean_up_old_blocks();
+
      BlockchainAndPool m_bap; //! Contains owned instances of Blockchain and tx_memory_pool
      tx_memory_pool& m_mempool; //!< ref to transaction pool instance in m_bap
      Blockchain& m_blockchain_storage; //!< ref to Blockchain instance in m_bap
@@ -1224,6 +1275,7 @@ namespace cryptonote
      epee::math_helper::once_a_time_seconds<60*60*12, true> m_check_updates_interval; //!< interval for checking for new versions
      epee::math_helper::once_a_time_seconds<60*10, true> m_check_disk_space_interval; //!< interval for checking for disk space
      epee::math_helper::once_a_time_seconds<1, false> m_pos_idle_interval; //!< interval for the proof of stake's regular work
+     epee::math_helper::once_a_time_seconds<1, false> m_clean_up_interval; //!< interval for the work on old blocks
      uint64_t m_pos_pool_relay_epoch; //!< the epoch in which the waiting exits and proofs of offences were last sent out
 
      const std::unique_ptr<pos_validator> m_pos_validator; //!< the duties of the validators whose keys this node holds; always there, because stop() can come while init() runs

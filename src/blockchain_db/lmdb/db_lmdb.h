@@ -51,8 +51,7 @@ typedef struct mdb_txn_cursors
 
   MDB_cursor *m_txc_txs;
   MDB_cursor *m_txc_txs_pruned;
-  MDB_cursor *m_txc_txs_prunable;
-  MDB_cursor *m_txc_txs_prunable_hash;
+  MDB_cursor *m_txc_block_proofs;
   MDB_cursor *m_txc_tx_indices;
   MDB_cursor *m_txc_tx_outputs;
 
@@ -62,6 +61,9 @@ typedef struct mdb_txn_cursors
   MDB_cursor *m_txc_txpool_blob;
 
   MDB_cursor *m_txc_hf_versions;
+
+  MDB_cursor *m_txc_pos_signatures;
+  MDB_cursor *m_txc_pos_nodes;
 } mdb_txn_cursors;
 
 #define m_cur_blocks	m_cursors->m_txc_blocks
@@ -71,14 +73,15 @@ typedef struct mdb_txn_cursors
 #define m_cur_output_amounts	m_cursors->m_txc_output_amounts
 #define m_cur_txs	m_cursors->m_txc_txs
 #define m_cur_txs_pruned	m_cursors->m_txc_txs_pruned
-#define m_cur_txs_prunable	m_cursors->m_txc_txs_prunable
-#define m_cur_txs_prunable_hash	m_cursors->m_txc_txs_prunable_hash
+#define m_cur_block_proofs	m_cursors->m_txc_block_proofs
 #define m_cur_tx_indices	m_cursors->m_txc_tx_indices
 #define m_cur_tx_outputs	m_cursors->m_txc_tx_outputs
 #define m_cur_spent_keys	m_cursors->m_txc_spent_keys
 #define m_cur_txpool_meta	m_cursors->m_txc_txpool_meta
 #define m_cur_txpool_blob	m_cursors->m_txc_txpool_blob
 #define m_cur_hf_versions	m_cursors->m_txc_hf_versions
+#define m_cur_pos_signatures	m_cursors->m_txc_pos_signatures
+#define m_cur_pos_nodes	m_cursors->m_txc_pos_nodes
 
 typedef struct mdb_rflags
 {
@@ -90,14 +93,15 @@ typedef struct mdb_rflags
   bool m_rf_output_amounts;
   bool m_rf_txs;
   bool m_rf_txs_pruned;
-  bool m_rf_txs_prunable;
-  bool m_rf_txs_prunable_hash;
+  bool m_rf_block_proofs;
   bool m_rf_tx_indices;
   bool m_rf_tx_outputs;
   bool m_rf_spent_keys;
   bool m_rf_txpool_meta;
   bool m_rf_txpool_blob;
   bool m_rf_hf_versions;
+  bool m_rf_pos_signatures;
+  bool m_rf_pos_nodes;
 } mdb_rflags;
 
 typedef struct mdb_threadinfo
@@ -197,6 +201,14 @@ public:
   cryptonote::blobdata get_block_blob(const crypto::hash& h) const override;
 
   cryptonote::blobdata get_block_blob_from_height(const uint64_t& height) const override;
+  cryptonote::blobdata get_bare_block_blob_from_height(const uint64_t& height) const override;
+
+  uint64_t get_pos_signatures_height() const override;
+  bool remove_pos_signatures(uint64_t height, uint64_t tree, size_t max_count) override;
+
+  void get_pruning_state(uint32_t &seed, uint64_t &height) const override;
+  void set_pruning_state(uint32_t seed, uint64_t height) override;
+  uint64_t prune_proofs(uint64_t from, uint64_t to, size_t max_count, const std::function<bool(uint64_t)> &keep) override;
 
   std::vector<uint64_t> get_block_cumulative_rct_outputs(const std::vector<uint64_t> &heights) const override;
 
@@ -289,6 +301,7 @@ public:
                             , const difficulty_type& cumulative_difficulty
                             , const uint64_t& coins_generated
                             , const std::vector<transaction>& txs
+                            , const pos::block_signers *signers = NULL
                             ) override;
 
   void set_batch_transactions(bool batch_transactions) override;
@@ -339,11 +352,12 @@ private:
                 , const uint64_t& coins_generated
                 , uint64_t num_rct_outs
                 , const crypto::hash& block_hash
+                , const pos::block_signers *signers
                 ) override;
 
   void remove_block() override;
 
-  uint64_t add_transaction_data(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash& tx_hash, const crypto::hash& tx_prunable_hash) override;
+  uint64_t add_transaction_data(const crypto::hash& blk_hash, const transaction& tx, const crypto::hash& tx_hash) override;
 
   void remove_transaction_data(const crypto::hash& tx_hash, const transaction& tx) override;
 
@@ -359,6 +373,15 @@ private:
       ) override;
 
   void remove_tx_outputs(const uint64_t tx_id, const transaction& tx);
+
+  // writes the proofs that add_transaction_data() has collected, as the record of the block at this height
+  void add_block_proofs(uint64_t height);
+  // and the signatures of a block
+  void add_pos_signatures(uint64_t height, const block &blk, const blobdata &blob, const blobdata &bare_blob, const pos::block_signers *signers);
+  // adds the signatures to the blob of a block without them, if they are here
+  void append_pos_signatures(MDB_cursor *signatures, MDB_cursor *nodes, uint64_t height, blobdata &blob) const;
+  uint64_t get_number_property(const char *name) const;
+  void set_number_property(const char *name, uint64_t value);
 
   void remove_output(const uint64_t amount, const uint64_t& out_index);
 
@@ -385,14 +408,14 @@ private:
   // migrate from older DB version to current
   void migrate(const uint32_t oldversion);
 
-  // migrate from DB version 0 to 1
-  void migrate_0_1();
-
   // migrate from DB version 1 to 2
   void migrate_1_2();
 
   // migrate from DB version 2 to 3
   void migrate_2_3();
+
+  // migrate from DB version 3 to 4
+  void migrate_3_4();
 
   void cleanup_batch();
 
@@ -405,8 +428,9 @@ private:
 
   MDB_dbi m_txs;
   MDB_dbi m_txs_pruned;
-  MDB_dbi m_txs_prunable;
+  MDB_dbi m_txs_prunable;       // these two are there only while a database of an older version is converted
   MDB_dbi m_txs_prunable_hash;
+  MDB_dbi m_block_proofs;
   MDB_dbi m_tx_indices;
   MDB_dbi m_tx_outputs;
 
@@ -422,6 +446,20 @@ private:
   MDB_dbi m_hf_versions;
 
   MDB_dbi m_properties;
+
+  MDB_dbi m_pos_signatures;
+  MDB_dbi m_pos_nodes;
+
+  // The signatures and proofs of the transactions of the block that is being added, see add_block_proofs()
+  struct new_proofs
+  {
+    uint64_t height;
+    uint64_t first_tx_id;
+    bool pruned;                          // some of them are not here
+    std::vector<blobdata> proofs;
+    std::vector<crypto::hash> hashes;     // of those that are not here (null_hash: it is)
+    new_proofs(uint64_t h = ~(uint64_t)0, uint64_t id = 0): height(h), first_tx_id(id), pruned(false) {}
+  } m_new_proofs;
 
   mutable uint64_t m_cum_size;	// used in batch size estimation
   mutable unsigned int m_cum_count;

@@ -45,6 +45,8 @@
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "pos/pos_state.h"
 #include "pos/fork_choice.h"
+#include "pos/known_paths.h"
+#include "pos/signature_pack.h"
 #include "pos/validator_keys.h"
 
 // The validator proof of stake as the block chain sees it.
@@ -84,8 +86,10 @@ namespace cryptonote
       ok,
       orphan,           // the parent is no block that is known here
       future,           // the block's slot has not started: not looked at, and held against nobody
-      bad_signature,    // not signed by the proposer that it names. The block id does not cover
-                        // the signature, so this says nothing about the block with this id
+      bad_signature,    // not signed by the proposer that it names, or not with the signatures in its body
+                        // that the id stands for. The block id does not cover them, so this says
+                        // nothing about the block with this id
+      no_signatures,    // an old block without its signatures, which nobody has vouched for
       before_final,     // signed by the validator of its slot, but it does not build on the final
                         // checkpoint: it can never be taken here. An honest node can still have it,
                         // one that was cut off with it: held against nobody
@@ -195,11 +199,13 @@ namespace cryptonote
     // Whether it builds on the final checkpoint is looked at last, see block_result::before_final.
     // (prepare_block() does the same first; it does not check a signature again that has just been
     // checked here.)
-    block_result check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err);
+    // `vouched`: a block that is trusted says that the one with this id is on its chain (trusted_history.h). It may
+    // come without its signatures then. (If it has them, they have to hold as those of any other block.)
+    block_result check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err, bool vouched = false);
     // Checks a new block as far as that needs none of its transactions: its place in time, its
     // proposer's signature and everything of its proof of stake part, by working out the
     // validators' state after it. On ok the result is kept until accept_block() or discard_block().
-    block_result prepare_block(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err);
+    block_result prepare_block(const block &b, const crypto::hash &id, uint64_t now_ms, std::string &err, bool vouched = false);
     void discard_block(const crypto::hash &id);
     // Takes a prepared block into the fork choice, with the votes and proofs that it carries.
     bool accept_block(const block &b, const crypto::hash &id, std::string &err);
@@ -249,6 +255,10 @@ namespace cryptonote
     // there, and that have not been handed out yet: to be passed on to other nodes, like a vote
     // that add_attestation() accepts.
     void take_late_votes(std::vector<pos::single_attestation> &votes);
+    // The votes of a new block that has come without their signatures (see block_to_blob_without_vote_signatures()): puts
+    // in those that are here. `not_here` receives the numbers of the votes that this node has not had itself, also those
+    // whose signatures have come with the block. False if no block can have so many votes.
+    bool fill_in_votes(pos::block_body &body, std::vector<uint64_t> &not_here) const;
     // what waits to be put into a block
     void get_pool(std::vector<pos::attestation> &attestations, std::vector<pos::signed_voluntary_exit> &exits, std::vector<pos::proposer_slashing> &proposer_slashings, std::vector<pos::attester_slashing> &attester_slashings) const;
 
@@ -286,18 +296,26 @@ namespace cryptonote
     // The state after a block of the fork choice, moved on to a slot at or after the block's.
     std::shared_ptr<const pos::state> get_state_at_slot(const crypto::hash &block, uint64_t slot, std::string &err) const;
     // What the validator drawn for `slot` on top of `parent` puts into its block, apart from the
-    // transactions: its RANDAO part, the announcements of keys that the chain does not have (its
-    // own first, if the chain does not know what it signs the block with), the votes, exits and
-    // proofs of the pools that the state still takes, and the given deposits (those of the block's
-    // transactions). Also gives the state root that the block has to name and what its miner
-    // transaction has to pay. `keys`: those that the validator signs with in the slot's period.
+    // transactions: its number, and as the body its RANDAO part, the announcements of keys that the
+    // chain does not have (its own first, if the chain does not know what it signs the block with),
+    // the votes, exits and proofs of the pools that the state still takes, and the given deposits
+    // (those of the block's transactions). Then the hash of the signatures in the body, the state root
+    // and, in the first block of an epoch, the hash of all earlier blocks. Also gives what the block's
+    // miner transaction has to pay. `keys`: those that the validator signs with in the slot's period.
     bool make_block_body(const crypto::hash &parent, uint64_t slot, const pos::period_keys &keys, const std::vector<pos::deposit> &deposits,
-        uint64_t &proposer_index, pos::block_body &body, crypto::hash &state_root, block_meta &meta, std::string &err) const;
+        block &b, block_meta &meta, std::string &err) const;
     // The vote of a validator for a slot, as the chain looks from the head.
     bool make_attestation_data(uint64_t slot, pos::attestation_data &data, std::string &err) const;
     // The proposer's signature under a block, whose id is `id`. A validator must never sign two
     // different blocks for one slot: the caller has to make sure of that before it calls this.
     bool sign_block(const block &b, const crypto::hash &id, const pos::period_keys &keys, pos::hash_signature &signature) const;
+
+    // The paths of the last votes that came singly and whose signatures were checked. Unlike everything else here it can be
+    // asked for without the chain's lock.
+    const pos::known_paths &known_paths() const { return m_known_paths; }
+
+    // Who made the signatures in a block that the fork choice knows (the database stores them packed, pos::pack_signatures).
+    bool get_signers(const block &b, const crypto::hash &id, pos::block_signers &signers) const;
 
   private:
     // one validator's vote that was checked, and the root of its keys that it was checked with
@@ -387,7 +405,7 @@ namespace cryptonote
     void start(const std::vector<pos::deposit> &deposits, uint64_t now_ms);
     // `early`: the block's slot has not started, but clocks may differ by as much. `drawn`: the
     // state of the block's parent knows the validator of the slot, and it is the block's proposer.
-    block_result check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, bool &early, bool &drawn, std::string &err);
+    block_result check_proposer(const block &b, const crypto::hash &id, uint64_t now_ms, bool &early, bool &drawn, std::string &err, bool vouched);
     // The key of the validator that a block on top of `parent` names as its proposer, checked
     // before anything else of the block; null if there is no such validator. (Whether the slot is
     // that validator's is another question.)
@@ -484,6 +502,7 @@ namespace cryptonote
     work_limit m_doubtful_votes;
     work_limit m_doubtful_proofs;
     std::unordered_map<crypto::hash, pooled_votes> m_vote_pool;              // by the hash of the vote's text
+    pos::known_paths m_known_paths;
     std::map<uint64_t, pos::signed_voluntary_exit> m_exit_pool;              // by validator
     std::map<uint64_t, pos::proposer_slashing> m_proposer_slashing_pool;     // by validator
     std::map<uint64_t, pos::attester_slashing> m_attester_slashing_pool;     // by validator

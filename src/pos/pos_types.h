@@ -182,7 +182,8 @@ namespace pos
   };
 
   // The attestations of members of one slot's committee with the same data. Hash-based signatures do not add
-  // up as Ethereum's do: there is one for every bit that is set, in the order of the bits.
+  // up as Ethereum's do: there is one for every bit that is set, in the order of the bits. (Or none at all, in a
+  // block whose signatures are gone: see block_body.)
   struct attestation
   {
     bitlist aggregation_bits;
@@ -460,6 +461,33 @@ namespace pos
     END_SERIALIZE()
   };
 
+  // The ids of all blocks of a proof of stake chain up to some block, in one hash. The state keeps it, and the first
+  // block of every epoch names it: so whoever trusts a block can be shown the ids of all blocks before it, without the
+  // blocks themselves. That is how a new node goes through the old blocks, whose signatures nobody has any more
+  // (cryptonote_core/trusted_history.h). The ids are taken in groups, so that the proof is one hash for each group.
+  const uint64_t HISTORY_GROUP_BLOCKS = 1024;
+
+  struct block_history
+  {
+    uint64_t count;               // how many ids
+    crypto::hash groups;          // the hashes of the groups that are full, one after the other added to this
+    crypto::hash group;           // the ids of the group that is not, in the same way (null_hash: none)
+
+    block_history(): count(0), groups(crypto::null_hash), group(crypto::null_hash) {}
+    bool operator==(const block_history &o) const { return count == o.count && groups == o.groups && group == o.group; }
+    bool operator!=(const block_history &o) const { return !(*this == o); }
+
+    static crypto::hash add(const crypto::hash &sum, const crypto::hash &next);
+    void add(const crypto::hash &id);
+    crypto::hash root() const;
+
+    BEGIN_SERIALIZE_OBJECT()
+      VARINT_FIELD(count)
+      FIELD(groups)
+      FIELD(group)
+    END_SERIALIZE()
+  };
+
   // What the miner transaction of a block has to pay out: the state names all of it.
   struct block_payouts
   {
@@ -478,6 +506,166 @@ namespace pos
       return sum;
     }
   };
+
+  // How the parts of a block's body are written out without their signatures (block_body)
+  template <bool W, template <bool> class Archive>
+  bool serialize_unsigned(Archive<W> &ar, key_announcement &a)
+  {
+    ar.begin_object();
+    VARINT_FIELD_N("validator_index", a.validator_index)
+    VARINT_FIELD_N("period", a.period)
+    FIELD_N("votes", a.keys.votes)
+    FIELD_N("blocks", a.keys.blocks)
+    ar.end_object();
+    return ar.good();
+  }
+
+  template <bool W, template <bool> class Archive>
+  bool serialize_unsigned(Archive<W> &ar, proposer_slashing &s)
+  {
+    ar.begin_object();
+    FIELD_N("header_1", s.signed_header_1.message)
+    FIELD_N("header_2", s.signed_header_2.message)
+    ar.end_object();
+    return ar.good();
+  }
+
+  template <bool W, template <bool> class Archive>
+  bool serialize_unsigned(Archive<W> &ar, attester_slashing &s)
+  {
+    ar.begin_object();
+    VARINT_FIELD_N("validator_index", s.validator_index)
+    FIELD_N("vote_1", s.vote_1.data)
+    FIELD_N("vote_2", s.vote_2.data)
+    ar.end_object();
+    return ar.good();
+  }
+
+  template <bool W, template <bool> class Archive>
+  bool serialize_unsigned(Archive<W> &ar, attestation &a)
+  {
+    ar.begin_object();
+    FIELD_N("aggregation_bits", a.aggregation_bits)
+    FIELD_N("data", a.data)
+    ar.end_object();
+    return ar.good();
+  }
+
+  template <bool W, template <bool> class Archive>
+  bool serialize_unsigned(Archive<W> &ar, signed_voluntary_exit &e)
+  {
+    return ::do_serialize(ar, e.message) && ar.good();
+  }
+
+  template <template <bool> class Archive, typename T>
+  bool serialize_unsigned_list(Archive<false> &ar, std::vector<T> &list, size_t max_count)
+  {
+    size_t count;
+    ar.begin_array(count);
+    if (!ar.good())
+      return false;
+    list.clear();
+    // (as for the other containers: every entry takes at least a byte)
+    if (count > max_count || ar.remaining_bytes() < count)
+    {
+      ar.set_fail();
+      return false;
+    }
+    for (size_t i = 0; i < count; ++i)
+    {
+      if (i > 0)
+        ar.delimit_array();
+      list.emplace_back();
+      if (!serialize_unsigned(ar, list.back()))
+        return false;
+    }
+    ar.end_array();
+    return ar.good();
+  }
+
+  template <template <bool> class Archive, typename T>
+  bool serialize_unsigned_list(Archive<true> &ar, std::vector<T> &list, size_t max_count)
+  {
+    if (list.size() > max_count)
+    {
+      ar.set_fail();
+      return false;
+    }
+    ar.begin_array(list.size());
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+      if (i > 0)
+        ar.delimit_array();
+      if (!serialize_unsigned(ar, list[i]))
+        return false;
+    }
+    ar.end_array();
+    return ar.good();
+  }
+
+  // What belongs to the entries of a list whose length is known: nothing is written of the length.
+  template <bool W, template <bool> class Archive, typename T, typename F>
+  bool serialize_known_list(Archive<W> &ar, std::vector<T> &list, F f)
+  {
+    ar.begin_array();
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+      if (i > 0)
+        ar.delimit_array();
+      if (!f(list[i]))
+        return false;
+    }
+    ar.end_array();
+    return ar.good();
+  }
+
+  template <bool W, template <bool> class Archive>
+  bool serialize_part(Archive<W> &ar, hash_signature &s)
+  {
+    return ::do_serialize(ar, s) && ar.good();
+  }
+
+  // the signatures of the two messages of a proof, each with the announcement of its keys if that is there
+  template <bool W, template <bool> class Archive, typename T>
+  bool serialize_evidence(Archive<W> &ar, T &first, T &second)
+  {
+    ar.begin_object();
+    FIELD_N("signature_1", first.signature)
+    ar.tag("keys_1");
+    if (!::do_serialize_container(ar, first.keys, 1) || !ar.good())
+      return false;
+    FIELD_N("signature_2", second.signature)
+    ar.tag("keys_2");
+    if (!::do_serialize_container(ar, second.keys, 1) || !ar.good())
+      return false;
+    ar.end_object();
+    return ar.good();
+  }
+
+  template <template <bool> class Archive>
+  bool serialize_vote_signatures(Archive<false> &ar, attestation &a)
+  {
+    const uint64_t count = a.aggregation_bits.popcount();
+    a.signatures.clear();
+    if (ar.remaining_bytes() < count)
+    {
+      ar.set_fail();
+      return false;
+    }
+    a.signatures.resize(count);
+    return serialize_known_list(ar, a.signatures, [&ar](hash_signature &s) { return serialize_part(ar, s); });
+  }
+
+  template <template <bool> class Archive>
+  bool serialize_vote_signatures(Archive<true> &ar, attestation &a)
+  {
+    if (a.signatures.size() != a.aggregation_bits.popcount())
+    {
+      ar.set_fail();
+      return false;
+    }
+    return serialize_known_list(ar, a.signatures, [&ar](hash_signature &s) { return serialize_part(ar, s); });
+  }
 
   struct validator
   {
@@ -518,6 +706,12 @@ namespace pos
   };
 
   // The proof of stake part of a block (Ethereum: the beacon block body).
+  //
+  // Most of its bytes are signatures, and those are needed only until every node has checked them. So they do not
+  // stand in the body as it is written out, which is what the block's id covers: the id covers a hash of them
+  // (signatures_hash, block_header::pos_signatures_hash), and they follow at the end of the block (serialize_signatures).
+  // A block that has become final long ago is the same block without them. The signature of a deposit is an exception:
+  // what becomes of the deposit depends on whether it holds, and the deposit's transaction has it as well.
   struct block_body
   {
     // The public half of the one-time key that the block is signed with. Nobody but the proposer knows it before, and
@@ -532,16 +726,66 @@ namespace pos
 
     block_body() { memset(randao_reveal.data, 0, sizeof(randao_reveal.data)); }
 
+    // whether anything in it is signed by itself (votes, announcements, proofs, exits)
+    bool has_signed_parts() const
+    {
+      return !key_announcements.empty() || !proposer_slashings.empty() || !attester_slashings.empty() || !attestations.empty() || !voluntary_exits.empty();
+    }
+    // takes all signatures out (and the announcements of keys that come with proofs: they are needed for nothing else)
+    void drop_signatures();
+
+    // without the signatures
     BEGIN_SERIALIZE_OBJECT()
       FIELD(randao_reveal)
-      CONTAINER_FIELD_CAPPED(key_announcements, MAX_OPERATIONS_PER_BLOCK)
-      CONTAINER_FIELD_CAPPED(proposer_slashings, MAX_OPERATIONS_PER_BLOCK)
-      CONTAINER_FIELD_CAPPED(attester_slashings, MAX_OPERATIONS_PER_BLOCK)
-      CONTAINER_FIELD_CAPPED(attestations, MAX_OPERATIONS_PER_BLOCK)
+      ar.tag("key_announcements");
+      if (!serialize_unsigned_list(ar, key_announcements, MAX_OPERATIONS_PER_BLOCK))
+        return false;
+      ar.tag("proposer_slashings");
+      if (!serialize_unsigned_list(ar, proposer_slashings, MAX_OPERATIONS_PER_BLOCK))
+        return false;
+      ar.tag("attester_slashings");
+      if (!serialize_unsigned_list(ar, attester_slashings, MAX_OPERATIONS_PER_BLOCK))
+        return false;
+      ar.tag("attestations");
+      if (!serialize_unsigned_list(ar, attestations, MAX_OPERATIONS_PER_BLOCK))
+        return false;
       CONTAINER_FIELD_CAPPED(deposits, MAX_DEPOSITS_PER_BLOCK)
-      CONTAINER_FIELD_CAPPED(voluntary_exits, MAX_OPERATIONS_PER_BLOCK)
+      ar.tag("voluntary_exits");
+      if (!serialize_unsigned_list(ar, voluntary_exits, MAX_OPERATIONS_PER_BLOCK))
+        return false;
     END_SERIALIZE()
   };
+
+  // The signatures of a body, in the order in which the body names what they sign. To read them the body itself has to be
+  // there: it says how many votes there are.
+  template <bool W, template <bool> class Archive>
+  bool serialize_signatures(Archive<W> &ar, block_body &body)
+  {
+    ar.begin_object();
+    ar.tag("key_announcements");
+    if (!serialize_known_list(ar, body.key_announcements, [&ar](key_announcement &a) { return serialize_part(ar, a.keys.signature); }))
+      return false;
+    ar.tag("proposer_slashings");
+    if (!serialize_known_list(ar, body.proposer_slashings, [&ar](proposer_slashing &s) { return serialize_evidence(ar, s.signed_header_1, s.signed_header_2); }))
+      return false;
+    ar.tag("attester_slashings");
+    if (!serialize_known_list(ar, body.attester_slashings, [&ar](attester_slashing &s) { return serialize_evidence(ar, s.vote_1, s.vote_2); }))
+      return false;
+    ar.tag("attestations");
+    if (!serialize_known_list(ar, body.attestations, [&ar](attestation &a) { return serialize_vote_signatures(ar, a); }))
+      return false;
+    ar.tag("voluntary_exits");
+    if (!serialize_known_list(ar, body.voluntary_exits, [&ar](signed_voluntary_exit &e) { return serialize_part(ar, e.signature); }))
+      return false;
+    ar.end_object();
+    return ar.good();
+  }
+
+  // the same as bytes, and back (into the body that they belong to)
+  bool signatures_to_blob(const block_body &body, std::string &blob);
+  bool signatures_from_blob(const std::string &blob, block_body &body);
+  // the hash of them that the block's id covers
+  crypto::hash signatures_hash(const block_body &body);
 
   // A block as the state transition sees it.
   struct block_info
@@ -551,6 +795,7 @@ namespace pos
     crypto::hash parent_root;
     crypto::hash root;            // the block id
     crypto::hash state_root;
+    std::vector<crypto::hash> history;      // block_history::root() before this block, if it is the first of an epoch
     const block_body *body;
     hash_signature signature;
 

@@ -281,7 +281,7 @@ boost::optional<std::string> NodeRPCProxy::get_transactions(const std::vector<cr
       req_t.txs_hashes.push_back(epee::string_tools::pod_to_hex(txids[n]));
     MDEBUG("asking for " << req_t.txs_hashes.size() << " transactions");
     req_t.decode_as_json = false;
-    req_t.prune = false; // Rapd's daemons do not send prunable hashes, and the full blob is needed to check the transaction hash
+    req_t.prune = true;
 
     bool r = false;
     {

@@ -96,46 +96,50 @@ namespace levin
       return outs;
     }
 
-    epee::levin::message_writer make_tx_message(std::vector<blobdata>&& txs, const bool pad)
+  } // anonymous
+
+  epee::levin::message_writer make_tx_message(std::vector<blobdata>&& txs, const bool pad)
+  {
+    NOTIFY_NEW_TRANSACTIONS::request request{};
+    request.txs = std::move(txs);
+
+    if (pad)
     {
-      NOTIFY_NEW_TRANSACTIONS::request request{};
-      request.txs = std::move(txs);
+      size_t bytes = 9 /* header */ + 4 /* 1 + 'txs' */ + tools::get_varint_data(request.txs.size()).size();
+      for(auto tx_blob_it = request.txs.begin(); tx_blob_it!=request.txs.end(); ++tx_blob_it)
+        bytes += tools::get_varint_data(tx_blob_it->size()).size() + tx_blob_it->size();
 
-      if (pad)
-      {
-        size_t bytes = 9 /* header */ + 4 /* 1 + 'txs' */ + tools::get_varint_data(request.txs.size()).size();
-        for(auto tx_blob_it = request.txs.begin(); tx_blob_it!=request.txs.end(); ++tx_blob_it)
-          bytes += tools::get_varint_data(tx_blob_it->size()).size() + tx_blob_it->size();
+      // stuff some dummy bytes in to stay safe from traffic volume analysis
+      static constexpr const size_t granularity = 1024;
+      size_t padding = granularity - bytes % granularity;
+      const size_t overhead = 2 /* 1 + '_' */ + tools::get_varint_data(padding).size();
+      if (overhead > padding)
+        padding = 0;
+      else
+        padding -= overhead;
+      request._ = std::string(padding, ' ');
 
-        // stuff some dummy bytes in to stay safe from traffic volume analysis
-        static constexpr const size_t granularity = 1024;
-        size_t padding = granularity - bytes % granularity;
-        const size_t overhead = 2 /* 1 + '_' */ + tools::get_varint_data(padding).size();
-        if (overhead > padding)
-          padding = 0;
-        else
-          padding -= overhead;
-        request._ = std::string(padding, ' ');
+      epee::byte_slice arg_buff;
+      epee::serialization::store_t_to_binary(request, arg_buff);
 
-        epee::byte_slice arg_buff;
-        epee::serialization::store_t_to_binary(request, arg_buff);
-
-        // we probably lowballed the payload size a bit, so added a bit too much. Fix this now.
-        size_t remove = arg_buff.size() % granularity;
-        if (remove > request._.size())
-          request._.clear();
-        else
-          request._.resize(request._.size() - remove);
-        // if the size of _ moved enough, we might lose byte in size encoding, we don't care
-      }
-
-      epee::levin::message_writer out;
-      if (!epee::serialization::store_t_to_binary(request, out.buffer))
-        throw std::runtime_error{"Failed to serialize to epee binary format"};
-
-      return out;
+      // we probably lowballed the payload size a bit, so added a bit too much. Fix this now.
+      size_t remove = arg_buff.size() % granularity;
+      if (remove > request._.size())
+        request._.clear();
+      else
+        request._.resize(request._.size() - remove);
+      // if the size of _ moved enough, we might lose byte in size encoding, we don't care
     }
 
+    epee::levin::message_writer out;
+    if (!epee::serialization::store_t_to_binary(request, out.buffer))
+      throw std::runtime_error{"Failed to serialize to epee binary format"};
+
+    return out;
+  }
+
+  namespace
+  {
     /* The current design uses `asio::strand`s. The documentation isn't as clear
        as it should be - a `strand` has an internal `mutex` and `bool`. The
        `mutex` synchronizes thread access and the `bool` is set when a thread is

@@ -39,6 +39,7 @@
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
 #include "crypto/hash-ops.h"
+#include "int-util.h"
 #include "ringct/rctOps.h"
 
 using namespace epee;
@@ -176,11 +177,11 @@ namespace cryptonote
     return true;
   }
   //---------------------------------------------------------------
-  bool parse_and_validate_tx_base_from_blob(const blobdata_ref& tx_blob, transaction& tx)
+  bool parse_and_validate_tx_base_from_blob(const blobdata_ref& tx_blob, transaction& tx, bool nothing_after)
   {
     TRY_ENTRY();
     binary_archive<false> ba{epee::strspan<std::uint8_t>(tx_blob)};
-    bool r = tx.serialize_base(ba);
+    bool r = tx.serialize_base(ba) && (!nothing_after || ba.eof());
     CHECK_AND_ASSERT_MES(r, false, "Failed to parse transaction from blob");
     CHECK_AND_ASSERT_MES(expand_transaction_1(tx, true), false, "Failed to expand transaction data");
     CATCH_ENTRY("parse_and_validate_tx_base_from_blob", false);
@@ -522,30 +523,33 @@ namespace cryptonote
     return string_tools::get_xtype_from_string(amount, str_amount);
   }
   //---------------------------------------------------------------
+  static uint64_t add_tax_transaction_clawback(const transaction &tx, size_t n_padded_outputs, uint64_t blob_size)
+  {
+    // a Bulletproof+ for the outputs and the remainder: Monero's clawback for proofs of more than two amounts
+    const size_t n_outputs = tx.vout.size();
+    if (n_padded_outputs <= 2)
+      return blob_size;
+    const uint64_t bp_base = (32 * (6 + 7 * 2)) / 2; // notional size of a 2 output proof, normalized to 1 proof (ie, divided by 2)
+    size_t nlr = 0;
+    while ((1u << nlr) < n_padded_outputs)
+      ++nlr;
+    nlr += 6;
+    const size_t bp_size = 32 * (6 + 2 * nlr);
+    CHECK_AND_ASSERT_THROW_MES_L1(n_outputs + 1 <= BULLETPROOF_PLUS_MAX_OUTPUTS, "maximum number of outputs is " + std::to_string(BULLETPROOF_PLUS_MAX_OUTPUTS - 1) + " per tax transaction");
+    CHECK_AND_ASSERT_THROW_MES_L1(bp_base * n_padded_outputs >= bp_size, "Invalid bulletproof clawback");
+    const uint64_t bp_clawback = (bp_base * n_padded_outputs - bp_size) * 4 / 5;
+    CHECK_AND_ASSERT_THROW_MES_L1(bp_clawback <= std::numeric_limits<uint64_t>::max() - blob_size, "Weight overflow");
+    return blob_size + bp_clawback;
+  }
+  //---------------------------------------------------------------
   uint64_t get_transaction_weight(const transaction &tx, size_t blob_size)
   {
+    CHECK_AND_ASSERT_MES(!tx.pruned, std::numeric_limits<uint64_t>::max(), "get_transaction_weight does not support pruned txes");
     if (tx.version < 2)
       return blob_size;
     const rct::rctSig &rv = tx.rct_signatures;
     if (rv.type == rct::RCTTypeTax)
-    {
-      // a Bulletproof+ for the outputs and the remainder: Monero's clawback for proofs of more than two amounts
-      const size_t n_outputs = tx.vout.size();
-      const size_t n_padded_outputs = rct::n_bulletproof_plus_max_amounts(rv.p.bulletproofs_plus);
-      if (n_padded_outputs <= 2)
-        return blob_size;
-      const uint64_t bp_base = (32 * (6 + 7 * 2)) / 2; // notional size of a 2 output proof, normalized to 1 proof (ie, divided by 2)
-      size_t nlr = 0;
-      while ((1u << nlr) < n_padded_outputs)
-        ++nlr;
-      nlr += 6;
-      const size_t bp_size = 32 * (6 + 2 * nlr);
-      CHECK_AND_ASSERT_THROW_MES_L1(n_outputs + 1 <= BULLETPROOF_PLUS_MAX_OUTPUTS, "maximum number of outputs is " + std::to_string(BULLETPROOF_PLUS_MAX_OUTPUTS - 1) + " per tax transaction");
-      CHECK_AND_ASSERT_THROW_MES_L1(bp_base * n_padded_outputs >= bp_size, "Invalid bulletproof clawback");
-      const uint64_t bp_clawback = (bp_base * n_padded_outputs - bp_size) * 4 / 5;
-      CHECK_AND_ASSERT_THROW_MES_L1(bp_clawback <= std::numeric_limits<uint64_t>::max() - blob_size, "Weight overflow");
-      return blob_size + bp_clawback;
-    }
+      return add_tax_transaction_clawback(tx, rct::n_bulletproof_plus_max_amounts(rv.p.bulletproofs_plus), blob_size);
     if (!rct::is_rct_bulletproof(rv.type))
       return blob_size;
     const size_t n_outputs = tx.vout.size();
@@ -564,8 +568,37 @@ namespace cryptonote
     return blob_size + bp_clawback;
   }
   //---------------------------------------------------------------
+  uint64_t get_pruned_transaction_weight(const transaction &tx)
+  {
+    const uint64_t none = std::numeric_limits<uint64_t>::max();
+    CHECK_AND_ASSERT_MES(tx.pruned, none, "get_pruned_transaction_weight does not support non pruned txes");
+    // (only blocks of proof of stake lose the proofs of their transactions, and those have no transactions of another type)
+    CHECK_AND_ASSERT_MES(tx.version >= 2 && tx.rct_signatures.type == rct::RCTTypeTax, none, "Unsupported rct_signatures type in get_pruned_transaction_weight");
+    CHECK_AND_ASSERT_MES(!tx.vin.empty() && tx.vin[0].type() == typeid(txin_to_key), none, "no inputs");
+    CHECK_AND_ASSERT_MES(!tx.vout.empty() && tx.vout.size() + 1 <= BULLETPROOF_PLUS_MAX_OUTPUTS, none, "wrong number of outputs");
+
+    // what is here
+    std::stringstream ss;
+    binary_archive<true> ba(ss);
+    CHECK_AND_ASSERT_MES(const_cast<transaction&>(tx).serialize_base(ba), none, "Failed to serialize the transaction");
+    uint64_t size = ss.str().size();
+
+    // and what rct::rctSigPrunable::serialize_tax_prunable() wrote. A transaction that holds has one proof, which is as large as
+    // the amounts that it proves need it to be (the outputs and the remainder), and a ring signature for each input
+    const size_t ring_size = boost::get<txin_to_key>(tx.vin[0]).key_offsets.size();
+    size_t nlr = 0;
+    while ((1u << nlr) < tx.vout.size() + 1)
+      ++nlr;
+    size += 1 + 32 * 6 + 2 * (1 + 32 * (nlr + 6));
+    size += tx.vin.size() * 32 * (ring_size + 3);
+    size += 2 * tx.vin.size() * 32 + 32;
+    return add_tax_transaction_clawback(tx, (size_t)1 << nlr, size);
+  }
+  //---------------------------------------------------------------
   uint64_t get_transaction_weight(const transaction &tx)
   {
+    if (tx.pruned)
+      return get_pruned_transaction_weight(tx);
     size_t blob_size;
     if (tx.is_blob_size_valid())
     {
@@ -591,6 +624,19 @@ namespace cryptonote
     CHECK_AND_ASSERT_MES(desc.unprunable_size <= tx_blob.size(), false, "Unprunable size is larger than tx blob");
     tx_blob.resize(desc.unprunable_size);
 
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool split_transaction_blob(const crypto::hash &id, const cryptonote::blobdata &tx_blob, split_transaction &tx)
+  {
+    tx.id = id;
+    tx.whole = true;
+    tx.base = tx_blob;
+    if (!prune_transaction_blob(tx.base))
+      return false;
+    tx.proofs = tx_blob.substr(tx.base.size());
+    // (the version is the first number of a transaction)
+    tx.proofs_hash = (unsigned char)tx_blob[0] > 1 ? get_blob_hash(tx.proofs) : crypto::null_hash;
     return true;
   }
   //---------------------------------------------------------------
@@ -1209,6 +1255,12 @@ namespace cryptonote
   {
     if (t.version == 1)
       return false;
+    if (t.pruned)
+    {
+      CHECK_AND_ASSERT_MES(t.is_prunable_hash_valid(), false, "The hash of the pruned transaction's proofs is not known");
+      res = t.prunable_hash;
+      return true;
+    }
     transaction &tt = const_cast<transaction&>(t);
     std::stringstream ss;
     binary_archive<true> ba(ss);
@@ -1252,8 +1304,8 @@ namespace cryptonote
       cryptonote::get_blob_hash(ss.str(), hashes[1]);
     }
 
-    // prunable rct
-    hashes[2] = pruned_data_hash;
+    // prunable rct (a transaction that creates coins has none)
+    hashes[2] = t.rct_signatures.type == rct::RCTTypeNull ? crypto::null_hash : pruned_data_hash;
 
     // the tx hash is the hash of the 3 hashes
     crypto::hash res = cn_fast_hash(hashes, sizeof(hashes));
@@ -1455,6 +1507,88 @@ namespace cryptonote
   bool block_to_blob(const block& b, blobdata& b_blob)
   {
     return t_serializable_object_to_blob(b, b_blob);
+  }
+  //---------------------------------------------------------------
+  uint64_t get_tx_name(const crypto::hash& tx_hash)
+  {
+    uint64_t name;
+    memcpy(&name, tx_hash.data + sizeof(tx_hash.data) - sizeof(name), sizeof(name));
+    return SWAP64LE(name);
+  }
+  //---------------------------------------------------------------
+  crypto::hash get_tx_name_template(uint64_t name)
+  {
+    crypto::hash h = crypto::null_hash;
+    name = SWAP64LE(name);
+    memcpy(h.data + sizeof(h.data) - sizeof(name), &name, sizeof(name));
+    return h;
+  }
+  //---------------------------------------------------------------
+  bool has_pos_signatures(const block& b)
+  {
+    return !b.pos_signature.data.empty();
+  }
+  //---------------------------------------------------------------
+  void drop_pos_signatures(block& b)
+  {
+    b.pos_signature.data.clear();
+    b.pos_body.drop_signatures();
+  }
+  //---------------------------------------------------------------
+  static crypto::hash get_pos_signatures_hash(const block& b)
+  {
+    return b.pos_body.has_signed_parts() ? pos::signatures_hash(b.pos_body) : crypto::null_hash;
+  }
+  //---------------------------------------------------------------
+  bool are_pos_signatures_the_blocks(const block& b)
+  {
+    return b.pos_signatures_hash == get_pos_signatures_hash(b);
+  }
+  //---------------------------------------------------------------
+  void set_pos_signatures_hash(block& b)
+  {
+    b.pos_signatures_hash = get_pos_signatures_hash(b);
+  }
+  //---------------------------------------------------------------
+  blobdata block_to_blob_without_pos_signatures(const block& b)
+  {
+    if (!has_pos_signatures(b))
+      return block_to_blob(b);
+    block stripped = b;
+    drop_pos_signatures(stripped);
+    return block_to_blob(stripped);
+  }
+  //---------------------------------------------------------------
+  bool block_to_blob_without_vote_signatures(const block& b, const std::vector<uint64_t>& with, blobdata& blob)
+  {
+    bool left_out = false;
+    std::vector<bool> stays(count_pos_votes(b, left_out), false);
+    for (const uint64_t number: with)
+    {
+      if (number >= stays.size())
+        return false;
+      stays[number] = true;
+    }
+    block stripped = b;
+    size_t number = 0;
+    for (pos::attestation& a: stripped.pos_body.attestations)
+      for (pos::hash_signature& s: a.signatures)
+        if (!stays[number++])
+          s.data.clear();
+    return block_to_blob(stripped, blob);
+  }
+  //---------------------------------------------------------------
+  uint64_t count_pos_votes(const block& b, bool& left_out)
+  {
+    uint64_t count = 0;
+    left_out = false;
+    for (const pos::attestation& a: b.pos_body.attestations)
+    {
+      count += a.signatures.size();
+      for (const pos::hash_signature& s: a.signatures)
+        left_out |= s.data.empty();
+    }
+    return count;
   }
   //---------------------------------------------------------------
   blobdata tx_to_blob(const transaction& tx)

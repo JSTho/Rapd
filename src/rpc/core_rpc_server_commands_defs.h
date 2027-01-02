@@ -98,7 +98,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 2
-#define CORE_RPC_VERSION_MINOR 22
+#define CORE_RPC_VERSION_MINOR 23
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -321,11 +321,13 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       std::vector<std::string> txs_hashes;
       bool decode_as_json;
       bool prune;
+      bool split;
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(txs_hashes)
         KV_SERIALIZE(decode_as_json)
         KV_SERIALIZE_OPT(prune, false)
+        KV_SERIALIZE_OPT(split, false)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<request_t> request;
@@ -333,7 +335,14 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
     struct entry
     {
       std::string tx_hash;
+      // as_hex is the whole transaction. It is empty if `prune` or `split` was asked for, or if this node has deleted the
+      // transaction's signatures and proofs (nodes do that with most of the old ones): then pruned_as_hex is the transaction
+      // without them, and prunable_as_hex holds them, if they are still here and `prune` was not asked for. (A transaction of
+      // version 1 has no hash of its signatures, and comes whole also with `prune`.)
       std::string as_hex;
+      std::string pruned_as_hex;
+      std::string prunable_as_hex;
+      std::string prunable_hash;        // the hash of the signatures and proofs: together with pruned_as_hex it gives tx_hash
       std::string as_json;
       bool in_pool;
       bool double_spend_seen;
@@ -347,6 +356,9 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(tx_hash)
         KV_SERIALIZE(as_hex)
+        KV_SERIALIZE(pruned_as_hex)
+        KV_SERIALIZE(prunable_as_hex)
+        KV_SERIALIZE(prunable_hash)
         KV_SERIALIZE(as_json)
         KV_SERIALIZE(in_pool)
         KV_SERIALIZE(double_spend_seen)
@@ -2401,7 +2413,14 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       uint64_t pooled_key_announcements;    // one-time keys that validators have made known and that the chain has not taken in yet
       uint64_t own_validator_keys;      // keys that this node proposes and votes with (0 on a restricted port)
       uint64_t own_validator_keys_ready;    // those of them whose one-time keys of the current period are made
-
+      // what this node has kept of the old blocks: from which height on it has the signatures of all blocks (0: none is
+      // missing); from which height on it has the proofs of all transactions, and which 4096 of every 32768 blocks before
+      // that (pruning_stripe, 1 to 8) keep theirs as well (0: all do). A restricted port does not say it (all are 0 there)
+      uint64_t signatures_height;
+      uint64_t proofs_height;
+      uint32_t pruning_stripe;
+      bool before_trusted_block;        // the chain has not got to the block that --trusted-block names
+      bool restricted;                  // this is a restricted port: what is only for the owner of the node is not in the answer
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(status)
         KV_SERIALIZE(enabled)
@@ -2459,6 +2478,11 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(pooled_key_announcements)
         KV_SERIALIZE(own_validator_keys)
         KV_SERIALIZE(own_validator_keys_ready)
+        KV_SERIALIZE(signatures_height)
+        KV_SERIALIZE(proofs_height)
+        KV_SERIALIZE(pruning_stripe)
+        KV_SERIALIZE(before_trusted_block)
+        KV_SERIALIZE(restricted)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;

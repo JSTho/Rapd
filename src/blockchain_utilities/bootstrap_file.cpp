@@ -321,6 +321,19 @@ bool BootstrapFile::store_blockchain_raw(Blockchain* _blockchain_storage, tx_mem
     return false;
   }
   MINFO("Starting block height: " << block_start);
+  // whoever imports the blocks checks them, and needs all of their signatures and proofs
+  {
+    const BlockchainDB &db = m_blockchain_storage->get_db();
+    uint32_t seed;
+    uint64_t pruned_height;
+    db.get_pruning_state(seed, pruned_height);
+    const uint64_t bare_height = std::max(db.get_pos_signatures_height(), pruned_height);
+    if (block_start < bare_height && db.get_block_from_height(block_stop).major_version >= HF_VERSION_ETH_POS)
+    {
+      MFATAL("This node has deleted signatures or proofs of proof of stake blocks before height " << bare_height << ". Only the chain of a node that runs with --keep-all-proofs and --pos-keep-signatures 0 from the start can be exported");
+      return false;
+    }
+  }
   for (m_cur_height = block_start; m_cur_height <= block_stop; ++m_cur_height)
   {
     // this method's height refers to 0-based height (genesis block = height 0)

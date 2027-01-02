@@ -7,8 +7,8 @@ Rapidly is a fork of [X-Cash](https://github.com/Xcash-Tech/xcash-tech-core), wh
 [Monero](https://github.com/monero-project/monero), which is a fork of CryptoNote. It keeps Monero's private payments and adds
 its own consensus and its own economics:
 
-- **Proof of stake after Ethereum's design**, with a block every second and blocks that become
-  final in about a minute.
+- **Proof of stake after Ethereum's design**, with a block every second, blocks that become
+  final in about a minute, and validators that sign with hash-based one-time keys.
 - **A fixed reward for staking**: a validator that does its duties earns twice its stake per year.
 - **One stake size**: every validator stakes 10 Rapd, so a stake's amount says nothing about
   who stakes.
@@ -95,7 +95,7 @@ code is in `src/pos`.
 | | |
 |---|---|
 | Block time | 1 second (one slot); 32 slots are an epoch |
-| Finality | a block is final when two epochs in a row have been voted for by two thirds of the stake: about a minute |
+| Finality | a block is final when two epochs in a row have been voted for by two thirds of the stake: about a minute. With more than 512 validators it is two thirds of the stake that was drawn to vote |
 | Stake | 10 Rapd for every validator, in one deposit. No other amount is a deposit; one wallet can run any number of validators |
 | Forced exit | a validator whose balance falls to 5 Rapd is made to leave and is paid out |
 | Start | at the block that the program names, with the validators that it names (5 or more), each with one stake |
@@ -137,7 +137,9 @@ deposit that `stake` makes: wallets and nodes refuse any other payment to it, an
 one is invalid, as nobody could ever spend coins there. A node does a
 validator's duties when it is started with
 `--pos-validator-keys <key_file>`. A record beside the key file keeps the keys from signing
-anything that could get them slashed, also after a restart.
+anything that could get them slashed, also after a restart. After a start the node first makes
+its validators' one-time keys: that takes some seconds for one validator and about eight minutes
+for 100 on four cores, and 3.2 MB of memory for each. It renews them by itself.
 
 A validator can keep the network address of its node to itself by running it behind **relay
 nodes** of its own: the node connects only to them, and no other node learns its address.
@@ -302,11 +304,13 @@ Without them the wallet builds without the swaps.
 Every program lists its options with `--help`; the wallet lists its commands with `help`.
 
 To try proof of stake, the end of fees and the tax on a private chain on one machine, start
-the node with `--regtest --regtest-pos deposit_start_height=1`. That chain uses small numbers
-(4-second slots, 8 slots per epoch, 4 validators to start) and a test mother wallet whose keys
-are public. Any rule can be set on the command line, for example
+the node with `--regtest --offline --regtest-pos deposit_start_height=1`. That chain uses small
+numbers (4-second slots, 8 slots per epoch, 4 validators to start) and a test mother wallet whose
+keys are public. Any rule can be set on the command line, for example
 `--regtest-pos deposit_start_height=1,seconds_per_slot=1`. On such a test chain proof of stake
-starts once four validators have made their deposits. A validator is made in the wallet with
+starts once four validators have made their deposits. Until then the RPC call `generateblocks`
+makes the blocks (without `--offline` a node that has no peers answers it with `BUSY`). A
+validator is made in the wallet with
 
 ```
 validator_new_key keys.txt
@@ -363,7 +367,16 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
 - No network is launched (see the note at the top).
 - The first validators' stakes are coins that the start makes: whoever names the first
   validators gives each of them 10 Rapd.
-- The tax signature, in its CLSAG form with the coin-age claim, has had no outside review.
+- Nobody outside has reviewed the tax signature, in its CLSAG form with the coin-age claim, nor
+  the validators' one-time keys with the draws of who votes and who makes a block.
+- Only the signatures of the validators rest on SHA-256 alone. Payments, amounts and the network
+  tax still use an elliptic curve, as Monero's do, so Rapidly as a whole is not safe against
+  quantum computers.
+- With more than 512 validators a final block is less well protected than on Ethereum. Whoever
+  holds a third of all stake, and can also keep two halves of the network from hearing of each
+  other for some minutes, can make each half call other blocks final, and loses little of that
+  stake for it. "Who votes, and who makes the next block" in
+  [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md) says more.
 - Once proof of stake has started, multisig wallets and hardware wallets cannot send: the tax
   signature is not part of their protocols.
 - Under the tax a payment has at most 13 receivers, and must reach a block within 10 minutes.
@@ -382,6 +395,9 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
   checking the payments keeps about two cores of a 2.1 GHz server processor busy, and each
   connection to another node carries up to 0.3 MB a second in each direction. A node sends 8 MB a
   second at most, enough for about 25 connections then, unless `--limit-rate-up` allows more.
+  More nodes do not share this work: every node checks every payment and stores every block.
+- The votes and blocks of the validators take disk space too: about 0.1 GB a day with five
+  validators, 1.35 GB (490 GB a year) with 512 or more.
 - A coin-age claim is public: it tells that the payment's tax is at least that amount, and so
   something of its coins' amount and age. The wallet claims what its node advises, so a node
   that is not your own can make it claim more than it needs.
@@ -392,7 +408,8 @@ the node, the wallet and the network code up to Monero's master branch of Decemb
 - The programs do not look for updates and have no DNS checkpoints: both used X-Cash's names.
 - Staking is public: a validator's public key, its payout address and its node's network address.
   Relay nodes hide the last of the three. With the command line wallet the payout address is
-  that of the validator's staking wallet, not the wallet's own.
+  that of the validator's staking wallet, not the wallet's own. Everybody can also work out who
+  makes the next blocks, up to about a minute ahead.
 - The wallet's swaps between Rapd and Monero are trades on a Haveno network, and no Haveno
   network lists Rapd yet. They were tested against Haveno on a local test network on one
   computer, not on a public one ([docs/SAVINGS.md](docs/SAVINGS.md)).
@@ -420,6 +437,8 @@ build/release/tests/unit_tests/unit_tests --gtest_filter='pos_*:tax*'
 - [docs/PROOF_OF_STAKE.md](docs/PROOF_OF_STAKE.md): proof of stake, how a network starts, relay
   nodes in front of a validator, rewards, the network tax, the RPC calls and wallet commands
   that belong to them
+- [docs/STAKING_WALLET.md](docs/STAKING_WALLET.md): the wallet of its own that the command line
+  wallet makes for every validator
 - [docs/SAVINGS.md](docs/SAVINGS.md): the wallet's Monero savings account and the swaps between
   Rapd and Monero; [contrib/haveno](contrib/haveno) has what a Haveno network needs to list Rapd
 - [docs/build.md](docs/build.md): building on each system

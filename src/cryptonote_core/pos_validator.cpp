@@ -992,7 +992,7 @@ namespace cryptonote
         continue;
       keys->sent = true;
       keys->sent_slot = slot;
-      // (after 31 years on the main network)
+      // (after 95 years on the main network)
       if (u.period >= pos::key_period(genesis_time, u.activation_epoch, m_config) + pos::announcement_keys(m_config))
       {
         MERROR("Validator " << pos::short_name(u.key->pubkey) << ": its key has announced one-time keys for " << pos::announcement_keys(m_config)

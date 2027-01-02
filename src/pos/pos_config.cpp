@@ -46,19 +46,19 @@ namespace pos
 
     // Ethereum: SECONDS_PER_SLOT 12, SLOTS_PER_EPOCH 32, MIN_SEED_LOOKAHEAD 1, MAX_SEED_LOOKAHEAD 4,
     // MIN_ATTESTATION_INCLUSION_DELAY 1, MIN_EPOCHS_TO_INACTIVITY_PENALTY 4.
-    // One block a second: an epoch is 32 seconds, 12 times shorter than Ethereum's 384. Waiting
-    // times below are Ethereum's in hours and days, so they are 12 times as many epochs.
-    c.seconds_per_slot = 1;
+    // A block every 3 seconds: an epoch is 96 seconds, 4 times shorter than Ethereum's 384. Waiting
+    // times below are Ethereum's in hours and days, so they are 4 times as many epochs.
+    c.seconds_per_slot = 3;
     c.slots_per_epoch = 32;
     c.min_seed_lookahead = 1;
     c.max_seed_lookahead = 4;
     c.min_attestation_inclusion_delay = 1;
     c.min_epochs_to_inactivity_penalty = 4;
     // Ethereum: 256 epochs of 384 seconds, 27 hours 18 minutes.
-    c.min_validator_withdrawability_delay = 12 * 256;
-    c.shard_committee_period = 12 * 256;
+    c.min_validator_withdrawability_delay = 4 * 256;
+    c.shard_committee_period = 4 * 256;
     // Ethereum: 8192 epochs, 36 days 10 hours.
-    c.epochs_per_slashings_vector = 12 * 8192;
+    c.epochs_per_slashings_vector = 4 * 8192;
     // Ethereum keeps 65536 mixes and 8192 block roots so that old ones can be proven to light
     // clients. The rules themselves only read the mixes of the last three epochs and the block
     // roots of the last two.
@@ -100,26 +100,26 @@ namespace pos
     // Ethereum: INACTIVITY_SCORE_BIAS 4, INACTIVITY_SCORE_RECOVERY_RATE 16,
     // INACTIVITY_PENALTY_QUOTIENT_BELLATRIX 2^24. The lost share of a balance grows with the square
     // of the number of epochs without finality, so the same loss per day with epochs that are
-    // 12 times shorter needs the quotient multiplied by 144.
+    // 4 times shorter needs the quotient multiplied by 16.
     c.inactivity_score_bias = 4;
     c.inactivity_score_recovery_rate = 16;
-    c.inactivity_penalty_quotient = 144 * (UINT64_C(1) << 24);
+    c.inactivity_penalty_quotient = 16 * (UINT64_C(1) << 24);
     // Ethereum: MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA 4096, WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA 4096,
     // PROPORTIONAL_SLASHING_MULTIPLIER_BELLATRIX 3
     c.min_slashing_penalty_quotient = 4096;
     c.whistleblower_reward_quotient = 4096;
     c.proportional_slashing_multiplier = 3;
 
-    // 512 votes in an epoch are 16 a slot, each with a signature of 900 bytes: 14 kB for a block a second.
-    // Checking them takes 4 ms. With twice as many the chain would grow by 2.5 GB a day.
+    // 512 votes in an epoch are 16 a slot, each with a signature of 900 bytes: 14 kB for a block. Checking them
+    // takes 4 ms.
     c.seats_per_epoch = 512;
 
     // The long-term key: 32,768 one-time keys with signatures of 1,620 bytes. Most of them are for the
-    // announcements of the keys of a period, of which it has enough for 31 years. It is made in two
+    // announcements of the keys of a period, of which it has enough for 95 years. It is made in two
     // seconds, and whoever checks a signature needs 0.03 ms.
     c.long_term_tree_height = 15;
     c.long_term_winternitz = 4;
-    // A period has 1,024 epochs, 9 hours and 6 minutes. Its keys are 1,024 for votes (half a second of work)
+    // A period has 1,024 epochs, 27 hours and 18 minutes. Its keys are 1,024 for votes (half a second of work)
     // and 32,768 for blocks (16 seconds), and the signatures have 900 and 1,020 bytes. Longer periods would mean
     // more work at the start of a node, shorter ones more announcements on the chain.
     c.vote_tree_height = 10;
@@ -153,7 +153,7 @@ namespace pos
     c.shuffle_round_count = 90;
 
     // Ethereum: PROPOSER_SCORE_BOOST 40, ATTESTATION_DUE_BPS 3333, MAXIMUM_GOSSIP_CLOCK_DISPARITY 500 ms
-    // of a 12 second slot. Rapd: the same share of a 1 second slot. A block or a vote that comes
+    // of a 12 second slot. Rapd: the same share of a 3 second slot. A block or a vote that comes
     // more than this before its slot starts by this node's clock is not taken: nodes need clocks
     // that are set by NTP or the like.
     c.proposer_score_boost = 40;
@@ -165,13 +165,13 @@ namespace pos
     // into a block of that slot or of the slots in the 10 minutes after it.
     c.tax_rate_per_trillion = 3359;
     c.tax_window_slots = 600 / c.seconds_per_slot;
-    // When blocks fill, the coin-age rule: the first 20 kB of a block's transactions are free (about eight payments a
-    // second), after that a transaction needs a claim of a unit (0.000001 Rapd) of tax per kB, doubled every 10 kB.
-    c.claim_free_weight = 20 * 1024;
-    c.claim_step_weight = 10 * 1024;
-    // The free part grows with use, over a week, to at most the size up to which Monero's blocks are free of a penalty
-    // (CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_V5), here every second: 26 GB a day. It shrinks over four weeks.
-    c.claim_max_free_weight = 300000;
+    // When blocks fill, the coin-age rule: the first 60 kB of a block's transactions are free (about eight payments a
+    // second), after that a transaction needs a claim of a unit (0.000001 Rapd) of tax per kB, doubled every 30 kB.
+    c.claim_free_weight = 60 * 1024;
+    c.claim_step_weight = 30 * 1024;
+    // The free part grows with use, over a week, to at most the size up to which a block's weight does not count as large
+    // (CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE_POS): 300 kB for every second. It shrinks over four weeks.
+    c.claim_max_free_weight = 900000;
     c.free_weight_rise_blocks = 7 * 86400 / c.seconds_per_slot;
     c.free_weight_fall_blocks = 4 * c.free_weight_rise_blocks;
     return c;

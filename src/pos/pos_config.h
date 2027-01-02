@@ -45,8 +45,8 @@
 //    root of all stake, and its scaling by the share of validators that took part are not used.
 //    Rewards and the penalties of the same size are counted to fractions of an atomic unit, so
 //    that a small stake earns exactly that much;
-//  - a slot lasts one second (Ethereum: 12), an epoch still has 32 slots. Ethereum's waiting times
-//    that are meant as hours or days are kept in hours and days, which makes them 12 times as
+//  - a slot lasts three seconds (Ethereum: 12), an epoch still has 32 slots. Ethereum's waiting times
+//    that are meant as hours or days are kept in hours and days, which makes them 4 times as
 //    many epochs;
 //  - the coin amounts: every validator has the same stake, 10 coins, where Ethereum has stakes from
 //    32 to 2048 ETH. A deposit is that amount exactly, so that the amounts on the chain say nothing
@@ -242,7 +242,7 @@ namespace pos
     uint64_t first_pos_height() const { return start_height != 0 ? start_height : deposit_start_height + 1; }
   };
 
-  // Ethereum's values for a 1 second slot and Rapd's stake (10 coins for every validator).
+  // Ethereum's values for a 3 second slot and Rapd's stake (10 coins for every validator).
   config mainnet_config();
   // Small numbers and short times for test chains (regtest), after the "minimal" preset of the specification.
   config test_config();

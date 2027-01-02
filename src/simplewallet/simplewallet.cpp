@@ -6271,7 +6271,7 @@ bool simple_wallet::transfer_main(int transfer_type, const std::vector<std::stri
     }
     if (locked_blocks > 1000000)
     {
-      fail_msg_writer() << tr("Locked blocks too high, max 1000000 (˜4 yrs)");
+      fail_msg_writer() << tr("Locked blocks too high, max 1000000");
       return false;
     }
     local_args.pop_back();
@@ -6544,8 +6544,13 @@ bool simple_wallet::transfer_main(int transfer_type, const std::vector<std::stri
                                                    % print_money(dust_not_in_fee);
         if (transfer_type == TransferLocked)
         {
-          float days = locked_blocks / 720.0f;
-          prompt << boost::format(tr(".\nThis transaction (including %s change) will unlock on block %llu, in approximately %s days (assuming 2 minutes per block)")) % cryptonote::print_money(change) % ((unsigned long long)unlock_block) % days;
+          // (blocks took five minutes before proof of stake, and a slot each since)
+          uint64_t pos_start_height = 0, pos_seconds = 0;
+          bool pos = false;
+          try { pos = m_wallet->get_pos_era(pos_start_height, pos_seconds); }
+          catch (const std::exception &e) { LOG_PRINT_L1("No proof of stake information: " << e.what()); }
+          const double days = locked_blocks * (double)(pos ? pos_seconds : DIFFICULTY_TARGET_V13) / 86400;
+          prompt << boost::format(tr(".\nThis transaction (including %s change) will unlock on block %llu, in approximately %.2f days")) % cryptonote::print_money(change) % ((unsigned long long)unlock_block) % days;
         }
         if (!process_ring_members(ptx_vector, prompt, m_wallet->print_ring_members()))
           return true;
@@ -6856,7 +6861,7 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, bool locked, co
     }
     if (locked_blocks > 1000000)
     {
-      fail_msg_writer() << tr("Locked blocks too high, max 1000000 (˜4 yrs)");
+      fail_msg_writer() << tr("Locked blocks too high, max 1000000");
       return true;
     }
     std::string err;

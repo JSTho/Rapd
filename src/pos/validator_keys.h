@@ -61,7 +61,7 @@
 //    keys of a secret are made from;
 //  - an announcement is the same wherever and whenever it is made again. Of the long-term key's one-time
 //    keys 30 in 32 are for announcements, one for each period in turn (on the main network they last
-//    for 31 years), one is for deposits and one for exits;
+//    for 95 years), one is for deposits and one for exits;
 //  - which of its one-time keys signs a deposit or an exit follows from a hash of the message. A
 //    validator signs one or two of these in its life, and there are 1024 for each kind.
 

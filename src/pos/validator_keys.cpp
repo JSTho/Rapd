@@ -27,6 +27,7 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <string>
+#include "common/salted_hash.h"
 #include "crypto/crypto.h"
 #include "hex.h"
 #include "int-util.h"
@@ -254,10 +255,10 @@ namespace pos
   }
 
   bool verify_vote(const validator_public_key &key, const lms::node &votes_root, uint64_t genesis_time, uint64_t epoch,
-      const crypto::hash &signing_root, const hash_signature &signature, const config &c)
+      const crypto::hash &signing_root, const hash_signature &signature, const config &c, std::vector<lms::node> *way)
   {
     const lms::identifier id = period_identifier(key, key_period(genesis_time, epoch, c), KEYS_FOR_VOTES);
-    return lms::verify(vote_key_parameters(c), id, votes_root, vote_key_number(genesis_time, epoch, c), signing_root.data, sizeof(signing_root.data), signature.data);
+    return lms::verify(vote_key_parameters(c), id, votes_root, vote_key_number(genesis_time, epoch, c), signing_root.data, sizeof(signing_root.data), signature.data, NULL, way);
   }
 
   bool verify_block(const validator_public_key &key, const lms::node &blocks_root, uint64_t genesis_time, uint64_t slot,
@@ -350,16 +351,6 @@ namespace pos
 
 size_t std::hash<pos::validator_public_key>::operator()(const pos::validator_public_key &k) const
 {
-  struct salts { uint64_t add[6], multiply[6]; };
-  static const salts salt = crypto::rand<salts>();
-  static_assert(sizeof(salt.add) == sizeof(k.data), "one salt for every eight bytes of a key");
-  uint64_t h = 0;
-  for (size_t i = 0; i < 6; ++i)
-  {
-    uint64_t word, high;
-    memcpy(&word, k.data + 8 * i, sizeof(word));
-    const uint64_t low = mul128(h ^ (word + salt.add[i]), salt.multiply[i] | 1, &high);
-    h = low ^ high;
-  }
-  return h;
+  static_assert(sizeof(k.data) % 8 == 0, "the hash takes words of eight bytes");
+  return tools::salted_hash<sizeof(k.data) / 8>(k.data);
 }

@@ -278,7 +278,7 @@ namespace pos
     }
 
     bool verify(const parameters &p, const identifier &id, const node &root, uint32_t leaf, const void *message, size_t length,
-        const std::string &signature, node *one_time_key)
+        const std::string &signature, node *one_time_key, std::vector<node> *way)
     {
       if (!p.valid() || leaf >= p.leaves() || signature.size() != p.signature_size())
         return false;
@@ -303,8 +303,11 @@ namespace pos
       uint32_t number = (uint32_t)p.leaves() + leaf;
       node n;
       hash_leaf(id, number, key, n);
+      std::vector<node> passed;
+      passed.reserve(p.height);
       for (uint32_t level = 0; level < p.height; ++level)
       {
+        passed.push_back(n);
         node sibling;
         memcpy(sibling.data, path + level * HASH_SIZE, HASH_SIZE);
         const bool right = number & 1;
@@ -317,6 +320,8 @@ namespace pos
         return false;
       if (one_time_key)
         *one_time_key = key;
+      if (way)
+        way->swap(passed);
       return true;
     }
 

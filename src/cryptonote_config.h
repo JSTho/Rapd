@@ -214,6 +214,12 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
 #define CRYPTONOTE_NAME                         "Rapidly"
 #define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "data.mdb"   // the names of the files that LMDB writes
 #define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "lock.mdb"
+// Which payments keep their signatures and proofs (common/pruning.h): of the blocks older than a day those in one stripe of
+// eight, and every node chooses its stripe at random
+#define CRYPTONOTE_PRUNING_STRIPE_SIZE          4096    // the blocks of a stripe: about 3 hours and a half
+#define CRYPTONOTE_PRUNING_LOG_STRIPES          3       // the higher, the more space is saved
+#define CRYPTONOTE_PRUNING_TIP_BLOCKS           28800   // the newest blocks, a day of them
+
 #define CRYPTONOTE_POS_STATE_FILENAME           "Rapidly_pos_state.bin"   // beside the database files: the proof of stake state for restarts
 #define P2P_NET_DATA_FILENAME                   "Rapidly_p2pstate.bin"
 #define MINER_CONFIG_FILE_NAME                  "Rapidly_miner_conf.json"

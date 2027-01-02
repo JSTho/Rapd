@@ -112,8 +112,9 @@ namespace pos
   bool verify_exit(const validator_public_key &key, const crypto::hash &signing_root, const hash_signature &signature, const config &c);
   // whether the long-term key has announced these roots for the period
   bool verify_announcement(const validator_public_key &key, uint64_t period, const announced_keys &keys, const config &c);
+  // `way`: see lms::verify()
   bool verify_vote(const validator_public_key &key, const lms::node &votes_root, uint64_t genesis_time, uint64_t epoch,
-      const crypto::hash &signing_root, const hash_signature &signature, const config &c);
+      const crypto::hash &signing_root, const hash_signature &signature, const config &c, std::vector<lms::node> *way = NULL);
   // `one_time_key` receives the public half of the one-time key if the signature is good
   bool verify_block(const validator_public_key &key, const lms::node &blocks_root, uint64_t genesis_time, uint64_t slot,
       const crypto::hash &signing_root, const hash_signature &signature, const config &c, lms::node *one_time_key = NULL);

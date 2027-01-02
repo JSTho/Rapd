@@ -28,6 +28,7 @@
 
 set(pos_sources
   fork_choice.cpp
+  known_paths.cpp
   lms.cpp
   pos_config.cpp
   pos_state.cpp

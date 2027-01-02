@@ -104,9 +104,10 @@ namespace pos
     // Whether `signature` is the signature of the message by the one-time key number `leaf` of the
     // tree with this identifier and root. One that another one-time key of the tree made does not
     // count. If it is good and `one_time_key` is given, that receives the public half of the one-time
-    // key: there is only one value that leads to the root.
+    // key: there is only one value that leads to the root. And `way` the nodes from the leaf to the root,
+    // without the root: one for each level.
     bool verify(const parameters &p, const identifier &id, const node &root, uint32_t leaf, const void *message, size_t length,
-        const std::string &signature, node *one_time_key = NULL);
+        const std::string &signature, node *one_time_key = NULL, std::vector<node> *way = NULL);
 
     // The secret side of a tree. All its one-time keys follow from the seed.
     class tree
